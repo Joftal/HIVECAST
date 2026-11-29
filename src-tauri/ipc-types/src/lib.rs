@@ -602,6 +602,25 @@ pub struct StreamOptions {
     pub lines: Vec<LineInfo>,
 }
 
+/// 平台表情（目前只有 B 站直播表情）。
+///
+/// 一条表情弹幕仍然保留 `content` 作为占位/回退文字，客户端优先渲染图片；
+/// 文字与表情混排的消息暂不拆段，整条按普通文本处理。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+pub struct DanmakuEmote {
+    /// 图片地址（B 站 CDN 的 https 地址）。
+    pub url: String,
+    /// 平台声明的原始像素宽高，用于按比例计算画布尺寸；0 表示平台未提供。
+    pub width: u32,
+    pub height: u32,
+    /// 无障碍/图片加载失败时的替代文字，不含外层方括号。
+    pub alt: String,
+    /// B 站 is_dynamic：GIF/WebP 动图。
+    pub animated: bool,
+}
+
 /// 一条弹幕（已归一化，平台差异在客户端层消化）。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -617,6 +636,9 @@ pub struct DanmakuMessage {
     pub content: String,
     /// 0xRRGGBB
     pub color: u32,
+    /// 纯表情弹幕的图片；普通文本和暂不支持的混排消息为 None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emote: Option<DanmakuEmote>,
 }
 
 /// 批量推送：每 200ms 合并一次，避免高频事件把 webview 打满。

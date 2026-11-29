@@ -1,5 +1,5 @@
 //! Sparse byte ranges for the current playback track. Min/max covers unordered legacy JSONL too.
-use hivecast_ipc::DanmakuMessage;
+use hivecast_ipc::{DanmakuEmote, DanmakuMessage};
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
@@ -108,15 +108,21 @@ pub fn read(path: &Path, from: Option<i64>, to: Option<i64>) -> io::Result<Vec<D
             if from.is_some_and(|v| t < v) || to.is_some_and(|v| t > v) {
                 continue;
             }
-            let Some(content) = row["c"].as_str().filter(|s| !s.is_empty()) else {
+            let content = row["c"].as_str().unwrap_or("");
+            let emote = row
+                .get("e")
+                .cloned()
+                .and_then(|value| serde_json::from_value::<DanmakuEmote>(value).ok());
+            if content.is_empty() && emote.is_none() {
                 continue;
-            };
+            }
             messages.push(DanmakuMessage {
                 offset_ms: t,
                 content: content.into(),
                 kind: row["k"].as_str().unwrap_or("chat").into(),
                 user: row["u"].as_str().map(str::to_owned),
                 color: row["col"].as_u64().unwrap_or(0xffffff) as u32,
+                emote,
             });
         }
     }
@@ -143,6 +149,27 @@ mod tests {
         drop(file);
         std::fs::remove_file(path).unwrap();
     }
+    #[test]
+    fn reads_emote_rows_for_replay() {
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut file = File::create(&path).unwrap();
+        writeln!(
+            file,
+            r#"{{"t":5,"k":"chat","c":"[表情]","col":16777215,"e":{{"url":"https://i0.hdslb.com/bfs/live/emote.png","width":183,"height":60,"alt":"表情","animated":true}}}}"#
+        )
+        .unwrap();
+        let rows = read(&path, None, None).unwrap();
+        assert_eq!(rows.len(), 1);
+        let emote = rows[0].emote.as_ref().expect("回放应保留表情");
+        assert_eq!(emote.url, "https://i0.hdslb.com/bfs/live/emote.png");
+        assert_eq!(emote.width, 183);
+        assert_eq!(emote.height, 60);
+        assert_eq!(emote.alt, "表情");
+        assert!(emote.animated);
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     #[ignore = "百万行弹幕性能验收"]
     fn million_message_seek() {

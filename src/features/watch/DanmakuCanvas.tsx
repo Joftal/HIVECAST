@@ -12,6 +12,8 @@ type Props = {
   positionMs?: number;
 };
 
+type Emote = NonNullable<DanmakuMessage["emote"]>;
+
 type Item = {
   text: string;
   color: string;
@@ -21,9 +23,14 @@ type Item = {
   bornAt: number;
   /** 左边缘的起始 x（画布宽） */
   startX: number;
+  /** 轨道占用宽度（文字或表情的较大值） */
   width: number;
   /** px / ms */
   speed: number;
+  emote?: Emote;
+  /** 表情实际绘制宽度，通常小于轨道占用宽度 */
+  emoteWidth?: number;
+  emoteHeight?: number;
 };
 
 const LANE_HEIGHT = 26;
@@ -33,6 +40,9 @@ const MAX_LANES = 96;
 // 仅防止极端情况下队列无限增长；不参与密度/重叠策略。
 const MAX_QUEUE = 5000;
 const DURATION = 9000;
+// 表情按行高的约 85% 显示：22px 能完整落在 26px 轨道内，又不会明显小于文字。
+const EMOTE_HEIGHT = 22;
+const EMOTE_MAX_WIDTH = 132;
 
 function colorOf(value: number): string {
   // B 站把白色存成 0xFFFFFF，也有房间/旧客户端下发 0；ASS 导出把 0 当白色，
@@ -58,6 +68,17 @@ function labelOf(message: DanmakuMessage): string {
   if (!message.user) return content;
   // 礼物 / SC / 舰长带用户名更有信息量；普通聊天只显示正文，避免刷屏。
   return message.kind === "chat" ? content : message.user + "：" + content;
+}
+
+function fallbackTextOf(message: DanmakuMessage): string {
+  const label = labelOf(message);
+  if (label.trim()) return label;
+  return message.emote ? "[" + message.emote.alt + "]" : "";
+}
+
+function emoteWidthOf(emote: Emote): number {
+  const ratio = emote.width > 0 && emote.height > 0 ? emote.width / emote.height : 1;
+  return Math.max(EMOTE_HEIGHT, Math.min(EMOTE_MAX_WIDTH, EMOTE_HEIGHT * ratio));
 }
 
 /**
@@ -102,6 +123,22 @@ export default function DanmakuCanvas({
     let laneReadyAt: number[] = [];
     let raf = 0;
     let disposed = false;
+    // 表情图片只在本轮绘制循环内缓存；加载失败后回退占位文字，不阻塞队列。
+    const images = new Map<string, HTMLImageElement>();
+    const failedEmotes = new Set<string>();
+    const preloadEmote = (emote: Emote | null | undefined) => {
+      if (!emote || images.has(emote.url) || failedEmotes.has(emote.url)) return;
+      const image = new Image();
+      image.decoding = "async";
+      image.referrerPolicy = "no-referrer";
+      image.onload = () => {
+        if (!disposed) images.set(emote.url, image);
+      };
+      image.onerror = () => {
+        if (!disposed) failedEmotes.add(emote.url);
+      };
+      image.src = emote.url;
+    };
     // 用户改字号/速度/区域/重叠时整体重建绘制循环：参数少、重建便宜，比在循环里读 ref 更不容易出错。
     let font = danmakuFontOf(fontScale, fontFamily, bold);
     // 回放游标：只按播放位置单调推进，seek 时重置。
@@ -139,12 +176,15 @@ export default function DanmakuCanvas({
       while (queue.length > 0) {
         const message = queue.shift();
         if (!message) break;
-        const text = labelOf(message);
-        if (!text.trim()) continue;
+        const text = fallbackTextOf(message);
+        if (!message.emote && !text.trim()) continue;
+        preloadEmote(message.emote);
 
         ctx.font = font;
-        const textWidth = ctx.measureText(text).width;
-        if (textWidth > width * 1.35) continue;
+        const textWidth = text.trim() ? ctx.measureText(text).width : 0;
+        const emoteWidth = message.emote ? emoteWidthOf(message.emote) : 0;
+        const itemWidth = Math.max(textWidth, emoteWidth);
+        if (itemWidth > width * 1.35) continue;
 
         let lane = -1;
         for (let index = 0; index < lanes; index += 1) {
@@ -167,8 +207,8 @@ export default function DanmakuCanvas({
           }
         }
 
-        const speed = (width + textWidth) / duration;
-        laneReadyAt[lane] = now + (textWidth + LANE_GAP) / speed;
+        const speed = (width + itemWidth) / duration;
+        laneReadyAt[lane] = now + (itemWidth + LANE_GAP) / speed;
         items.push({
           text,
           color: colorOf(message.color),
@@ -176,8 +216,11 @@ export default function DanmakuCanvas({
           lane,
           bornAt: now,
           startX: width,
-          width: textWidth,
+          width: itemWidth,
           speed,
+          emote: message.emote ?? undefined,
+          emoteWidth,
+          emoteHeight: message.emote ? Math.min(EMOTE_HEIGHT, laneStep - 2) : undefined,
         });
       }
     };
@@ -208,7 +251,9 @@ export default function DanmakuCanvas({
           replayCursor < replay.messages.length &&
           replay.messages[replayCursor].offsetMs <= pos
         ) {
-          queue.push(replay.messages[replayCursor]);
+          const message = replay.messages[replayCursor];
+          preloadEmote(message.emote);
+          queue.push(message);
           replayCursor += 1;
         }
         replayLastPos = pos;
@@ -225,6 +270,18 @@ export default function DanmakuCanvas({
           continue;
         }
         const y = 8 + item.lane * laneStep;
+        const image = item.emote ? images.get(item.emote.url) : undefined;
+        if (image && item.emoteWidth && item.emoteHeight) {
+          // drawImage 也会受 shadow 状态影响；画表情前清掉上一段文字留下的投影。
+          ctx.shadowColor = "transparent";
+          ctx.shadowBlur = 0;
+          ctx.shadowOffsetX = 0;
+          ctx.shadowOffsetY = 0;
+          const top = y + Math.max(0, (laneStep - item.emoteHeight) / 2);
+          ctx.drawImage(image, x, top, item.emoteWidth, item.emoteHeight);
+          continue;
+        }
+        // 图片还在加载或加载失败：先画占位文字，成功后下一帧自动换成图片。
         ctx.font = font;
         applyDanmakuOutline(ctx, outline);
         ctx.strokeText(item.text, x, y + 16);
@@ -239,7 +296,10 @@ export default function DanmakuCanvas({
     if (roomId) {
       void onDanmakuBatch((batch) => {
         if (batch.roomId !== roomId) return;
-        for (const message of batch.messages) queue.push(message);
+        for (const message of batch.messages) {
+          preloadEmote(message.emote);
+          queue.push(message);
+        }
         if (queue.length > MAX_QUEUE) {
           queue.splice(0, queue.length - MAX_QUEUE);
         }
@@ -256,6 +316,8 @@ export default function DanmakuCanvas({
       off?.();
       items.length = 0;
       queue.length = 0;
+      images.clear();
+      failedEmotes.clear();
     };
   }, [roomId, fontScale, speedScale, area, overlap, scaleWithScreen, fontFamily, bold, outline]);
 

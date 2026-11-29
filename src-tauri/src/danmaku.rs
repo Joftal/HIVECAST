@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
-use hivecast_ipc::{DanmakuBatch, DanmakuMessage, RoomRecord};
+use hivecast_ipc::{DanmakuBatch, DanmakuEmote, DanmakuMessage, RoomRecord};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
@@ -405,6 +405,12 @@ impl RecordWriter {
             .filter(|user| !user.trim().is_empty())
         {
             line["u"] = json!(user);
+        }
+        // 表情弹幕仍保留 c 作为回退文字；e 让录像回放也能还原图片。
+        if let Some(emote) = &message.emote {
+            if let Ok(value) = serde_json::to_value(emote) {
+                line["e"] = value;
+            }
         }
         match writeln!(file, "{line}") {
             Ok(()) => {
@@ -1375,6 +1381,90 @@ fn parse_gift_v2(data: &Value) -> Option<DanmakuMessage> {
         user,
         content: format!("赠送 {gift} × {num}"),
         color: 0xFFB027,
+        emote: None,
+    })
+}
+
+/// B 站表情图只允许 https，且 host 必须是 B 站自己的 CDN。
+///
+/// 协议里的 url 可能是 `//i0.hdslb.com/...` 或 `http://i0.hdslb.com/...`；
+/// 统一升级成 https 后再校验，避免把任意远端地址写进录像或交给 webview 加载。
+fn bilibili_emote_url(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let candidate = match raw.strip_prefix("//") {
+        Some(rest) => format!("https://{rest}"),
+        None => raw.to_string(),
+    };
+    let mut parsed = url::Url::parse(&candidate).ok()?;
+    // B 站线上会混发 http 的表情地址，加载前统一升级，既不放松 host 白名单，
+    // 也避免 webview 因混合内容拦截图片。
+    if parsed.scheme() == "http" {
+        parsed.set_scheme("https").ok()?;
+    }
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.host_str().is_none()
+    {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host == "hdslb.com"
+        || host.ends_with(".hdslb.com")
+        || host == "bilibili.com"
+        || host.ends_with(".bilibili.com")
+    {
+        Some(parsed.into())
+    } else {
+        None
+    }
+}
+
+fn emote_dimension(value: Option<&Value>) -> u32 {
+    match value {
+        Some(Value::Number(number)) => number.as_u64().unwrap_or(0).min(u32::MAX as u64) as u32,
+        Some(Value::String(text)) => text.trim().parse().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn bilibili_emote(content: &str, info: &[Value]) -> Option<DanmakuEmote> {
+    let meta = info.first()?;
+    let dm_type = meta.get(12).and_then(Value::as_u64);
+    // 0 文本、1 表情、2 语音；只有 1（或字段缺失但带表情数据）才处理。
+    if dm_type.is_some_and(|kind| kind != 1) {
+        return None;
+    }
+    let options = meta.get(13)?;
+    let url = bilibili_emote_url(options.get("url")?.as_str()?)?;
+    let alt = content
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim();
+    let alt = if alt.is_empty() {
+        options
+            .get("emoticon_unique")
+            .and_then(Value::as_str)
+            .unwrap_or("表情")
+            .to_string()
+    } else {
+        alt.to_string()
+    };
+    let animated = match options.get("is_dynamic") {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Number(value)) => value.as_u64().unwrap_or(0) != 0,
+        _ => false,
+    };
+    Some(DanmakuEmote {
+        url,
+        width: emote_dimension(options.get("width")),
+        height: emote_dimension(options.get("height")),
+        alt,
+        animated,
     })
 }
 
@@ -1387,8 +1477,13 @@ fn parse_message(body: &[u8]) -> Option<DanmakuMessage> {
     match cmd {
         "DANMU_MSG" => {
             let info = value.get("info")?.as_array()?;
-            let content = info.get(1)?.as_str()?.to_string();
-            if content.trim().is_empty() {
+            let content = info
+                .get(1)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let emote = bilibili_emote(&content, info);
+            if content.trim().is_empty() && emote.is_none() {
                 return None;
             }
             let user = info
@@ -1407,6 +1502,7 @@ fn parse_message(body: &[u8]) -> Option<DanmakuMessage> {
                 user,
                 content,
                 color,
+                emote,
             })
         }
         "SEND_GIFT_V2" => parse_gift_v2(&data),
@@ -1423,6 +1519,7 @@ fn parse_message(body: &[u8]) -> Option<DanmakuMessage> {
                 user,
                 content: format!("赠送 {gift} × {num}"),
                 color: 0xFFB027,
+                emote: None,
             })
         }
         "SUPER_CHAT_MESSAGE" => {
@@ -1438,6 +1535,7 @@ fn parse_message(body: &[u8]) -> Option<DanmakuMessage> {
                 user,
                 content: format!("[{price} 元] {text}"),
                 color: 0x2EA7E0,
+                emote: None,
             })
         }
         "GUARD_BUY" => {
@@ -1453,6 +1551,7 @@ fn parse_message(body: &[u8]) -> Option<DanmakuMessage> {
                 user,
                 content: format!("开通了 {gift} × {num}"),
                 color: 0xA06BFF,
+                emote: None,
             })
         }
         _ => None,
@@ -1528,6 +1627,7 @@ mod tests {
             user: Some("观众".into()),
             content: format!("{kind} 内容"),
             color: 0x00_FF_FF,
+            emote: None,
         }
     }
 
@@ -1660,6 +1760,68 @@ mod tests {
         assert_eq!(message.content, "哈哈哈");
         assert_eq!(message.user.as_deref(), Some("小明"));
         assert_eq!(message.color, 0x123456);
+    }
+
+    #[test]
+    fn parses_bilibili_pure_emote() {
+        let json = r#"{"cmd":"DANMU_MSG","info":[[0,1,25,16777215,0,0,0,"",0,0,0,0,1,{"url":"//i0.hdslb.com/bfs/live/emote.png","width":"183","height":60,"is_dynamic":1,"emoticon_unique":"official_13"}],"[空之轨迹1st表情包_对不起]",[42,"小明"]]}"#;
+        let outcome = parse_frame(&danmu_packet(json));
+        assert_eq!(outcome.messages.len(), 1);
+        let message = &outcome.messages[0];
+        assert_eq!(message.content, "[空之轨迹1st表情包_对不起]");
+        let emote = message.emote.as_ref().expect("应解析出表情");
+        assert_eq!(emote.url, "https://i0.hdslb.com/bfs/live/emote.png");
+        assert_eq!(emote.width, 183);
+        assert_eq!(emote.height, 60);
+        assert_eq!(emote.alt, "空之轨迹1st表情包_对不起");
+        assert!(emote.animated);
+    }
+
+    #[test]
+    fn rejects_emote_urls_outside_bilibili_cdn() {
+        assert_eq!(
+            bilibili_emote_url("//i0.hdslb.com/bfs/live/emote.png").as_deref(),
+            Some("https://i0.hdslb.com/bfs/live/emote.png")
+        );
+        assert_eq!(
+            bilibili_emote_url("http://i0.hdslb.com/bfs/live/emote.png").as_deref(),
+            Some("https://i0.hdslb.com/bfs/live/emote.png")
+        );
+        assert!(bilibili_emote_url("http://evil.example/emote.png").is_none());
+        assert!(bilibili_emote_url("http://i0.hdslb.com@evil.example/emote.png").is_none());
+        assert!(bilibili_emote_url("https://evil.example/emote.png").is_none());
+        assert!(bilibili_emote_url("https://i0.hdslb.com.evil.example/emote.png").is_none());
+        assert!(bilibili_emote_url("https://evil.example#@i0.hdslb.com/emote.png").is_none());
+        assert!(bilibili_emote_url("https://i0.hdslb.com@evil.example/emote.png").is_none());
+        assert!(bilibili_emote_url("https://user@i0.hdslb.com/emote.png").is_none());
+    }
+
+    #[test]
+    fn writer_persists_emote_for_replay() {
+        let dir = std::env::temp_dir().join(format!("hivecast-danmaku-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("emote.jsonl");
+        let writer = RecordWriter::new(&path, RecordRules::new(true, true, true)).expect("writer");
+        let mut chat = record_message("chat");
+        chat.content = "[表情]".into();
+        chat.emote = Some(DanmakuEmote {
+            url: "https://i0.hdslb.com/bfs/live/emote.png".into(),
+            width: 183,
+            height: 60,
+            alt: "表情".into(),
+            animated: false,
+        });
+        writer.push(&chat);
+        let (_, count) = writer.finish();
+        assert_eq!(count, 1);
+        let text = std::fs::read_to_string(&path).expect("jsonl");
+        let row: Value = serde_json::from_str(text.trim()).expect("json row");
+        assert_eq!(row["e"]["url"], "https://i0.hdslb.com/bfs/live/emote.png");
+        assert_eq!(row["e"]["width"], 183);
+        assert_eq!(row["e"]["height"], 60);
+        assert_eq!(row["e"]["alt"], "表情");
+        assert_eq!(row["e"]["animated"], false);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1896,6 +2058,7 @@ fn douyu_message(raw: &str) -> Option<DanmakuMessage> {
                 content,
                 // 没有 col 字段时保持白色（发送端偶尔省略，不能按索引 0 当成红色）。
                 color: douyu_color(fields.get("col").copied().unwrap_or("")),
+                emote: None,
             })
         }
         Some("dgb") => {
@@ -1913,6 +2076,7 @@ fn douyu_message(raw: &str) -> Option<DanmakuMessage> {
                 user: fields.get("nn").map(|name| douyu_unescape(name)),
                 content: format!("{name} x{count}"),
                 color: 0xFF_C8_5C,
+                emote: None,
             })
         }
         Some("spbc") => {
@@ -1931,6 +2095,7 @@ fn douyu_message(raw: &str) -> Option<DanmakuMessage> {
                 user: fields.get("sn").map(|name| douyu_unescape(name)),
                 content: format!("{name} x{count}"),
                 color: 0xFF_C8_5C,
+                emote: None,
             })
         }
         Some("bc_buy_deserve") => {
@@ -1949,6 +2114,7 @@ fn douyu_message(raw: &str) -> Option<DanmakuMessage> {
                 user,
                 content: format!("酬勤 Lv{level} x{count}"),
                 color: 0xFF_C8_5C,
+                emote: None,
             })
         }
         Some("ssd") => {
@@ -1966,6 +2132,7 @@ fn douyu_message(raw: &str) -> Option<DanmakuMessage> {
                     .map(|name| douyu_unescape(name)),
                 content,
                 color: 0xFF_8A_00,
+                emote: None,
             })
         }
         _ => None,
@@ -2616,6 +2783,7 @@ fn huya_message(uri: i64, msg_id: i64, data: &[u8], room_uid: i64) -> Option<Huy
                     user: if user.is_empty() { None } else { Some(user) },
                     content,
                     color: huya_color(color),
+                    emote: None,
                 },
             })
         }
@@ -2646,6 +2814,7 @@ fn huya_message(uri: i64, msg_id: i64, data: &[u8], room_uid: i64) -> Option<Huy
                     user: if user.is_empty() { None } else { Some(user) },
                     content: format!("{name} x{count}"),
                     color: 0xFF_C8_5C,
+                    emote: None,
                 },
             })
         }
@@ -3088,6 +3257,7 @@ mod huya_tests {
                 user: Some("甲".into()),
                 content: "666".into(),
                 color: 0xFF_FF_FF,
+                emote: None,
             },
         };
         assert!(deduper.allow(&event, now));
@@ -3102,6 +3272,7 @@ mod huya_tests {
                 user: Some("乙".into()),
                 content: "哈哈".into(),
                 color: 0xFF_FF_FF,
+                emote: None,
             },
         };
         assert!(deduper.allow(&legacy, now));
@@ -3430,6 +3601,7 @@ async fn douyin_session(
                 } else {
                     0xFFFFFF
                 },
+                emote: None,
             };
             accept(conn, &mut window, &mut count, batch, message);
         }
