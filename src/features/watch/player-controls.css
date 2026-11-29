@@ -252,7 +252,7 @@
 }
 
 .player-volume-popover .hv-volume__fill {
-  background: rgba(255, 255, 255, .96);
+  background: var(--player-yellow, var(--c-accent));
 }
 
 .player-volume-popover .hv-volume__thumb {

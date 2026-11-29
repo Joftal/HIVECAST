@@ -1257,7 +1257,6 @@ function SlotCell({
     };
   }, [session.roomId, session.requestedQn]);
   const retryIn = useSecondsLeft(session.retryAt);
-  const sounding = volume > 0;
   const degraded =
     session.requestedQn > 0 && session.actualQn > 0 && session.actualQn !== session.requestedQn;
   const actualQuality =
@@ -1336,8 +1335,7 @@ function SlotCell({
     <section
       className={[
         "group relative flex h-full w-full flex-col overflow-hidden bg-black transition-[border-color,box-shadow] duration-200",
-        compact ? "rounded-none border-0" : "rounded-[8px] border",
-        sounding ? "border-accent/50 shadow-[0_0_0_1px_rgba(255,180,58,0.16)]" : "border-white/10",
+        compact ? "rounded-none border-0" : "rounded-[8px] border border-white/10",
       ].join(" ")}
     >
       <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex h-9 items-center gap-2 bg-gradient-to-b from-black/55 via-black/20 to-transparent px-2.5 opacity-0 transition-opacity duration-200 [text-shadow:0_1px_2px_rgba(0,0,0,0.7)] group-hover:opacity-100 group-focus-within:opacity-100">
