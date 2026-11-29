@@ -707,8 +707,12 @@ export default function Player({
           if (end < durationMs - 800) onSeek(Math.min(durationMs, end + leadMs));
         }}
         onClick={() => {
-          setPrefsOpen(false);
-          setQualityOpen(false);
+          // 设置浮层/画质菜单打开时，点画面只负责收起，不要顺带暂停或播放。
+          if (prefsOpen || qualityOpen) {
+            setPrefsOpen(false);
+            setQualityOpen(false);
+            return;
+          }
           toggle();
         }}
         onDoubleClick={() => {
