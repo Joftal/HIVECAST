@@ -1029,7 +1029,9 @@
     "danmakuOutline": "Outline",
     "danmakuOutlineHeavy": "Heavy",
     "danmakuOutlineOutline": "Outline",
-    "danmakuOutlineShadow": "45° shadow",
+    "danmakuOutlineShadow": "Shadow",
+    "danmakuPreview": "Preview",
+    "danmakuPreviewSample": "Danmaku Aa 123",
     "danmakuResetDefaults": "Restore defaults",
     "fitCover": "Fill tile",
     "fitContain": "Fit picture"

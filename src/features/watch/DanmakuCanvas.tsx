@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { onDanmakuBatch, type DanmakuMessage } from "../../lib/ipc";
 import { snapArea, useDanmakuPrefs } from "../../lib/danmakuPrefs";
+import { applyDanmakuOutline, danmakuFontOf } from "./danmakuStyle";
 
 type Props = {
   roomId?: string;
@@ -32,16 +33,6 @@ const MAX_LANES = 96;
 // 仅防止极端情况下队列无限增长；不参与密度/重叠策略。
 const MAX_QUEUE = 5000;
 const DURATION = 9000;
-const BASE_FONT = 15;
-const FONT_FAMILIES = {
-  sans: '"PingFang SC", "Microsoft YaHei", system-ui, sans-serif',
-  serif: '"Songti SC", SimSun, serif',
-  kai: '"Kaiti SC", KaiTi, STKaiti, serif',
-} as const;
-
-function fontOf(scale: number, family: keyof typeof FONT_FAMILIES, bold: boolean): string {
-  return `${bold ? 700 : 400} ${Math.round(BASE_FONT * scale)}px ${FONT_FAMILIES[family]}`;
-}
 
 function colorOf(value: number): string {
   // B 站把白色存成 0xFFFFFF，也有房间/旧客户端下发 0；ASS 导出把 0 当白色，
@@ -112,7 +103,7 @@ export default function DanmakuCanvas({
     let raf = 0;
     let disposed = false;
     // 用户改字号/速度/区域/重叠时整体重建绘制循环：参数少、重建便宜，比在循环里读 ref 更不容易出错。
-    let font = fontOf(fontScale, fontFamily, bold);
+    let font = danmakuFontOf(fontScale, fontFamily, bold);
     // 回放游标：只按播放位置单调推进，seek 时重置。
     let replayCursor = 0;
     let replayMessages: DanmakuMessage[] | null = null;
@@ -129,7 +120,7 @@ export default function DanmakuCanvas({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       // B 站式「弹幕随屏幕缩放」：以大画面 1280px 为 1x，小窗不缩得太小。
       const screen = scaleWithScreen ? Math.max(0.8, Math.min(1.45, width / 1280)) : 1;
-      font = fontOf(fontScale * screen, fontFamily, bold);
+      font = danmakuFontOf(fontScale * screen, fontFamily, bold);
       const areaHeight = height * snapArea(area);
       lanes = Math.max(1, Math.min(MAX_LANES, Math.floor(areaHeight / LANE_HEIGHT)));
       // 轨道数受 26px 行高取整；把行距摊到所选区域内，避免 25% 只用到两成高度。
@@ -235,20 +226,7 @@ export default function DanmakuCanvas({
         }
         const y = 8 + item.lane * laneStep;
         ctx.font = font;
-        ctx.lineWidth = outline === "heavy" ? 4 : outline === "outline" ? 2.5 : 1.5;
-        ctx.lineJoin = "round";
-        ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
-        if (outline === "shadow45") {
-          ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
-          ctx.shadowOffsetX = 1.5;
-          ctx.shadowOffsetY = 1.5;
-          ctx.shadowBlur = 0;
-        } else {
-          ctx.shadowColor = "transparent";
-          ctx.shadowOffsetX = 0;
-          ctx.shadowOffsetY = 0;
-          ctx.shadowBlur = 0;
-        }
+        applyDanmakuOutline(ctx, outline);
         ctx.strokeText(item.text, x, y + 16);
         ctx.fillStyle = item.color;
         ctx.fillText(item.text, x, y + 16);

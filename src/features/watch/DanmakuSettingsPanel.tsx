@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Checkbox } from "../../components/arc/checkbox/checkbox";
 import { Button, Segmented, cx } from "../../components/ui/Controls";
 import { SelectMenu } from "../../components/ui/SelectMenu";
+import DanmakuFontPreview from "./DanmakuFontPreview";
 import {
   snapArea,
   useDanmakuPrefs,
@@ -105,7 +106,7 @@ export default function DanmakuSettingsPanel() {
                   prefs.set({ fontFamily: value as DanmakuFontFamily })
                 }
                 menuVariant="video"
-                className="w-[154px]"
+                className="w-[112px]"
               />
               <div className={cx("dm-settings__checkbox-row dm-settings__bold", prefs.bold && "is-checked")}>
                 <Checkbox
@@ -129,6 +130,8 @@ export default function DanmakuSettingsPanel() {
               }))}
             />
           </div>
+
+          <DanmakuFontPreview />
         </div>
 
         <div className="dm-settings__advanced-footer">

@@ -419,7 +419,8 @@
 }
 
 .dm-settings__checkbox-row > div {
-  align-items: center;
+  /* Checkbox 的 .copy 已按 18px 视觉方块算好 padding-top；再整体居中会让文字下移约 4px。 */
+  align-items: flex-start;
 }
 
 .dm-settings__checkbox-row label {
@@ -512,6 +513,25 @@
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.dm-settings__preview-canvas {
+  display: block;
+  width: 100%;
+  height: 56px;
+  border-radius: 8px;
+  /* 用明暗渐变模拟视频画面：白字与黑色描边/投影在浅色一侧才看得清。 */
+  background:
+    radial-gradient(
+      120% 180% at 18% 44%,
+      rgba(214, 221, 232, 0.96) 0%,
+      rgba(160, 171, 188, 0.92) 36%,
+      rgba(82, 93, 110, 0.9) 70%,
+      rgba(25, 30, 39, 0.92) 100%
+    );
+  box-shadow:
+    inset 0 0 0 1px var(--dm-line),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .dm-settings__advanced-footer {
