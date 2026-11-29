@@ -2812,6 +2812,10 @@ async fn huya_once(
     let mut count = 0u32;
     let mut batch: Vec<DanmakuMessage> = Vec::new();
     let mut deduper = HuyaDeduper::default();
+    // 固定节拍的 200ms 批次定时器。不能在 select! 里每轮新建 sleep：
+    // 弹幕连续不断时 sleep 会被反复取消，flush 永远轮不到，整批消息卡到断线。
+    let mut batch_tick = tokio::time::interval(BATCH_WINDOW);
+    batch_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
@@ -2839,7 +2843,7 @@ async fn huya_once(
                     None => return Err("虎牙弹幕连接结束".into()),
                 }
             }
-            _ = tokio::time::sleep(BATCH_WINDOW) => {
+            _ = batch_tick.tick() => {
                 flush(app, conn, &mut batch);
             }
         }

@@ -29,7 +29,8 @@ const LANE_HEIGHT = 26;
 const LANE_GAP = 18;
 // 只做极端窗口的兜底；75% 与 100% 在 1080p 下分别约 25 / 34 轨，上限必须高于它们。
 const MAX_LANES = 96;
-const MAX_ITEMS = 160;
+// 仅防止极端情况下队列无限增长；不参与密度/重叠策略。
+const MAX_QUEUE = 5000;
 const DURATION = 9000;
 const BASE_FONT = 15;
 const FONT_FAMILIES = {
@@ -89,7 +90,7 @@ export default function DanmakuCanvas({
   const fontScale = useDanmakuPrefs((state) => state.fontScale);
   const speedScale = useDanmakuPrefs((state) => state.speed);
   const area = useDanmakuPrefs((state) => state.area);
-  const density = useDanmakuPrefs((state) => state.density);
+  const overlap = useDanmakuPrefs((state) => state.overlap);
   const scaleWithScreen = useDanmakuPrefs((state) => state.scaleWithScreen);
   const fontFamily = useDanmakuPrefs((state) => state.fontFamily);
   const bold = useDanmakuPrefs((state) => state.bold);
@@ -110,14 +111,12 @@ export default function DanmakuCanvas({
     let laneReadyAt: number[] = [];
     let raf = 0;
     let disposed = false;
-    // 用户改字号/速度/区域/密度时整体重建绘制循环：参数少、重建便宜，比在循环里读 ref 更不容易出错。
+    // 用户改字号/速度/区域/重叠时整体重建绘制循环：参数少、重建便宜，比在循环里读 ref 更不容易出错。
     let font = fontOf(fontScale, fontFamily, bold);
     // 回放游标：只按播放位置单调推进，seek 时重置。
     let replayCursor = 0;
     let replayMessages: DanmakuMessage[] | null = null;
     let replayLastPos = 0;
-    const perFrame = Math.max(2, Math.min(6, Math.round(3 * density)));
-    const maxItems = Math.round(MAX_ITEMS * Math.min(density, 1.6));
     const duration = DURATION / speedScale;
 
     const resize = () => {
@@ -145,9 +144,8 @@ export default function DanmakuCanvas({
     resize();
 
     const spawn = (now: number) => {
-      // 密度越高，每帧最多放出的条数越多，轨道间隙也越窄。
-      let placed = 0;
-      while (queue.length > 0 && placed < perFrame) {
+      // 不再按“密度”限制每帧条数或同屏条数：收到的弹幕全部排队，按轨道顺序上屏。
+      while (queue.length > 0) {
         const message = queue.shift();
         if (!message) break;
         const text = labelOf(message);
@@ -165,17 +163,21 @@ export default function DanmakuCanvas({
           }
         }
         if (lane < 0) {
-          // 轨道暂时全满：把这条放回队首等下一帧，不能整队清空。
-          // 队列超过上限时只丢最旧的，保留最近的弹幕。
-          queue.unshift(message);
-          if (queue.length > maxItems) {
-            queue.splice(0, queue.length - maxItems);
+          if (!overlap) {
+            // 不允许重叠：放回队首，等下一帧有轨道空出来；队列本身不丢消息。
+            queue.unshift(message);
+            break;
           }
-          break;
+          // 允许重叠：所有轨道都忙时，选最早空出的轨道直接叠上去，
+          // 这样高弹幕量下也不会把消息留在队列里。
+          lane = 0;
+          for (let index = 1; index < lanes; index += 1) {
+            if (laneReadyAt[index] < laneReadyAt[lane]) lane = index;
+          }
         }
 
         const speed = (width + textWidth) / duration;
-        laneReadyAt[lane] = now + (textWidth + LANE_GAP / density) / speed;
+        laneReadyAt[lane] = now + (textWidth + LANE_GAP) / speed;
         items.push({
           text,
           color: colorOf(message.color),
@@ -186,9 +188,7 @@ export default function DanmakuCanvas({
           width: textWidth,
           speed,
         });
-        placed += 1;
       }
-      if (items.length > maxItems) items.splice(0, items.length - maxItems);
     };
 
     const draw = (now: number) => {
@@ -262,7 +262,9 @@ export default function DanmakuCanvas({
       void onDanmakuBatch((batch) => {
         if (batch.roomId !== roomId) return;
         for (const message of batch.messages) queue.push(message);
-        if (queue.length > MAX_ITEMS * 2) queue.splice(0, queue.length - MAX_ITEMS * 2);
+        if (queue.length > MAX_QUEUE) {
+          queue.splice(0, queue.length - MAX_QUEUE);
+        }
       }).then((unlisten) => {
         if (disposed) unlisten();
         else off = unlisten;
@@ -277,12 +279,12 @@ export default function DanmakuCanvas({
       items.length = 0;
       queue.length = 0;
     };
-  }, [roomId, fontScale, speedScale, area, density, scaleWithScreen, fontFamily, bold, outline]);
+  }, [roomId, fontScale, speedScale, area, overlap, scaleWithScreen, fontFamily, bold, outline]);
 
   return (
     <canvas
       ref={canvasRef}
-      aria-hidden
+      aria-hidden="true"
       className="pointer-events-none absolute inset-0 h-full w-full transition-opacity duration-200"
       style={{ opacity: enabled ? opacity : 0 }}
     />

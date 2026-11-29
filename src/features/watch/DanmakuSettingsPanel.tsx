@@ -159,21 +159,16 @@ export default function DanmakuSettingsPanel() {
         </div>
 
         <div className="dm-settings__block">
-          <div className="dm-settings__field-label">{t("watch.danmakuDensity")}</div>
-          <Segmented
-            fullWidth
-            value={prefs.density < 1.15 ? "normal" : prefs.density < 1.6 ? "more" : "overlap"}
-            onChange={(next) =>
-              prefs.set({
-                density: next === "normal" ? 1 : next === "more" ? 1.35 : 1.8,
-              })
-            }
-            items={[
-              { key: "normal", label: t("watch.danmakuDensityNormal") },
-              { key: "more", label: t("watch.danmakuDensityMore") },
-              { key: "overlap", label: t("watch.danmakuDensityOverlap") },
-            ]}
-          />
+          <div className="dm-settings__checkbox-row">
+            <Checkbox
+              checked={prefs.overlap}
+              onCheckedChange={(next) => prefs.set({ overlap: next === true })}
+              label={t("watch.danmakuOverlap")}
+            />
+          </div>
+          {!prefs.overlap && (
+            <p className="dm-settings__hint">{t("watch.danmakuOverlapHint")}</p>
+          )}
         </div>
 
         <SliderRow

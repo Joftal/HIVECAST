@@ -14,8 +14,8 @@ export type DanmakuPrefs = {
   speed: number;
   /** 弹幕占画面高度的比例；只允许 25%、50%、75%、100% 四档 */
   area: number;
-  /** 密度倍率：1 正常 / 1.35 较多 / 1.8 重叠 */
-  density: number;
+  /** 轨道全满时是否允许叠加显示；默认 true，避免高弹幕量下持续排队。 */
+  overlap: boolean;
   /** 字号是否随播放器尺寸缩放 */
   scaleWithScreen: boolean;
   /** 高级设置里的字体族；只影响 Canvas 渲染。 */
@@ -34,7 +34,7 @@ export const DEFAULT_PREFS: DanmakuPrefs = {
   fontScale: 1,
   speed: 1,
   area: 1,
-  density: 1,
+  overlap: true,
   scaleWithScreen: true,
   fontFamily: "sans",
   bold: true,
@@ -65,7 +65,7 @@ export function sanitizePrefs(input: Partial<DanmakuPrefs>): Partial<DanmakuPref
   if (input.fontScale !== undefined) out.fontScale = clamp(input.fontScale, 0.75, 1.6);
   if (input.speed !== undefined) out.speed = clamp(input.speed, 0.5, 2);
   if (input.area !== undefined) out.area = snapArea(input.area);
-  if (input.density !== undefined) out.density = clamp(input.density, 0.75, 2);
+  if (input.overlap !== undefined) out.overlap = Boolean(input.overlap);
   if (input.scaleWithScreen !== undefined) out.scaleWithScreen = Boolean(input.scaleWithScreen);
   if (input.fontFamily !== undefined) {
     out.fontFamily = ["sans", "serif", "kai"].includes(input.fontFamily)

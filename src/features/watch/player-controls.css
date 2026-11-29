@@ -433,6 +433,13 @@
   color: var(--dm-yellow);
 }
 
+.dm-settings__hint {
+  margin: 6px 0 0;
+  color: var(--dm-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .dm-settings__bold {
   flex: 1;
   justify-content: flex-end;
