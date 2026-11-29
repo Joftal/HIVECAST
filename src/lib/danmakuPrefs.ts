@@ -12,7 +12,7 @@ export type DanmakuPrefs = {
   fontScale: number;
   /** 滚动速度倍率 0.5 – 2（越大越快） */
   speed: number;
-  /** 弹幕占画面高度的比例 0.3 – 1 */
+  /** 弹幕占画面高度的比例；只允许 25%、50%、75%、100% 四档 */
   area: number;
   /** 密度倍率：1 正常 / 1.35 较多 / 1.8 重叠 */
   density: number;
@@ -46,13 +46,25 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+/** 面板只提供四档；旧版本存过的连续值在读取时也归一到最近一档。 */
+export const AREA_STEPS = [0.25, 0.5, 0.75, 1] as const;
+
+export function snapArea(value: number): number {
+  const target = clamp(value, 0.25, 1);
+  let best: number = AREA_STEPS[0];
+  for (const step of AREA_STEPS) {
+    if (Math.abs(step - target) < Math.abs(best - target)) best = step;
+  }
+  return best;
+}
+
 /** 把外部输入夹到合法区间；面板与持久化恢复都走它，避免手改 localStorage 把画布搞崩。 */
 export function sanitizePrefs(input: Partial<DanmakuPrefs>): Partial<DanmakuPrefs> {
   const out: Partial<DanmakuPrefs> = {};
   if (input.opacity !== undefined) out.opacity = clamp(input.opacity, 0.3, 1);
   if (input.fontScale !== undefined) out.fontScale = clamp(input.fontScale, 0.75, 1.6);
   if (input.speed !== undefined) out.speed = clamp(input.speed, 0.5, 2);
-  if (input.area !== undefined) out.area = clamp(input.area, 0.3, 1);
+  if (input.area !== undefined) out.area = snapArea(input.area);
   if (input.density !== undefined) out.density = clamp(input.density, 0.75, 2);
   if (input.scaleWithScreen !== undefined) out.scaleWithScreen = Boolean(input.scaleWithScreen);
   if (input.fontFamily !== undefined) {

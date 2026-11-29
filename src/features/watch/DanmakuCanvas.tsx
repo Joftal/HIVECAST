@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { onDanmakuBatch, type DanmakuMessage } from "../../lib/ipc";
-import { useDanmakuPrefs } from "../../lib/danmakuPrefs";
+import { snapArea, useDanmakuPrefs } from "../../lib/danmakuPrefs";
 
 type Props = {
   roomId?: string;
@@ -27,7 +27,8 @@ type Item = {
 
 const LANE_HEIGHT = 26;
 const LANE_GAP = 18;
-const MAX_LANES = 9;
+// 只做极端窗口的兜底；75% 与 100% 在 1080p 下分别约 25 / 34 轨，上限必须高于它们。
+const MAX_LANES = 96;
 const MAX_ITEMS = 160;
 const DURATION = 9000;
 const BASE_FONT = 15;
@@ -105,6 +106,7 @@ export default function DanmakuCanvas({
     let width = 0;
     let height = 0;
     let lanes = 0;
+    let laneStep = LANE_HEIGHT;
     let laneReadyAt: number[] = [];
     let raf = 0;
     let disposed = false;
@@ -129,7 +131,10 @@ export default function DanmakuCanvas({
       // B 站式「弹幕随屏幕缩放」：以大画面 1280px 为 1x，小窗不缩得太小。
       const screen = scaleWithScreen ? Math.max(0.8, Math.min(1.45, width / 1280)) : 1;
       font = fontOf(fontScale * screen, fontFamily, bold);
-      lanes = Math.max(1, Math.min(MAX_LANES, Math.floor((height * area) / LANE_HEIGHT)));
+      const areaHeight = height * snapArea(area);
+      lanes = Math.max(1, Math.min(MAX_LANES, Math.floor(areaHeight / LANE_HEIGHT)));
+      // 轨道数受 26px 行高取整；把行距摊到所选区域内，避免 25% 只用到两成高度。
+      laneStep = Math.max(LANE_HEIGHT, areaHeight / lanes);
       laneReadyAt = new Array(lanes).fill(0);
       // 尺寸变了就把在飞的清掉，避免坐标错位。
       items.length = 0;
@@ -228,7 +233,7 @@ export default function DanmakuCanvas({
           items.splice(index, 1);
           continue;
         }
-        const y = 8 + item.lane * LANE_HEIGHT;
+        const y = 8 + item.lane * laneStep;
         ctx.font = font;
         ctx.lineWidth = outline === "heavy" ? 4 : outline === "outline" ? 2.5 : 1.5;
         ctx.lineJoin = "round";

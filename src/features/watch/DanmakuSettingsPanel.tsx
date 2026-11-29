@@ -5,6 +5,7 @@ import { Checkbox } from "../../components/arc/checkbox/checkbox";
 import { Button, Segmented, cx } from "../../components/ui/Controls";
 import { SelectMenu } from "../../components/ui/SelectMenu";
 import {
+  snapArea,
   useDanmakuPrefs,
   type DanmakuFontFamily,
   type DanmakuOutline,
@@ -64,6 +65,13 @@ const OUTLINE_OPTIONS: { value: DanmakuOutline; labelKey: string }[] = [
   { value: "outline", labelKey: "watch.danmakuOutlineOutline" },
   { value: "shadow45", labelKey: "watch.danmakuOutlineShadow" },
 ];
+
+const AREA_OPTIONS = [
+  { key: "1", labelKey: "watch.danmakuAreaQuarter" },
+  { key: "2", labelKey: "watch.danmakuAreaHalf" },
+  { key: "3", labelKey: "watch.danmakuAreaThreeQuarter" },
+  { key: "4", labelKey: "watch.danmakuAreaFull" },
+] as const;
 
 export default function DanmakuSettingsPanel() {
   const { t } = useTranslation();
@@ -135,15 +143,20 @@ export default function DanmakuSettingsPanel() {
   return (
     <section className="dm-settings" role="dialog" aria-label={t("watch.danmakuSettings")}>
       <div className="dm-settings__body">
-        <SliderRow
-          label={t("watch.danmakuArea")}
-          value={prefs.area}
-          min={0.3}
-          max={1}
-          step={0.05}
-          valueLabel={`${Math.round(prefs.area * 100)}%`}
-          onChange={(next) => prefs.set({ area: next })}
-        />
+        <div className="dm-settings__block">
+          <div className="dm-settings__field-label">{t("watch.danmakuArea")}</div>
+          <div className="dm-settings__area">
+            <Segmented
+              fullWidth
+              value={String(Math.round(snapArea(prefs.area) * 4))}
+              onChange={(next) => prefs.set({ area: Number(next) / 4 })}
+              items={AREA_OPTIONS.map((option) => ({
+                key: option.key,
+                label: t(option.labelKey),
+              }))}
+            />
+          </div>
+        </div>
 
         <div className="dm-settings__block">
           <div className="dm-settings__field-label">{t("watch.danmakuDensity")}</div>
