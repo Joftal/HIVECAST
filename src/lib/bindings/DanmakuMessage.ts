@@ -22,6 +22,6 @@ user: string | null, content: string,
  */
 color: number,
 /**
- * 纯表情弹幕的图片；普通文本和暂不支持的混排消息为 None。
+ * 带表情弹幕（纯表情或文字+表情混排）的图片；普通文本为 None。
  */
 emote: DanmakuEmote | null, };

@@ -1434,17 +1434,30 @@ fn emote_dimension(value: Option<&Value>) -> u32 {
 fn bilibili_emote(content: &str, info: &[Value]) -> Option<DanmakuEmote> {
     let meta = info.first()?;
     let dm_type = meta.get(12).and_then(Value::as_u64);
-    // 0 文本、1 表情、2 语音；只有 1（或字段缺失但带表情数据）才处理。
-    if dm_type.is_some_and(|kind| kind != 1) {
+    // 0 文本、1 表情、2 语音。文字+表情混排可能仍标 0，但会带表情元数据；
+    // 只要字段里有合法 CDN 地址就处理，2 及以上（语音等）直接跳过。
+    if dm_type.is_some_and(|kind| kind > 1) {
         return None;
     }
     let options = meta.get(13)?;
     let url = bilibili_emote_url(options.get("url")?.as_str()?)?;
-    let alt = content
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim();
+    let trimmed = content.trim();
+    let alt = if let Some(inner) = trimmed
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .filter(|inner| !inner.contains('[') && !inner.contains(']'))
+    {
+        // 纯表情：正文就是 [名字]。
+        inner.trim()
+    } else if let Some(start) = trimmed.find('[') {
+        // 混排：正文里第一个 [名字] 视为这条表情的占位符。
+        trimmed[start + 1..]
+            .split_once(']')
+            .map(|(name, _)| name.trim())
+            .unwrap_or("")
+    } else {
+        ""
+    };
     let alt = if alt.is_empty() {
         options
             .get("emoticon_unique")
@@ -1775,6 +1788,19 @@ mod tests {
         assert_eq!(emote.height, 60);
         assert_eq!(emote.alt, "空之轨迹1st表情包_对不起");
         assert!(emote.animated);
+    }
+
+    #[test]
+    fn parses_bilibili_mixed_text_emote() {
+        // 文字+表情混排：dm_type 可能仍是 0，但 info[0][13] 带表情元数据。
+        // alt 必须取正文里的 [名字]，前端才能用它把整段拆成文字/表情片段。
+        let json = r#"{"cmd":"DANMU_MSG","info":[[0,1,25,16777215,0,0,0,"",0,0,0,0,0,{"url":"//i0.hdslb.com/bfs/live/emote.png","width":183,"height":60,"is_dynamic":0}],"前方高能[嘻嘻]快跑",[42,"小明"]]}"#;
+        let outcome = parse_frame(&danmu_packet(json));
+        assert_eq!(outcome.messages.len(), 1);
+        let message = &outcome.messages[0];
+        assert_eq!(message.content, "前方高能[嘻嘻]快跑");
+        let emote = message.emote.as_ref().expect("混排也应解析出表情");
+        assert_eq!(emote.alt, "嘻嘻");
     }
 
     #[test]

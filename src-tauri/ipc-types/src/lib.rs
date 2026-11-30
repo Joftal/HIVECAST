@@ -604,8 +604,8 @@ pub struct StreamOptions {
 
 /// 平台表情（目前只有 B 站直播表情）。
 ///
-/// 一条表情弹幕仍然保留 `content` 作为占位/回退文字，客户端优先渲染图片；
-/// 文字与表情混排的消息暂不拆段，整条按普通文本处理。
+/// 一条带表情的弹幕仍然保留 `content` 作为占位/回退文字；表情在正文里
+/// 用 `[alt]` 占位，可以出现在开头、中间或结尾，客户端按占位符拆成文字/表情片段。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../../src/lib/bindings/")]
@@ -636,7 +636,7 @@ pub struct DanmakuMessage {
     pub content: String,
     /// 0xRRGGBB
     pub color: u32,
-    /// 纯表情弹幕的图片；普通文本和暂不支持的混排消息为 None。
+    /// 带表情弹幕（纯表情或文字+表情混排）的图片；普通文本为 None。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub emote: Option<DanmakuEmote>,
 }

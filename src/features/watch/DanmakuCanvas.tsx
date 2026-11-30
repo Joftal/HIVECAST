@@ -1,7 +1,14 @@
 import { useEffect, useRef } from "react";
 import { onDanmakuBatch, type DanmakuMessage } from "../../lib/ipc";
 import { snapArea, useDanmakuPrefs } from "../../lib/danmakuPrefs";
-import { applyDanmakuOutline, danmakuFontOf } from "./danmakuStyle";
+import { SEGMENT_GAP, emoteFallbackText, segmentsOf } from "./danmakuSegments";
+import {
+  DANMAKU_EMOTE_BASE_HEIGHT,
+  DANMAKU_EMOTE_BASE_MAX_WIDTH,
+  applyDanmakuOutline,
+  danmakuFontOf,
+  danmakuFontSize,
+} from "./danmakuStyle";
 
 type Props = {
   roomId?: string;
@@ -14,22 +21,24 @@ type Props = {
 
 type Emote = NonNullable<DanmakuMessage["emote"]>;
 
+type LaidSegment =
+  | { kind: "text"; text: string; x: number; width: number }
+  | { kind: "emote"; emote: Emote; x: number; width: number };
+
 type Item = {
-  text: string;
+  /** 按顺序排好的文字/表情片段；混排不再整条二选一。 */
+  segments: LaidSegment[];
   color: string;
-  weight: number;
   lane: number;
   /** 出生时刻（performance.now） */
   bornAt: number;
   /** 左边缘的起始 x（画布宽） */
   startX: number;
-  /** 轨道占用宽度（文字或表情的较大值） */
+  /** 整条弹幕的占用宽度（所有片段 + 片段间距） */
   width: number;
   /** px / ms */
   speed: number;
-  emote?: Emote;
-  /** 表情实际绘制宽度，通常小于轨道占用宽度 */
-  emoteWidth?: number;
+  /** 表情实际绘制高度；没有表情时为空 */
   emoteHeight?: number;
 };
 
@@ -40,9 +49,7 @@ const MAX_LANES = 96;
 // 仅防止极端情况下队列无限增长；不参与密度/重叠策略。
 const MAX_QUEUE = 5000;
 const DURATION = 9000;
-// 表情按行高的约 85% 显示：22px 能完整落在 26px 轨道内，又不会明显小于文字。
-const EMOTE_HEIGHT = 22;
-const EMOTE_MAX_WIDTH = 132;
+// 表情基准 22px；实际尺寸跟随字号与窗口缩放，高分辨率下不会明显偏小。
 
 function colorOf(value: number): string {
   // B 站把白色存成 0xFFFFFF，也有房间/旧客户端下发 0；ASS 导出把 0 当白色，
@@ -63,22 +70,10 @@ function lowerBound(messages: DanmakuMessage[], positionMs: number): number {
   return low;
 }
 
-function labelOf(message: DanmakuMessage): string {
-  const content = message.content;
-  if (!message.user) return content;
-  // 礼物 / SC / 舰长带用户名更有信息量；普通聊天只显示正文，避免刷屏。
-  return message.kind === "chat" ? content : message.user + "：" + content;
-}
-
-function fallbackTextOf(message: DanmakuMessage): string {
-  const label = labelOf(message);
-  if (label.trim()) return label;
-  return message.emote ? "[" + message.emote.alt + "]" : "";
-}
-
-function emoteWidthOf(emote: Emote): number {
+function emoteWidthOf(emote: Emote, height: number, maxWidth: number): number {
   const ratio = emote.width > 0 && emote.height > 0 ? emote.width / emote.height : 1;
-  return Math.max(EMOTE_HEIGHT, Math.min(EMOTE_MAX_WIDTH, EMOTE_HEIGHT * ratio));
+  // 按原始宽高比算宽度；竖长表情不能再被撑成正方形。
+  return Math.max(1, Math.min(maxWidth, height * ratio));
 }
 
 /**
@@ -113,13 +108,18 @@ export default function DanmakuCanvas({
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    // 轨道高度会随字号/表情变大，文字按轨道中线绘制，避免大字号时压到上一轨。
+    ctx.textBaseline = "middle";
 
     const queue: DanmakuMessage[] = [];
     const items: Item[] = [];
     let width = 0;
     let height = 0;
     let lanes = 0;
+    let laneHeight = LANE_HEIGHT;
     let laneStep = LANE_HEIGHT;
+    let emoteHeight = DANMAKU_EMOTE_BASE_HEIGHT;
+    let emoteMaxWidth = DANMAKU_EMOTE_BASE_MAX_WIDTH;
     let laneReadyAt: number[] = [];
     let raf = 0;
     let disposed = false;
@@ -150,18 +150,40 @@ export default function DanmakuCanvas({
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      width = Math.max(1, Math.round(rect.width));
-      height = Math.max(1, Math.round(rect.height));
+      const nextWidth = Math.max(1, Math.round(rect.width));
+      const nextHeight = Math.max(1, Math.round(rect.height));
+      // ResizeObserver 在 observe 后还会补发一次初始回调；尺寸没变就不要清空在飞的弹幕，
+      // 否则单条回放/预览的第一帧会被这次空回调吞掉。
+      if (
+        nextWidth === width &&
+        nextHeight === height &&
+        canvas.width === Math.round(nextWidth * dpr) &&
+        canvas.height === Math.round(nextHeight * dpr)
+      ) {
+        return;
+      }
+      width = nextWidth;
+      height = nextHeight;
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       // B 站式「弹幕随屏幕缩放」：以大画面 1280px 为 1x，小窗不缩得太小。
       const screen = scaleWithScreen ? Math.max(0.8, Math.min(1.45, width / 1280)) : 1;
-      font = danmakuFontOf(fontScale * screen, fontFamily, bold);
+      const scale = fontScale * screen;
+      const fontSize = danmakuFontSize(scale);
+      font = danmakuFontOf(scale, fontFamily, bold);
+      const targetEmoteHeight = Math.max(
+        1,
+        Math.round(DANMAKU_EMOTE_BASE_HEIGHT * scale),
+      );
+      // 表情和字号一起放大时同步加高轨道，否则大表情会被压回 26px，等于没放大。
+      laneHeight = Math.max(LANE_HEIGHT, fontSize + 2, targetEmoteHeight + 2);
       const areaHeight = height * snapArea(area);
-      lanes = Math.max(1, Math.min(MAX_LANES, Math.floor(areaHeight / LANE_HEIGHT)));
-      // 轨道数受 26px 行高取整；把行距摊到所选区域内，避免 25% 只用到两成高度。
-      laneStep = Math.max(LANE_HEIGHT, areaHeight / lanes);
+      lanes = Math.max(1, Math.min(MAX_LANES, Math.floor(areaHeight / laneHeight)));
+      // 轨道数受最小行高取整；把行距摊到所选区域内，避免 25% 只用到两成高度。
+      laneStep = Math.max(laneHeight, areaHeight / lanes);
+      emoteHeight = Math.min(targetEmoteHeight, laneStep - 2);
+      emoteMaxWidth = Math.max(1, Math.round(DANMAKU_EMOTE_BASE_MAX_WIDTH * scale));
       laneReadyAt = new Array(lanes).fill(0);
       // 尺寸变了就把在飞的清掉，避免坐标错位。
       items.length = 0;
@@ -176,15 +198,30 @@ export default function DanmakuCanvas({
       while (queue.length > 0) {
         const message = queue.shift();
         if (!message) break;
-        const text = fallbackTextOf(message);
-        if (!message.emote && !text.trim()) continue;
-        preloadEmote(message.emote);
+        const segments = segmentsOf(message);
+        if (segments.length === 0) continue;
+        for (const segment of segments) {
+          if (segment.kind === "emote") preloadEmote(segment.emote);
+        }
 
         ctx.font = font;
-        const textWidth = text.trim() ? ctx.measureText(text).width : 0;
-        const emoteWidth = message.emote ? emoteWidthOf(message.emote) : 0;
-        const itemWidth = Math.max(textWidth, emoteWidth);
-        if (itemWidth > width * 1.35) continue;
+        const laid: LaidSegment[] = [];
+        let itemWidth = 0;
+        let itemHasEmote = false;
+        for (const segment of segments) {
+          if (laid.length > 0) itemWidth += SEGMENT_GAP;
+          if (segment.kind === "text") {
+            const segmentWidth = ctx.measureText(segment.text).width;
+            laid.push({ ...segment, x: itemWidth, width: segmentWidth });
+            itemWidth += segmentWidth;
+          } else {
+            itemHasEmote = true;
+            const segmentWidth = emoteWidthOf(segment.emote, emoteHeight, emoteMaxWidth);
+            laid.push({ ...segment, x: itemWidth, width: segmentWidth });
+            itemWidth += segmentWidth;
+          }
+        }
+        if (itemWidth <= 0 || itemWidth > width * 1.35) continue;
 
         let lane = -1;
         for (let index = 0; index < lanes; index += 1) {
@@ -210,17 +247,14 @@ export default function DanmakuCanvas({
         const speed = (width + itemWidth) / duration;
         laneReadyAt[lane] = now + (itemWidth + LANE_GAP) / speed;
         items.push({
-          text,
+          segments: laid,
           color: colorOf(message.color),
-          weight: message.kind === "chat" ? 600 : 700,
           lane,
           bornAt: now,
           startX: width,
           width: itemWidth,
           speed,
-          emote: message.emote ?? undefined,
-          emoteWidth,
-          emoteHeight: message.emote ? Math.min(EMOTE_HEIGHT, laneStep - 2) : undefined,
+          emoteHeight: itemHasEmote ? emoteHeight : undefined,
         });
       }
     };
@@ -270,23 +304,48 @@ export default function DanmakuCanvas({
           continue;
         }
         const y = 8 + item.lane * laneStep;
-        const image = item.emote ? images.get(item.emote.url) : undefined;
-        if (image && item.emoteWidth && item.emoteHeight) {
-          // drawImage 也会受 shadow 状态影响；画表情前清掉上一段文字留下的投影。
-          ctx.shadowColor = "transparent";
-          ctx.shadowBlur = 0;
-          ctx.shadowOffsetX = 0;
-          ctx.shadowOffsetY = 0;
-          const top = y + Math.max(0, (laneStep - item.emoteHeight) / 2);
-          ctx.drawImage(image, x, top, item.emoteWidth, item.emoteHeight);
-          continue;
+        const centerY = y + laneStep / 2;
+        for (const segment of item.segments) {
+          const segmentX = x + segment.x;
+          if (segment.kind === "text") {
+            ctx.font = font;
+            applyDanmakuOutline(ctx, outline);
+            ctx.fillStyle = item.color;
+            ctx.strokeText(segment.text, segmentX, centerY);
+            ctx.fillText(segment.text, segmentX, centerY);
+            continue;
+          }
+
+          const image = images.get(segment.emote.url);
+          if (image && item.emoteHeight) {
+            // drawImage 也会受 shadow 状态影响；画表情前清掉上一段文字留下的投影。
+            ctx.shadowColor = "transparent";
+            ctx.shadowBlur = 0;
+            ctx.shadowOffsetX = 0;
+            ctx.shadowOffsetY = 0;
+            const top = y + Math.max(0, (laneStep - item.emoteHeight) / 2);
+            ctx.drawImage(image, segmentX, top, segment.width, item.emoteHeight);
+            continue;
+          }
+
+          // 图片还在加载或加载失败：先画占位文字，成功后下一帧自动换成图片。
+          ctx.font = font;
+          applyDanmakuOutline(ctx, outline);
+          ctx.fillStyle = item.color;
+          if (item.segments.length > 1) {
+            // 混排时占位文字可能比表情宽；裁到片段宽度，避免压住后面的文字。
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(segmentX, y, segment.width, laneStep);
+            ctx.clip();
+            ctx.strokeText(emoteFallbackText(segment.emote), segmentX, centerY);
+            ctx.fillText(emoteFallbackText(segment.emote), segmentX, centerY);
+            ctx.restore();
+          } else {
+            ctx.strokeText(emoteFallbackText(segment.emote), segmentX, centerY);
+            ctx.fillText(emoteFallbackText(segment.emote), segmentX, centerY);
+          }
         }
-        // 图片还在加载或加载失败：先画占位文字，成功后下一帧自动换成图片。
-        ctx.font = font;
-        applyDanmakuOutline(ctx, outline);
-        ctx.strokeText(item.text, x, y + 16);
-        ctx.fillStyle = item.color;
-        ctx.fillText(item.text, x, y + 16);
       }
     };
 
