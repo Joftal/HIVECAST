@@ -229,6 +229,9 @@ pub fn reserve_unique_path(path: &Path) -> std::io::Result<PathBuf> {
         // 未登记完成的录像可能只有分片或收尾清单，不能复用其基名。
         if candidate.exists()
             || candidate.with_extension("jsonl").try_exists()?
+            || candidate
+                .with_extension("danmaku.profile.json")
+                .try_exists()?
             || candidate.with_extension("split.json").try_exists()?
             || !crate::segment::collect_parts(&candidate).is_empty()
         {

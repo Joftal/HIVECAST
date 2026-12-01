@@ -345,6 +345,33 @@
   padding: 12px 20px;
 }
 
+/* 播放器面板的会话级覆盖提示：不写库，关闭页面即恢复全局默认。 */
+.dm-settings__scope {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in oklab, var(--dm-accent) 32%, transparent);
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--dm-accent) 12%, transparent);
+  color: var(--dm-yellow);
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.dm-settings__scope button {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--dm-text);
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
 .dm-settings__row {
   display: grid;
   grid-template-columns: 48px minmax(0, 1fr) 34px;
@@ -494,6 +521,10 @@
 
 .dm-settings__block + .dm-settings__block {
   margin-top: 14px;
+}
+
+.dm-settings__subblock {
+  margin-top: 12px;
 }
 
 .dm-settings__field-label {

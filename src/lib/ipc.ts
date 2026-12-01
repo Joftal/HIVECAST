@@ -23,6 +23,7 @@ import type { RefreshStatus } from "./bindings/RefreshStatus";
 import type { ReleaseEntry } from "./bindings/ReleaseEntry";
 import type { DanmakuBatch } from "./bindings/DanmakuBatch";
 import type { DanmakuMessage } from "./bindings/DanmakuMessage";
+import type { DanmakuProfile } from "./bindings/DanmakuProfile";
 import type { LineInfo } from "./bindings/LineInfo";
 import type { LogStatus } from "./bindings/LogStatus";
 import type { MediaFile } from "./bindings/MediaFile";
@@ -84,6 +85,7 @@ export type {
   RefreshStatus,
   DanmakuBatch,
   DanmakuMessage,
+  DanmakuProfile,
   LineInfo,
   LogStatus,
   MediaFile,
@@ -311,6 +313,11 @@ export async function sessionRemux(sessionId: string): Promise<PostResult> {
   return invoke<PostResult>("session_remux", { sessionId });
 }
 
+/** 手动烧录弹幕：生成 1080p 烧录版并切换为当前主文件，原始源保留。 */
+export async function sessionBurnDanmaku(sessionId: string): Promise<PostResult> {
+  return invoke<PostResult>("session_burn_danmaku", { sessionId });
+}
+
 /** 重试一条失败/已取消的后处理。 */
 export async function postRetry(sessionId: string): Promise<PostResult> {
   return invoke<PostResult>("post_retry", { sessionId });
@@ -415,6 +422,16 @@ export function onDanmakuBatch(handler: (batch: DanmakuBatch) => void): Promise<
 
 export async function settingsGet(): Promise<Settings> {
   return invoke<Settings>("settings_get");
+}
+
+/** 全局弹幕外观默认值；None 表示数据库里还没有，前端需要迁移 localStorage。 */
+export async function danmakuProfileGet(): Promise<DanmakuProfile | null> {
+  return invoke<DanmakuProfile | null>("danmaku_profile_get");
+}
+
+/** 保存全局弹幕外观默认值，返回后端夹紧后的结果。 */
+export async function danmakuProfileSave(profile: DanmakuProfile): Promise<DanmakuProfile> {
+  return invoke<DanmakuProfile>("danmaku_profile_save", { profile });
 }
 
 /** 当前实际使用的 ffmpeg 路径、来源与版本。 */

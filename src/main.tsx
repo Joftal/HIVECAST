@@ -4,6 +4,7 @@ import App from "./App";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { ToastStackProvider } from "./components/arc/toast-stack/toast-stack";
 import { logUiError } from "./lib/uiLog";
+import { useDanmakuPrefs } from "./lib/danmakuPrefs";
 import { installDesktopShellGuards } from "./lib/desktopShell";
 import "./i18n";
 import "@/components/arc/foundation.css";
@@ -31,6 +32,9 @@ if (import.meta.env.DEV) {
     Lab = React.lazy(() => import("./features/design/ArcLab"));
   }
 }
+
+// 全局弹幕外观默认值来自数据库。
+void useDanmakuPrefs.getState().loadGlobal();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

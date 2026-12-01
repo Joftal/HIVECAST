@@ -20,7 +20,7 @@ kind: string,
  */
 position: string,
 /**
- * 仅礼物、SC、上舰携带；三平台普通聊天在服务端归一化时已清空。
+ * 仅礼物、SC、上舰携带；四平台普通聊天在服务端归一化时已清空。
  */
 user: string | null, content: string,
 /**
@@ -35,6 +35,6 @@ color: number,
  */
 emotes: Array<DanmakuEmote>,
 /**
- * B 站 SC 卡片的平台样式；普通弹幕、礼物和其他平台为 None。
+ * B 站 SC 原始样式；普通弹幕、礼物和其他平台为 None。渲染只消费 price/message。
  */
 superChat: SuperChatInfo | null, };

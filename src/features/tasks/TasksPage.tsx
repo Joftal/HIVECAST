@@ -106,6 +106,7 @@ const KIND_KEYS: Record<string, string> = {
   remux: "tasks.kindRemux",
   merge: "tasks.kindMerge",
   danmaku: "tasks.kindDanmaku",
+  burn: "tasks.kindBurn",
   finalize: "tasks.kindFinalize",
 };
 
@@ -231,7 +232,7 @@ function canCancel(run: RunView): TaskView | undefined {
     (task) =>
       (task.state === "running" || task.state === "queued") &&
       !!task.sessionId &&
-      (task.kind === "post" || task.kind === "remux" || task.kind === "merge"),
+      (task.kind === "post" || task.kind === "remux" || task.kind === "burn" || task.kind === "merge"),
   );
 }
 
@@ -240,7 +241,7 @@ function failedTask(run: RunView): TaskView | undefined {
     (task) =>
       (task.state === "failed" || task.state === "interrupted") &&
       !!task.sessionId &&
-      (task.kind === "post" || task.kind === "remux"),
+      (task.kind === "post" || task.kind === "remux" || task.kind === "burn"),
   );
 }
 

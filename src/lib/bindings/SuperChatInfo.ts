@@ -4,7 +4,8 @@
  * B 站醒目留言（Super Chat）的卡片数据。
  *
  * 只有 B 站会下发这些字段；其他平台即使有「超级弹幕」也仍然按普通滚动文字展示。
- * 颜色都是平台下发的 CSS 颜色字符串（如 #2EA7E0），图片是 CDN 地址。
+ * 颜色/图片是平台原始字段，保留用于 JSONL 兼容；当前 Canvas 与 ASS 只用
+ * `price` 选 blivechat classic 价格档、用 `message` 排正文，不渲染头像/背景图。
  */
 export type SuperChatInfo = {
 /**

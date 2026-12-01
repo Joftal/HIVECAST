@@ -633,7 +633,8 @@ fn default_danmaku_position() -> String {
 /// B 站醒目留言（Super Chat）的卡片数据。
 ///
 /// 只有 B 站会下发这些字段；其他平台即使有「超级弹幕」也仍然按普通滚动文字展示。
-/// 颜色都是平台下发的 CSS 颜色字符串（如 `#2EA7E0`），图片是 CDN 地址。
+/// 颜色/图片是平台原始字段，保留用于 JSONL 兼容；当前 Canvas 与 ASS 只用
+/// `price` 选 blivechat classic 价格档、用 `message` 排正文，不渲染头像/背景图。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(export, export_to = "../../../src/lib/bindings/")]
@@ -670,7 +671,7 @@ pub struct DanmakuMessage {
     /// 其他平台和旧录像默认 scroll；回放/录制时也要保留这个位置语义。
     #[serde(default = "default_danmaku_position")]
     pub position: String,
-    /// 仅礼物、SC、上舰携带；三平台普通聊天在服务端归一化时已清空。
+    /// 仅礼物、SC、上舰携带；四平台普通聊天在服务端归一化时已清空。
     pub user: Option<String>,
     pub content: String,
     /// 0xRRGGBB
@@ -681,7 +682,7 @@ pub struct DanmakuMessage {
     /// 只有平台下发了图片地址的 B 站大表情/内联小表情才进入这里。
     #[serde(default)]
     pub emotes: Vec<DanmakuEmote>,
-    /// B 站 SC 卡片的平台样式；普通弹幕、礼物和其他平台为 None。
+    /// B 站 SC 原始样式；普通弹幕、礼物和其他平台为 None。渲染只消费 price/message。
     #[serde(default)]
     pub super_chat: Option<SuperChatInfo>,
 }
@@ -693,6 +694,110 @@ pub struct DanmakuMessage {
 pub struct DanmakuBatch {
     pub room_id: String,
     pub messages: Vec<DanmakuMessage>,
+}
+
+/// 弹幕外观默认值：设置页保存到 `app_setting`，录制开始快照到旁挂文件。
+///
+/// 观看/回放使用「全局默认 + 会话临时覆盖」；录制、ASS 和后续烧录
+/// 只使用录制开始时的全局快照，避免中途改设置导致同一场录像前后不一致。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+pub struct DanmakuProfile {
+    /// 不透明度 0.3 – 1
+    pub opacity: f64,
+    /// 字号倍率 0.75 – 1.6
+    pub font_scale: f64,
+    /// 滚动速度倍率 0.5 – 2（越大越快）
+    pub speed: f64,
+    /// 弹幕占画面高度的比例；只允许 25%、50%、75%、100%
+    pub area: f64,
+    /// 轨道全满时是否允许叠加显示
+    pub overlap: bool,
+    /// 字号是否随播放器尺寸缩放
+    pub scale_with_screen: bool,
+    /// sans | serif | kai
+    pub font_family: String,
+    /// 是否使用粗体
+    pub bold: bool,
+    /// heavy | outline | shadow45
+    pub outline: String,
+    /// scroll | card
+    pub sc_mode: String,
+    /// left | right
+    pub sc_side: String,
+}
+
+impl Default for DanmakuProfile {
+    fn default() -> Self {
+        Self {
+            opacity: 1.0,
+            font_scale: 1.0,
+            speed: 1.0,
+            area: 1.0,
+            overlap: true,
+            scale_with_screen: true,
+            font_family: "sans".into(),
+            bold: true,
+            outline: "heavy".into(),
+            sc_mode: "card".into(),
+            sc_side: "left".into(),
+        }
+    }
+}
+
+fn clamp_profile(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
+impl DanmakuProfile {
+    /// 夹紧所有可手改的字段；DB/前端/旧文件都先经过这里。
+    pub fn sanitized(&self) -> Self {
+        let defaults = Self::default();
+        let area = if self.area.is_finite() {
+            [0.25, 0.5, 0.75, 1.0]
+                .into_iter()
+                .min_by(|a, b| {
+                    (a - self.area).abs().partial_cmp(&(b - self.area).abs()).unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .unwrap_or(1.0)
+        } else {
+            defaults.area
+        };
+        Self {
+            opacity: clamp_profile(self.opacity, 0.3, 1.0, defaults.opacity),
+            font_scale: clamp_profile(self.font_scale, 0.75, 1.6, defaults.font_scale),
+            speed: clamp_profile(self.speed, 0.5, 2.0, defaults.speed),
+            area,
+            overlap: self.overlap,
+            scale_with_screen: self.scale_with_screen,
+            font_family: if matches!(self.font_family.as_str(), "sans" | "serif" | "kai") {
+                self.font_family.clone()
+            } else {
+                defaults.font_family
+            },
+            bold: self.bold,
+            outline: if matches!(self.outline.as_str(), "heavy" | "outline" | "shadow45") {
+                self.outline.clone()
+            } else {
+                defaults.outline
+            },
+            sc_mode: if matches!(self.sc_mode.as_str(), "scroll" | "card") {
+                self.sc_mode.clone()
+            } else {
+                defaults.sc_mode
+            },
+            sc_side: if matches!(self.sc_side.as_str(), "left" | "right") {
+                self.sc_side.clone()
+            } else {
+                defaults.sc_side
+            },
+        }
+    }
 }
 
 /// 全局设置（v1 只有一个作用域，即「全局」）。
@@ -790,6 +895,8 @@ pub struct FfmpegStatus {
     pub source: String,
     /// ffmpeg -version 的首行（截断到 160 字符）
     pub version: Option<String>,
+    /// 是否存在带 libass 的 ffmpeg（弹幕烧录需要）
+    pub ass: bool,
 }
 
 /// 日志运行状态：设置页用它显示「实际写到哪里、有没有降级」。
@@ -841,7 +948,7 @@ pub struct FilenamePreview {
 pub struct ActiveTask {
     /// 稳定标识，前端用它做列表 key
     pub id: String,
-    /// record | remux | merge | danmaku
+    /// record | remux | burn | merge | danmaku
     pub kind: String,
     /// 房间标题或文件名，直接展示
     pub title: String,
@@ -856,7 +963,7 @@ pub struct ActiveTask {
 pub struct TaskRecord {
     /// 稳定标识；录制是 record:{session}，后处理沿用 post::run 的 task id
     pub id: String,
-    /// record | post | remux | merge | danmaku
+    /// record | post | remux | burn | merge | danmaku
     pub kind: String,
     pub title: String,
     pub detail: Option<String>,
@@ -1084,7 +1191,7 @@ pub struct RunView {
 #[ts(export, export_to = "../../../src/lib/bindings/")]
 pub struct TaskView {
     pub id: String,
-    /// record | post | remux | merge | danmaku | finalize
+    /// record | post | remux | burn | merge | danmaku | finalize
     pub kind: String,
     pub title: String,
     pub detail: Option<String>,

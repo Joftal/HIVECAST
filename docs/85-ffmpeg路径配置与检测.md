@@ -12,6 +12,7 @@
 - **保存时校验**：必须是绝对路径；允许选可执行文件或它所在目录；文件必须存在、能成功执行 `ffmpeg -version`；成功后存用户选择的绝对路径，不解析符号链接。
 - **状态可见**：设置 → 存储 → 工具 显示实际使用的路径、来源（手动 / 系统 PATH / 常见目录 / 未找到）与版本；配置失效会显示「已回退自动检测」。
 - **缺失提示**：应用启动和每次保存设置后探测一次；没有可用 ffmpeg 时，顶栏下方出现窄横幅，点「去指定路径」直接打开 设置 → 存储。
+- **烧录附加检测**：普通解析不强制 libass；点击「烧录弹幕」时单独寻找带 `ass` 滤镜的 ffmpeg（手动配置优先，其次 `ffmpeg-full`），设置页状态行显示「弹幕烧录：可用 / 缺少 libass」。
 - **不做**：不自动下载 ffmpeg，不做全盘扫描，不强制最低版本，不替换 ffprobe 的独立配置。
 
 ## 1. 检测机制
@@ -24,9 +25,11 @@
 | --- | --- | --- | --- |
 | 1 | 手动配置 | `ffmpeg.path` 设置项 | 存用户选择的绝对路径（不解析符号链接）；启动时先于后处理恢复写入；保存设置后立即更新 |
 | 2 | 系统 `PATH` | 进程环境变量 | 按 `std::env::split_paths` 逐项拼 `ffmpeg(.exe)` |
-| 3 | 平台候选目录 | 代码内置 | macOS：`/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`；Windows：`C:\\ffmpeg\\bin`、`C:\\Program Files\\ffmpeg\\bin`；其他：`/usr/bin`、`/usr/local/bin` |
+| 3 | 平台候选目录 | 代码内置 | macOS：`/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`，再补 `/opt/homebrew/opt/ffmpeg-full/bin`、`/usr/local/opt/ffmpeg-full/bin`；Windows：`C:\\ffmpeg\\bin`、`C:\\Program Files\\ffmpeg\\bin`，再补 `C:\\ffmpeg-full\\bin` 等；其他：`/usr/bin`、`/usr/local/bin` |
 
 「能跑通」= 文件存在且 `ffmpeg -version` 退出码为 0（`is_runnable`）。因此一个同名但不是 ffmpeg 的文件不会误判。
+
+普通解析只要求「能转封装/录制」；`ffmpeg-full` 是普通候选目录的补充，PATH 里已有普通 ffmpeg 时不会被它替换。烧录会走单独的 `resolve_for_ass()`，见 1.5。
 
 ### 1.2 macOS
 
@@ -44,7 +47,17 @@
 - `probe_binary()` 先解析 ffmpeg，再查同目录的 `ffprobe(.exe)`；找不到时后处理退回 ffmpeg 自身校验。
 - 所有实际调用点（`recorder.rs`、`postprocess.rs`、`local.rs`、`segment.rs`、`post.rs`）仍调用 `ffmpeg::binary()`。解析成功时返回绝对路径，失败时返回裸名交回 `PATH`，并在日志里打 WARN。
 
-### 1.5 启动时序
+### 1.5 烧录与 libass
+
+弹幕烧录需要 ffmpeg 的 `ass` 滤镜（libass）。Homebrew 的普通 `ffmpeg` 默认不带，`ffmpeg-full` 才有。`resolve_for_ass()` 的顺序是：
+
+1. 手动配置的 ffmpeg（若它带 `ass`）；
+2. `ffmpeg-full` 的 keg-only 目录（macOS `/opt/homebrew/opt/ffmpeg-full/bin`、`/usr/local/opt/ffmpeg-full/bin`；Windows `C:\ffmpeg-full\bin` 等）；
+3. 系统 `PATH` 与平台候选目录。
+
+只有烧录使用这个结果，普通录制/转封装仍使用 `resolve_with_source()`，避免因为一次探测改变用户已验证的 ffmpeg。没有 libass 时烧录在编码前失败，不生成无字幕视频。
+
+### 1.6 启动时序
 
 `state.rs` 在数据库打开后、`reap_orphans` 与后处理恢复 `spawn` 之前，先执行：
 
@@ -96,7 +109,8 @@ IPC 类型在 `src-tauri/ipc-types/src/lib.rs` 的 `Settings` 中；前端绑定
 - 输入框：可手填绝对路径，占位文案「留空自动检测」；
 - 「选择文件…」：调用 `@tauri-apps/plugin-dialog`；macOS / Linux 不过滤扩展名，Windows 只过滤 `.exe`；
 - 「恢复自动检测」：把输入框清空，仍需点保存才落库；
-- 状态行：实际路径、来源、`ffmpeg -version` 首行（截断 160 字符）；未找到时红字提示。
+- 状态行：实际路径、来源、`ffmpeg -version` 首行（截断 160 字符）；未找到时红字提示；另有一行「弹幕烧录：可用 / 缺少 libass」。
+- 烧录状态可能来自与上方「实际使用」不同的 ffmpeg（例如实际使用普通构建、烧录自动找到 ffmpeg-full）；文案只说是否找到带 libass 的构建，不误导成同一个路径。
 
 手动路径与自动检测同时可用时，状态行显示：
 

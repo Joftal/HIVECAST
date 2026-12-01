@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hivecast_ipc::Settings;
+use hivecast_ipc::{DanmakuProfile, Settings};
 
 use crate::db::Db;
 use crate::error::AppError;
@@ -49,6 +49,8 @@ pub const KEY_POST_CUSTOM_TIMEOUT: &str = "post.custom_timeout_sec";
 pub const POST_MODE_SOURCE: &str = "source";
 pub const POST_MODE_CONVERT: &str = "convert";
 pub const POST_MODE_CUSTOM: &str = "custom";
+/// 手动弹幕烧录：不是设置页的默认后处理模式，只由「烧录弹幕」按钮触发。
+pub const POST_MODE_BURN: &str = "burn";
 pub const POST_CONVERT_FORMATS: [&str; 3] = ["mp4", "mkv", "ts"];
 pub const POST_CUSTOM_TIMEOUT_MIN: u32 = 10;
 pub const POST_CUSTOM_TIMEOUT_MAX: u32 = 86_400;
@@ -76,6 +78,8 @@ const KEY_RECORD_DANMAKU: &str = "record.danmaku";
 const KEY_RECORD_DANMAKU_GIFT: &str = "record.danmaku_gift";
 const KEY_RECORD_DANMAKU_SUPER_CHAT: &str = "record.danmaku_super_chat";
 const KEY_RECORD_DANMAKU_GUARD: &str = "record.danmaku_guard";
+/// 全局弹幕外观默认值；录制开始时另行快照到旁挂文件。
+pub const KEY_DANMAKU_PROFILE: &str = "danmaku.profile";
 
 /// 关闭行为的两种取值，前端也按这两个字符串渲染。
 pub const CLOSE_TRAY: &str = "tray";
@@ -160,6 +164,29 @@ fn parse_bool(value: &str) -> Option<bool> {
         "false" | "0" => Some(false),
         _ => None,
     }
+}
+
+/// 读取库里保存的全局弹幕外观；没有或损坏时返回 None。
+pub fn stored_danmaku_profile(db: &Db) -> Option<DanmakuProfile> {
+    db.get_setting(KEY_DANMAKU_PROFILE)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<DanmakuProfile>(&raw).ok())
+        .map(|profile| profile.sanitized())
+}
+
+/// 读取全局弹幕外观；缺失/损坏时回落到默认值，并夹紧越界字段。
+pub fn load_danmaku_profile(db: &Db) -> DanmakuProfile {
+    stored_danmaku_profile(db).unwrap_or_default()
+}
+
+/// 保存全局弹幕外观；返回夹紧后的值。
+pub fn save_danmaku_profile(db: &Db, profile: &DanmakuProfile) -> Result<DanmakuProfile, AppError> {
+    let profile = profile.sanitized();
+    let raw = serde_json::to_string(&profile)
+        .map_err(|err| AppError::Internal(format!("弹幕外观序列化失败：{err}")))?;
+    db.set_setting(KEY_DANMAKU_PROFILE, &raw)?;
+    Ok(profile)
 }
 
 /// 从库里读出设置；缺失或损坏的项回落到默认值。
@@ -1004,6 +1031,35 @@ mod tests {
         assert!(save(&db, &input).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn danmaku_profile_roundtrips_and_clamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("test.db")).unwrap();
+        let profile = DanmakuProfile {
+            opacity: 2.0,
+            font_scale: 0.1,
+            speed: 9.0,
+            area: 0.6,
+            font_family: "comic".into(),
+            outline: "none".into(),
+            sc_mode: "bad".into(),
+            sc_side: "middle".into(),
+            ..DanmakuProfile::default()
+        };
+        let saved = save_danmaku_profile(&db, &profile).unwrap();
+        assert_eq!(saved.opacity, 1.0);
+        assert_eq!(saved.font_scale, 0.75);
+        assert_eq!(saved.speed, 2.0);
+        assert_eq!(saved.area, 0.5);
+        assert_eq!(saved.font_family, "sans");
+        assert_eq!(saved.outline, "heavy");
+        assert_eq!(saved.sc_mode, "card");
+        assert_eq!(saved.sc_side, "left");
+        let loaded = load_danmaku_profile(&db);
+        assert_eq!(loaded.font_scale, 0.75);
+        assert_eq!(loaded.sc_mode, "card");
+    }
+
     #[test]
     fn preferences_ignore_unrelated_invalid_tool_and_directories() {
         let dir = tempfile::tempdir().unwrap();

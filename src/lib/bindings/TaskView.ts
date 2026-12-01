@@ -5,7 +5,7 @@
  */
 export type TaskView = { id: string,
 /**
- * record | post | remux | merge | danmaku | finalize
+ * record | post | remux | burn | merge | danmaku | finalize
  */
 kind: string, title: string, detail: string | null,
 /**

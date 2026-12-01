@@ -89,6 +89,82 @@ pub fn probe_binary() -> Option<String> {
     is_runnable(&probe).then(|| probe.display().to_string())
 }
 
+/// 当前环境是否有可用的 libass `ass` 滤镜。
+///
+/// Homebrew 的普通 `ffmpeg` 不包含 libass；`ffmpeg-full` 才有。烧录前必须
+/// 预检，否则会生成一个没有字幕的视频或直接失败。
+pub fn supports_ass_filter() -> bool {
+    resolve_for_ass().is_some()
+}
+
+/// 烧录专用：找一个真正带 `ass` 滤镜的 ffmpeg。
+///
+/// 优先使用用户明确配置的路径；其次尝试 keg-only 的 ffmpeg-full；最后才
+/// 扫描 PATH 和常见安装位置。普通转封装仍然使用 `resolve()`，不会因为
+/// 这里多探测一次就改变用户已经验证过的 ffmpeg。
+pub fn resolve_for_ass() -> Option<PathBuf> {
+    let mut seen = Vec::new();
+    if let Some(path) = configured_path() {
+        seen.push(path.clone());
+        if filter_supported(&path) {
+            return Some(path);
+        }
+    }
+    for dir in ass_extra_dirs() {
+        let candidate = dir.join(exe_name());
+        if seen.contains(&candidate) {
+            continue;
+        }
+        if filter_supported(&candidate) {
+            return Some(candidate);
+        }
+        seen.push(candidate);
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(exe_name());
+            if seen.contains(&candidate) {
+                continue;
+            }
+            if filter_supported(&candidate) {
+                return Some(candidate);
+            }
+            seen.push(candidate);
+        }
+    }
+    for dir in extra_dirs() {
+        let candidate = dir.join(exe_name());
+        if seen.contains(&candidate) {
+            continue;
+        }
+        if filter_supported(&candidate) {
+            return Some(candidate);
+        }
+        seen.push(candidate);
+    }
+    None
+}
+
+fn filter_supported(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(output) = crate::process::background(path)
+        .args(["-hide_banner", "-filters"])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .any(|line| line.split_whitespace().any(|token| token == "ass"))
+}
+
 /// 供前端展示的绝对路径。
 pub fn path_string() -> Option<String> {
     resolve().map(|path| path.display().to_string())
@@ -105,12 +181,14 @@ pub fn status() -> FfmpegStatus {
             version: version_of(&path),
             path: Some(path.display().to_string()),
             source: source.into(),
+            ass: supports_ass_filter(),
         },
         None => FfmpegStatus {
             configured,
             path: None,
             source: "missing".into(),
             version: None,
+            ass: supports_ass_filter(),
         },
     }
 }
@@ -180,7 +258,7 @@ fn exe_name() -> &'static str {
 }
 
 fn extra_dirs() -> Vec<PathBuf> {
-    if cfg!(target_os = "macos") {
+    let mut dirs = if cfg!(target_os = "macos") {
         vec![
             PathBuf::from("/opt/homebrew/bin"),
             PathBuf::from("/usr/local/bin"),
@@ -193,6 +271,26 @@ fn extra_dirs() -> Vec<PathBuf> {
         ]
     } else {
         vec![PathBuf::from("/usr/bin"), PathBuf::from("/usr/local/bin")]
+    };
+    // 普通 ffmpeg 的安装位置找不到时，ffmpeg-full 也能支撑录制的全部 ffmpeg 调用。
+    dirs.extend(ass_extra_dirs());
+    dirs
+}
+
+/// ffmpeg-full 的 keg-only 路径。普通 `ffmpeg` 不含 libass，烧录需要这一份。
+fn ass_extra_dirs() -> Vec<PathBuf> {
+    if cfg!(target_os = "macos") {
+        vec![
+            PathBuf::from("/opt/homebrew/opt/ffmpeg-full/bin"),
+            PathBuf::from("/usr/local/opt/ffmpeg-full/bin"),
+        ]
+    } else if cfg!(windows) {
+        vec![
+            PathBuf::from(r"C:\ffmpeg-full\bin"),
+            PathBuf::from(r"C:\Program Files\ffmpeg-full\bin"),
+        ]
+    } else {
+        Vec::new()
     }
 }
 

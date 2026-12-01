@@ -19,4 +19,8 @@ source: string,
 /**
  * ffmpeg -version 的首行（截断到 160 字符）
  */
-version: string | null, };
+version: string | null,
+/**
+ * 是否存在带 libass 的 ffmpeg（弹幕烧录需要）
+ */
+ass: boolean, };

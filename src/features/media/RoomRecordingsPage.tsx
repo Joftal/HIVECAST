@@ -8,6 +8,7 @@ import { SelectMenu } from "../../components/ui/SelectMenu";
 import PageEmpty from "../../components/ui/PageEmpty";
 import EmptyArt from "../../components/ui/EmptyArt";
 import { useNotify } from "../../lib/notify";
+import { useDanmakuPrefs } from "../../lib/danmakuPrefs";
 import { PageBody, PageChip, PageHeader, PageSearch, PageShell, PageToolbar } from "../../components/ui/PageShell";
 import {
   isTauri,
@@ -27,6 +28,7 @@ import {
   onPostProgress,
   postCancel,
   postRetry,
+  sessionBurnDanmaku,
   sessionExportDanmaku,
   sessionRemux,
   sessionsMerge,
@@ -259,6 +261,8 @@ export default function RoomRecordingsPage({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  // 回放页的临时覆盖只属于本页；离开就恢复全局默认。
+  useEffect(() => () => useDanmakuPrefs.getState().resetOverride(), []);
   const hostId = room.id;
 
   // —— 这个房间的录像 ——
@@ -796,7 +800,7 @@ export default function RoomRecordingsPage({
   };
 
   // 抽屉里的单条后处理：只作用于当前正在回放的这条。
-  const postOne = async (kind: "remux" | "ass", item: MediaItem) => {
+  const postOne = async (kind: "remux" | "ass" | "burn", item: MediaItem) => {
     if (busy) return;
     setBusy(kind);
     try {
@@ -822,6 +826,25 @@ export default function RoomRecordingsPage({
         setItems((prev) => prev.map((current) => (current.id === item.id ? updated : current)));
         setPlaying((prev) => (prev && prev.item.id === item.id ? { ...prev, item: updated } : prev));
         notify.success(t("media.remuxOne", { size: formatSize(result.size) }));
+      } else if (kind === "burn") {
+        const result = await sessionBurnDanmaku(item.id);
+        const switched = result.path !== item.path;
+        const sourcePath = item.sourcePath ?? (switched ? item.path : null);
+        const sourceDeleted = Boolean(item.sourcePath) && item.sourceDeleted;
+        const updated: MediaItem = {
+          ...item,
+          path: result.path,
+          size: result.size,
+          sourcePath,
+          hasSource: Boolean(sourcePath) && !sourceDeleted && (item.hasSource || switched),
+          postMode: "burn",
+          postState: "done",
+          postError: null,
+          sourceDeleted,
+        };
+        setItems((prev) => prev.map((current) => (current.id === item.id ? updated : current)));
+        setPlaying((prev) => (prev && prev.item.id === item.id ? { ...prev, item: updated } : prev));
+        notify.success(t("media.burnOne", { size: formatSize(result.size) }));
       } else {
         await sessionExportDanmaku(item.id);
         notify.success(t("media.exportOne"));
@@ -1147,11 +1170,13 @@ export default function RoomRecordingsPage({
                       </button>
                     ) : (
                       <span className="pointer-events-none absolute left-2 top-[26px] rounded-[4px] bg-black/55 px-1.5 py-[3px] text-[10px] leading-none text-white/85 backdrop-blur-[2px]">
-                        {item.postMode === "convert"
-                          ? t("media.postConverted")
-                          : item.postMode === "custom"
-                            ? t("media.postCustom")
-                            : t("media.postSource")}
+                        {item.postMode === "burn"
+                          ? t("media.postBurned")
+                          : item.postMode === "convert"
+                            ? t("media.postConverted")
+                            : item.postMode === "custom"
+                              ? t("media.postCustom")
+                              : t("media.postSource")}
                         {item.sourceDeleted ? " · " + t("media.sourceDeleted") : ""}
                       </span>
                     )}
@@ -1617,6 +1642,17 @@ export default function RoomRecordingsPage({
                           onClick={() => void postOne("ass", playing.item)}
                         >
                           {t("media.exportAss")}
+                        </DetailAction>
+                        <DetailAction
+                          disabled={
+                            busy !== null ||
+                            playing.item.danmakuCount === 0 ||
+                            (playing.item.postMode === "burn" &&
+                              (!playing.item.sourcePath || playing.item.sourceDeleted))
+                          }
+                          onClick={() => void postOne("burn", playing.item)}
+                        >
+                          {t("media.burnDanmaku")}
                         </DetailAction>
                         <DetailAction onClick={() => void mediaReveal(playing.item.id).catch((err) => notify.error(err))}>
                           {revealLabel}

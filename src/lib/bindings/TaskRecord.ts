@@ -9,7 +9,7 @@ export type TaskRecord = {
  */
 id: string,
 /**
- * record | post | remux | merge | danmaku
+ * record | post | remux | burn | merge | danmaku
  */
 kind: string, title: string, detail: string | null,
 /**

@@ -456,7 +456,7 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
         .collect();
     let all_members_post_done = !group_members.is_empty() && post_done.len() == group_members.len();
     draft.tasks.retain(|task| {
-        if !matches!(task.kind.as_str(), "post" | "remux")
+        if !matches!(task.kind.as_str(), "post" | "remux" | "burn")
             || !matches!(task.state.as_str(), "failed" | "interrupted")
         {
             return true;
@@ -481,7 +481,7 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
             continue;
         }
         let has_retryable_task = draft.tasks.iter().any(|task| {
-            matches!(task.kind.as_str(), "post" | "remux")
+            matches!(task.kind.as_str(), "post" | "remux" | "burn")
                 && matches!(task.state.as_str(), "failed" | "interrupted")
                 && task.session_id.as_deref() == Some(member.id.as_str())
         });
@@ -872,7 +872,7 @@ fn build_stages(
     let post_tasks: Vec<&TaskView> = draft
         .tasks
         .iter()
-        .filter(|task| task.kind == "post" || task.kind == "remux")
+        .filter(|task| task.kind == "post" || task.kind == "remux" || task.kind == "burn")
         .collect();
     let member_post_failed = members.iter().any(|session| session.post_state == "failed");
     let member_post_done =
@@ -1093,11 +1093,11 @@ fn incident_task(run: &RunView) -> Option<&TaskView> {
     let broken = |task: &TaskView| {
         task.state == "failed"
             || (task.state == "interrupted"
-                && matches!(task.kind.as_str(), "post" | "remux" | "finalize"))
+                && matches!(task.kind.as_str(), "post" | "remux" | "burn" | "finalize"))
     };
     run.tasks
         .iter()
-        .find(|task| matches!(task.kind.as_str(), "post" | "remux") && broken(task))
+        .find(|task| matches!(task.kind.as_str(), "post" | "remux" | "burn") && broken(task))
         .or_else(|| {
             run.tasks
                 .iter()

@@ -124,6 +124,25 @@ pub fn enforce_from_settings(db: &Db) -> Cleaned {
                 continue;
             }
         }
+        // 烧录后的主文件 stem 是 `foo.danmaku.mp4`，旁挂仍在原始 `foo.jsonl`
+        // 旁边。把 main/source/danmaku 三条路径的旁挂都纳入，源已删也能清理。
+        match db.get_session(&entry.id) {
+            Ok(Some(session)) => {
+                for path in session
+                    .file_path
+                    .iter()
+                    .chain(session.source_path.iter())
+                    .chain(session.danmaku_path.iter())
+                {
+                    targets.extend(artifacts(Path::new(path)));
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(%err, id = %entry.id, "读取录像旁挂路径失败，保留会话记录");
+                continue;
+            }
+        }
         if targets
             .iter()
             .any(|p| !p.is_absolute() || parent_missing(p))
@@ -194,6 +213,7 @@ fn artifacts(path: &Path) -> Vec<std::path::PathBuf> {
         path.to_path_buf(),
         path.with_extension("jsonl"),
         path.with_extension("ass"),
+        path.with_extension("danmaku.profile.json"),
     ];
     out.extend(crate::segment::collect_parts(path));
     out
@@ -326,6 +346,51 @@ mod tests {
             );
         }
         assert!(!std::path::Path::new(&part).exists(), "残留分片应被清掉");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn enforce_removes_burn_sidecars_when_main_stem_changes() {
+        let db = Db::open(Path::new(":memory:")).expect("内存库");
+        let dir = std::env::temp_dir().join(format!(
+            "hivecast-ret-burn-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("建目录失败");
+        let main = dir.join("旧录像.danmaku.mp4");
+        let source = dir.join("旧录像.flv");
+        let jsonl = dir.join("旧录像.jsonl");
+        let ass = dir.join("旧录像.ass");
+        let profile = dir.join("旧录像.danmaku.profile.json");
+        for path in [&main, &jsonl, &ass, &profile] {
+            std::fs::write(path, vec![b'x'; 32]).expect("写测试文件失败");
+        }
+        let started = crate::db::now_ts() - 3 * 86_400;
+        db.set_setting(crate::settings::KEY_RETENTION_DAYS, "1")
+            .expect("设置保留天数失败");
+        db.exec_batch_for_test(&format!(
+            "INSERT INTO room (id, platform, room_key, canonical_url, host_name, title, created_at, updated_at)
+             VALUES ('rm-burn', 'bilibili', '10', 'https://live.bilibili.com/10', '主播', '房间', 0, 0);
+             INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size, duration_ms, danmaku_path, source_path, post_mode, post_state, source_deleted)
+             VALUES ('s-burn', 'rm-burn', {started}, 'finished', '{}', 32, 1000, '{}', '{}', 'burn', 'done', 1);",
+            main.display(),
+            jsonl.display(),
+            source.display()
+        ))
+        .expect("播种失败");
+
+        let cleaned = enforce_from_settings(&db);
+
+        assert_eq!(cleaned.deleted, 1, "烧录录像应被保留策略清理");
+        assert!(!main.exists(), "烧录主文件应删除");
+        assert!(!jsonl.exists(), "原始 JSONL 应删除");
+        assert!(!ass.exists(), "原始 ASS 应删除");
+        assert!(!profile.exists(), "原始 Profile 快照应删除");
+        assert!(
+            db.get_session("s-burn").expect("查询会话失败").is_none(),
+            "会话行应删除"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

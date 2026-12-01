@@ -10,6 +10,7 @@ import AddRoomDialog from "../monitor/AddRoomDialog";
 import DanmakuCanvas from "./DanmakuCanvas";
 import { codecLabel, videoCodecSupported } from "../../lib/codecSupport";
 import { useSecondsLeft } from "../../lib/countdown";
+import { useDanmakuPrefs } from "../../lib/danmakuPrefs";
 import Player, { PlayerButton, type PlayerStats } from "./Player";
 import WatchSkeleton from "./WatchSkeleton";
 import { formatDroppedFrames } from "./playerStats";
@@ -67,6 +68,8 @@ type Props = {
 
 export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Props) {
   const { t } = useTranslation();
+  // 播放器面板的修改是整页临时的：离开观看页就恢复全局默认，不带给回放/下次启动。
+  useEffect(() => () => useDanmakuPrefs.getState().resetOverride(), []);
   const [rooms, setRooms] = useState<RoomView[]>([]);
   const [slots, setSlots] = useState<ViewSlotInfo[]>([]);
   const [volumes, setVolumes] = useState<Record<number, number>>({});

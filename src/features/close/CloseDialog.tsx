@@ -18,6 +18,7 @@ const KIND_KEY: Record<string, string> = {
   remux: "close.kindRemux",
   merge: "close.kindMerge",
   danmaku: "close.kindDanmaku",
+  burn: "close.kindBurn",
 };
 
 /// 退出被任务拦下时的提示；任务清空后同一块面板切成「可以安全退出」。

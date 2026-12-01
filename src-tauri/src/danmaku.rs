@@ -506,6 +506,7 @@ impl RecordWriter {
         // 没有事件就不要在媒体目录里留一个 0 字节的 .jsonl。
         if inner.count == 0 {
             let _ = std::fs::remove_file(&inner.path);
+            let _ = std::fs::remove_file(crate::postprocess::danmaku_profile_path(&inner.path));
         }
         (inner.path.clone(), inner.count)
     }
@@ -870,9 +871,9 @@ async fn fetch_conf(real_id: i64) -> Result<DanmuSession, String> {
 }
 
 /// 普通聊天只保留正文；礼物、SC、上舰才需要发送者身份。
-/// B 站、斗鱼、抖音的聊天弹幕在落盘和实时批次里都不再携带用户名。
+/// 四个平台的聊天弹幕在落盘和实时批次里都不再携带用户名。
 fn drop_chat_user(platform: &str, message: &mut DanmakuMessage) {
-    if message.kind == "chat" && matches!(platform, "bilibili" | "douyu" | "douyin") {
+    if message.kind == "chat" && matches!(platform, "bilibili" | "douyu" | "huya" | "douyin") {
         message.user = None;
     }
 }
@@ -1791,7 +1792,7 @@ mod tests {
 
     #[test]
     fn chat_drops_user_but_special_events_keep_it() {
-        for platform in ["bilibili", "douyu", "douyin"] {
+        for platform in ["bilibili", "douyu", "huya", "douyin"] {
             let mut chat = record_message("chat");
             drop_chat_user(platform, &mut chat);
             assert!(chat.user.is_none(), "{platform} 普通聊天不应保留用户名");
@@ -1804,10 +1805,6 @@ mod tests {
                 "{platform} 礼物要保留用户名"
             );
         }
-        // 未列入本次策略的平台保持原行为。
-        let mut huya = record_message("chat");
-        drop_chat_user("huya", &mut huya);
-        assert_eq!(huya.user.as_deref(), Some("观众"));
     }
 
     #[test]
@@ -1919,6 +1916,23 @@ mod tests {
         assert_eq!(text.lines().count(), 1, "finish 之后不能再写入");
         assert!(text.contains(r#""k":"chat""#));
         assert!(!text.contains(r#""k":"gift""#));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writer_keeps_duplicate_events() {
+        let dir = std::env::temp_dir().join(format!("hivecast-danmaku-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("duplicate.jsonl");
+        let writer = RecordWriter::new(&path, RecordRules::default()).expect("writer");
+        let message = record_message("gift");
+        // 平台重复下发同一帧时必须原样保留两条，不做去重。
+        writer.push(&message);
+        writer.push(&message);
+        let (_, count) = writer.finish();
+        assert_eq!(count, 2);
+        let text = std::fs::read_to_string(&path).expect("jsonl");
+        assert_eq!(text.lines().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2933,10 +2947,7 @@ const HUYA_CMD_MSG_PUSH_V2: i64 = 22;
 const HUYA_CMD_VERIFY_COOKIE: i64 = 10;
 const HUYA_URI_CHAT: i64 = 1400;
 const HUYA_URI_GIFT: i64 = 6501;
-/// 虎牙会把同一条聊天在极短时间内推两遍：同一 lMsgId 去重窗口给足 10 秒；
-/// 没有 lMsgId 的旧帧退回「用户 + 内容」1 秒窗口。
-const HUYA_DUP_ID_WINDOW: Duration = Duration::from_secs(10);
-const HUYA_DUP_TEXT_WINDOW: Duration = Duration::from_millis(1000);
+/// 虎牙聊天不做去重：平台重复下发的帧也原样保留，录制优先完整。
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HuyaIds {
@@ -3124,13 +3135,13 @@ fn huya_color(raw: i64) -> u32 {
 
 #[derive(Debug, Clone)]
 struct HuyaEvent {
-    /// WSPushMessage.lMsgId；服务端重发同一帧时值不变，用于精确去重。
-    msg_id: i64,
     message: DanmakuMessage,
 }
 
 /// 解析单条消息体（WSPushMessage 与 WSPushMessage_V2 的 WSMsgItem 共用）。
-fn huya_message(uri: i64, msg_id: i64, data: &[u8], room_uid: i64) -> Option<HuyaEvent> {
+///
+/// 不做任何去重：平台重复下发的帧也原样保留，录制侧才能完整落盘。
+fn huya_message(uri: i64, data: &[u8], room_uid: i64) -> Option<HuyaEvent> {
     let notice = jce::decode(data).ok()?;
     match uri {
         HUYA_URI_CHAT => {
@@ -3155,7 +3166,6 @@ fn huya_message(uri: i64, msg_id: i64, data: &[u8], room_uid: i64) -> Option<Huy
                     .unwrap_or(-1)
             };
             Some(HuyaEvent {
-                msg_id,
                 message: DanmakuMessage {
                     offset_ms: 0,
                     kind: "chat".into(),
@@ -3189,7 +3199,6 @@ fn huya_message(uri: i64, msg_id: i64, data: &[u8], room_uid: i64) -> Option<Huy
             }
             let count = jce::get_int(&notice, 2).unwrap_or(1).max(1);
             Some(HuyaEvent {
-                msg_id,
                 message: DanmakuMessage {
                     offset_ms: 0,
                     kind: "gift".into(),
@@ -3224,9 +3233,8 @@ fn huya_events(payload: &[u8], room_uid: i64) -> Vec<HuyaEvent> {
                 return out;
             };
             let uri = jce::get_int(&push, 1).unwrap_or(0);
-            let msg_id = jce::get_int(&push, 5).unwrap_or(0);
             if let Some(data) = jce::get_bytes(&push, 2) {
-                if let Some(event) = huya_message(uri, msg_id, data, room_uid) {
+                if let Some(event) = huya_message(uri, data, room_uid) {
                     out.push(event);
                 }
             }
@@ -3245,11 +3253,10 @@ fn huya_events(payload: &[u8], room_uid: i64) -> Vec<HuyaEvent> {
                     continue;
                 };
                 let uri = jce::get_int(fields, 0).unwrap_or(0);
-                let msg_id = jce::get_int(fields, 2).unwrap_or(0);
                 let Some(data) = jce::get_bytes(fields, 1) else {
                     continue;
                 };
-                if let Some(event) = huya_message(uri, msg_id, data, room_uid) {
+                if let Some(event) = huya_message(uri, data, room_uid) {
                     out.push(event);
                 }
             }
@@ -3257,45 +3264,6 @@ fn huya_events(payload: &[u8], room_uid: i64) -> Vec<HuyaEvent> {
         _ => {}
     }
     out
-}
-
-/// 虎牙聊天重复帧去重。lMsgId 优先；没有 id 时退回「用户 + 内容」短窗口。
-#[derive(Default)]
-struct HuyaDeduper {
-    seen: HashMap<String, Instant>,
-    checks: u64,
-}
-
-impl HuyaDeduper {
-    fn allow(&mut self, event: &HuyaEvent, now: Instant) -> bool {
-        self.checks += 1;
-        if self.checks.is_multiple_of(256) {
-            self.seen
-                .retain(|_, at| now.saturating_duration_since(*at) < HUYA_DUP_ID_WINDOW);
-        }
-        // 同一条聊天可能以新的 lMsgId 重发，单看 id 抓不住；文本窗口是兜底。
-        let text_key = format!(
-            "c:{}\u{1f}{}",
-            event.message.user.as_deref().unwrap_or(""),
-            event.message.content
-        );
-        if let Some(last) = self.seen.get(&text_key) {
-            if now.saturating_duration_since(*last) < HUYA_DUP_TEXT_WINDOW {
-                return false;
-            }
-        }
-        if event.msg_id > 0 {
-            let id_key = format!("i:{}", event.msg_id);
-            if let Some(last) = self.seen.get(&id_key) {
-                if now.saturating_duration_since(*last) < HUYA_DUP_ID_WINDOW {
-                    return false;
-                }
-            }
-            self.seen.insert(id_key, now);
-        }
-        self.seen.insert(text_key, now);
-        true
-    }
 }
 
 async fn run_huya_room(app: AppHandle, conn: Arc<RoomConn>) {
@@ -3365,7 +3333,6 @@ async fn huya_once(
     let mut window_start = Instant::now();
     let mut count = 0u32;
     let mut batch: Vec<DanmakuMessage> = Vec::new();
-    let mut deduper = HuyaDeduper::default();
     // 固定节拍的 200ms 批次定时器。不能在 select! 里每轮新建 sleep：
     // 弹幕连续不断时 sleep 会被反复取消，flush 永远轮不到，整批消息卡到断线。
     let mut batch_tick = tokio::time::interval(BATCH_WINDOW);
@@ -3384,11 +3351,9 @@ async fn huya_once(
                         if let Some(valid) = huya_verify_result(&data) {
                             tracing::info!(room = %conn.room.room_key, valid, "虎牙弹幕 Cookie 校验响应");
                         }
-                        let now = Instant::now();
                         for event in huya_events(&data, ids.uid) {
-                            if deduper.allow(&event, now) {
-                                accept(conn, &mut window_start, &mut count, &mut batch, event.message);
-                            }
+                            // 不去重：平台重复帧也完整保留，录制落盘优先。
+                            accept(conn, &mut window_start, &mut count, &mut batch, event.message);
                         }
                     }
                     Some(Ok(WsMessage::Close(_))) => return Err("虎牙弹幕连接被服务端关闭".into()),
@@ -3468,16 +3433,12 @@ mod huya_tests {
     }
 
     fn push_packet(uri: i64, body: Vec<u8>) -> Vec<u8> {
-        push_packet_with_id(uri, body, 0)
-    }
-
-    fn push_packet_with_id(uri: i64, body: Vec<u8>, msg_id: i64) -> Vec<u8> {
         let mut push = jce::Enc::new();
         push.int(0, 0);
         push.int(1, uri);
         push.bytes(2, &body);
         push.int(3, 0);
-        push.int(5, msg_id);
+        push.int(5, 0);
         huya_command(HUYA_CMD_MSG_PUSH, push.into_vec())
     }
 
@@ -3503,11 +3464,10 @@ mod huya_tests {
         notice.end_struct();
 
         let events = huya_events(
-            &push_packet_with_id(HUYA_URI_CHAT, notice.into_vec(), 9001),
+            &push_packet(HUYA_URI_CHAT, notice.into_vec()),
             1_346_609_715,
         );
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].msg_id, 9001);
         assert_eq!(events[0].message.kind, "chat");
         assert_eq!(events[0].message.user.as_deref(), Some("测试用户"));
         assert_eq!(events[0].message.content, "这波很强");
@@ -3536,11 +3496,10 @@ mod huya_tests {
 
         let mut list = jce::Enc::new();
         list.begin_list(1, notices.len());
-        for (index, notice) in notices.iter().enumerate() {
+        for notice in &notices {
             list.begin_struct(0);
             list.int(0, HUYA_URI_CHAT);
             list.bytes(1, notice);
-            list.int(2, 100 + index as i64);
             list.end_struct();
         }
         let mut v2 = jce::Enc::new();
@@ -3550,11 +3509,40 @@ mod huya_tests {
 
         let events = huya_events(&packet, 1_346_609_715);
         assert_eq!(events.len(), 2);
-        assert_eq!(events[0].msg_id, 100);
         assert_eq!(events[0].message.content, "一");
         assert_eq!(events[0].message.color, 0xFF_CC_00);
-        assert_eq!(events[1].msg_id, 101);
         assert_eq!(events[1].message.content, "二");
+    }
+
+    #[test]
+    fn keeps_duplicate_v2_chat_frames() {
+        let mut sender = jce::Enc::new();
+        sender.string(2, "重复用户");
+        let mut notice = jce::Enc::new();
+        notice.begin_struct(0);
+        notice.raw(sender.as_slice());
+        notice.end_struct();
+        notice.string(3, "重复弹幕");
+        let notice = notice.into_vec();
+
+        let mut list = jce::Enc::new();
+        list.begin_list(1, 2);
+        for _ in 0..2 {
+            list.begin_struct(0);
+            list.int(0, HUYA_URI_CHAT);
+            list.bytes(1, &notice);
+            list.end_struct();
+        }
+        let mut v2 = jce::Enc::new();
+        v2.string(0, "group");
+        v2.raw(list.as_slice());
+        let packet = huya_command(HUYA_CMD_MSG_PUSH_V2, v2.into_vec());
+
+        // 同一帧里两条完全相同的聊天必须都返回；去重由上层移除后不再丢弃。
+        let events = huya_events(&packet, 1_346_609_715);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].message.content, "重复弹幕");
+        assert_eq!(events[1].message.content, "重复弹幕");
     }
 
     #[test]
@@ -3627,56 +3615,6 @@ mod huya_tests {
         let packet = push_packet(HUYA_URI_GIFT, notice.into_vec());
         assert!(huya_events(&packet, 1_346_609_715).is_empty());
         assert_eq!(huya_events(&packet, 999_999).len(), 1);
-    }
-
-    #[test]
-    fn huya_deduper_prefers_msg_id_then_text_window() {
-        use std::time::{Duration, Instant};
-        let mut deduper = HuyaDeduper::default();
-        let now = Instant::now();
-        let event = HuyaEvent {
-            msg_id: 77,
-            message: DanmakuMessage {
-                offset_ms: 0,
-                kind: "chat".into(),
-                user: Some("甲".into()),
-                content: "666".into(),
-                color: 0xFF_FF_FF,
-                position: "scroll".into(),
-                emotes: Vec::new(),
-
-                super_chat: None,
-            },
-        };
-        assert!(deduper.allow(&event, now));
-        assert!(!deduper.allow(&event, now + Duration::from_secs(5)));
-        assert!(deduper.allow(&event, now + Duration::from_secs(11)));
-
-        let legacy = HuyaEvent {
-            msg_id: 0,
-            message: DanmakuMessage {
-                offset_ms: 0,
-                kind: "chat".into(),
-                user: Some("乙".into()),
-                content: "哈哈".into(),
-                color: 0xFF_FF_FF,
-                position: "scroll".into(),
-                emotes: Vec::new(),
-
-                super_chat: None,
-            },
-        };
-        assert!(deduper.allow(&legacy, now));
-        assert!(!deduper.allow(&legacy, now + Duration::from_millis(900)));
-        assert!(deduper.allow(&legacy, now + Duration::from_millis(1100)));
-
-        // 服务端换了一个 lMsgId 重发同一句话，也要被文本窗口拦住。
-        let resent = HuyaEvent {
-            msg_id: 78,
-            message: legacy.message.clone(),
-        };
-        assert!(!deduper.allow(&resent, now + Duration::from_millis(1200)));
-        assert!(deduper.allow(&resent, now + Duration::from_millis(2200)));
     }
 
     #[test]
@@ -3824,10 +3762,7 @@ mod huya_tests {
         let mut gift_other_room = 0usize;
         let mut verify: Option<i64> = None;
         let mut samples: Vec<String> = Vec::new();
-        let mut deduper = HuyaDeduper::default();
         let mut events = 0usize;
-        let mut accepted = 0usize;
-        let mut dropped = 0usize;
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             if left.is_zero() {
@@ -3841,14 +3776,7 @@ mod huya_tests {
             if let Some(valid) = huya_verify_result(&data) {
                 verify = Some(valid);
             }
-            for event in huya_events(&data, ids.uid) {
-                events += 1;
-                if deduper.allow(&event, std::time::Instant::now()) {
-                    accepted += 1;
-                } else {
-                    dropped += 1;
-                }
-            }
+            events += huya_events(&data, ids.uid).len();
             let Ok(fields) = jce::decode(&data) else {
                 continue;
             };
@@ -3917,7 +3845,7 @@ mod huya_tests {
         let dups = seen.values().filter(|n| **n > 1).count();
         let dup_ids = ids_seen.values().filter(|n| **n > 1).count();
         println!(
-            "authed={} verify={verify:?} frames={frames} chats={chats} gifts={gifts} gift_other_room={gift_other_room} empty={empty} dup_keys={dups} dup_ids={dup_ids} events={events} accepted={accepted} dropped={dropped}\ncmds={cmds:?}\nuris={uris:?}\ncolors={colors:?}\nformat_colors={format_colors:?}\nsamples={samples:#?}",
+            "authed={} verify={verify:?} frames={frames} chats={chats} gifts={gifts} gift_other_room={gift_other_room} empty={empty} dup_keys={dups} dup_ids={dup_ids} events={events}\ncmds={cmds:?}\nuris={uris:?}\ncolors={colors:?}\nformat_colors={format_colors:?}\nsamples={samples:#?}",
             cookie.is_some()
         );
     }

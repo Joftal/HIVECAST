@@ -2,13 +2,14 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use hivecast_ipc::{
-    ActiveTask, AddRoomResult, AppInfo, CredentialInfo, DanmakuMessage, DouyinFollow,
-    DouyinFollowingPage, DouyinPoolAddResult, DouyuFollowingPage, FfmpegStatus, FilenamePreview,
-    FollowingPage, HuyaFollowingPage, ImportFailure, ImportRoomInput, ImportRoomsResult, LineInfo,
-    LiveStatus, LogStatus, MediaFile, MediaItem, MediaPage, MonitorStatus, Playback, PostResult,
-    QrPoll, QrTicket, RecordSession, RecordingUsage, RefreshStatus, RemovedRoom, RoomRecord,
-    RoomView, SessionSummary, Settings, StreamDescriptor, StreamOptions, TaskBoard, TaskCenter,
-    TaskEventSearch, TaskRecord, TrashInfo, UpdateCheckResult, ViewSlotInfo,
+    ActiveTask, AddRoomResult, AppInfo, CredentialInfo, DanmakuMessage, DanmakuProfile,
+    DouyinFollow, DouyinFollowingPage, DouyinPoolAddResult, DouyuFollowingPage, FfmpegStatus,
+    FilenamePreview, FollowingPage, HuyaFollowingPage, ImportFailure, ImportRoomInput,
+    ImportRoomsResult, LineInfo, LiveStatus, LogStatus, MediaFile, MediaItem, MediaPage,
+    MonitorStatus, Playback, PostResult, QrPoll, QrTicket, RecordSession, RecordingUsage,
+    RefreshStatus, RemovedRoom, RoomRecord, RoomView, SessionSummary, Settings, StreamDescriptor,
+    StreamOptions, TaskBoard, TaskCenter, TaskEventSearch, TaskRecord, TrashInfo,
+    UpdateCheckResult, ViewSlotInfo,
 };
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_notification::NotificationExt;
@@ -1537,6 +1538,101 @@ pub async fn session_remux(
     })
 }
 
+/// 手动烧录弹幕：从原始源封装重新编码，输出 `*.danmaku.mp4` 并切换为当前主文件，
+/// 原视频保留为 source_path。失败/取消不会破坏当前可播放文件。
+#[tauri::command]
+pub async fn session_burn_danmaku(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<PostResult, AppError> {
+    let session = session_file(&state, &session_id)?;
+    if session.status == "recording" {
+        return Err(AppError::User("这段还在录制，先停下再烧录".into()));
+    }
+    let original = session
+        .source_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_file());
+    let already_burned = session.post_mode == crate::settings::POST_MODE_BURN;
+    if already_burned && original.is_none() {
+        return Err(AppError::User(
+            "这段已经烧录且没有原始源文件，不能重复烧录".into(),
+        ));
+    }
+    let source = original
+        .or_else(|| session.file_path.as_ref().map(PathBuf::from))
+        .filter(|path| path.is_absolute() && path.is_file())
+        .ok_or_else(|| AppError::User("这段录像没有可烧录的源文件".into()))?;
+    if !source.with_extension("jsonl").is_file() {
+        return Err(AppError::User("这段录像没有弹幕文件，无法烧录".into()));
+    }
+    let settings = crate::settings::load(&state.db);
+    let mut cfg = crate::post::PostConfig::from_settings(&settings);
+    cfg.mode = crate::settings::POST_MODE_BURN.to_string();
+    cfg.convert_format = "mp4".into();
+    cfg.delete_source = false;
+    tracing::info!(
+        target: "hivecast_lib::commands",
+        session_id = %session_id,
+        source = %source.display(),
+        "开始弹幕烧录"
+    );
+    let task_id = format!("manual:burn:{session_id}");
+    let outcome = crate::post::run(&task_id, &session_id, &source, &cfg, Some(&app)).await;
+    if outcome.state != crate::post::STATE_DONE {
+        let reason = outcome.error.unwrap_or_else(|| "弹幕烧录失败".to_string());
+        // 失败/取消保留当前主文件；把 post_state 写回，媒体库能给重试入口。
+        let fallback_main = source.to_string_lossy().to_string();
+        let main_path = session.file_path.as_deref().unwrap_or(&fallback_main);
+        let _ = state.db.update_session_post_file(
+            &session_id,
+            main_path,
+            session.file_size,
+            session.source_path.as_deref(),
+            crate::settings::POST_MODE_BURN,
+            &outcome.state,
+            session.source_deleted,
+            Some(&reason),
+        );
+        let _ = app.emit(EVENT_ROOMS_CHANGED, ());
+        return Err(if outcome.state == crate::post::STATE_CANCELLED {
+            AppError::User(reason)
+        } else {
+            AppError::Ffmpeg(reason)
+        });
+    }
+    let burned = outcome.path;
+    let source_path = Some(source.to_string_lossy().to_string());
+    state.db.update_session_post_file(
+        &session_id,
+        &burned.display().to_string(),
+        outcome.size,
+        source_path.as_deref(),
+        crate::settings::POST_MODE_BURN,
+        crate::post::STATE_DONE,
+        false,
+        None,
+    )?;
+    tracing::info!(
+        target: "hivecast_lib::commands",
+        session_id = %session_id,
+        out = %burned.display(),
+        source = %source.display(),
+        "弹幕烧录完成并切换主文件"
+    );
+    let _ = app.emit(EVENT_ROOMS_CHANGED, ());
+    Ok(PostResult {
+        kind: "burn".into(),
+        path: burned.display().to_string(),
+        size: outcome.size,
+        duration_ms: None,
+        shortfall_ms: None,
+        message: Some("已按 1080p 预设烧录弹幕视频，原始文件保留".into()),
+    })
+}
+
 /// 手动重试一次失败的录制收尾；只处理该场次留下的分割清单。
 #[tauri::command]
 pub async fn finalize_retry(
@@ -1624,6 +1720,7 @@ pub async fn post_retry(
         crate::settings::POST_MODE_SOURCE
             | crate::settings::POST_MODE_CONVERT
             | crate::settings::POST_MODE_CUSTOM
+            | crate::settings::POST_MODE_BURN
     ) {
         cfg.mode = session.post_mode.clone();
     }
@@ -2927,6 +3024,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn deleting_a_burned_recording_clears_original_stem_sidecars() {
+        let db = crate::db::Db::open(Path::new(":memory:")).unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("hivecast-burn-sidecars-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("旧录像.danmaku.mp4");
+        let source = dir.join("旧录像.flv");
+        let jsonl = dir.join("旧录像.jsonl");
+        let ass = dir.join("旧录像.ass");
+        let profile = dir.join("旧录像.danmaku.profile.json");
+        for path in [&main, &source, &jsonl, &ass, &profile] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        db.exec_batch_for_test(&format!(
+            "INSERT INTO room (id, platform, room_key, canonical_url, host_name, title, created_at, updated_at)
+             VALUES ('rm-burn-del', 'bilibili', '11', 'https://live.bilibili.com/11', '主播', '房间', 0, 0);
+             INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size, duration_ms, danmaku_path, source_path, post_mode, post_state, source_deleted)
+             VALUES ('s-burn-del', 'rm-burn-del', 0, 'finished', '{}', 1, 1000, '{}', '{}', 'burn', 'done', 1);",
+            main.display(),
+            jsonl.display(),
+            source.display()
+        ))
+        .unwrap();
+        let session = db.get_session("s-burn-del").unwrap().unwrap();
+
+        delete_recording_files(&db, &session).await.unwrap();
+
+        assert!(!main.exists(), "烧录主文件应删除");
+        assert!(!jsonl.exists(), "原始 JSONL 应删除");
+        assert!(!ass.exists(), "原始 ASS 应删除");
+        assert!(!profile.exists(), "原始 Profile 快照应删除");
+        assert!(source.exists(), "已标记删除的源文件不应被再次处理");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn danmaku_replay_streams_only_the_requested_window() {
         let dir =
@@ -3147,6 +3280,19 @@ mod tests {
 #[tauri::command]
 pub fn settings_get(state: State<'_, AppState>) -> Result<Settings, AppError> {
     Ok(crate::settings::load(&state.db))
+}
+
+#[tauri::command]
+pub fn danmaku_profile_get(state: State<'_, AppState>) -> Result<Option<DanmakuProfile>, AppError> {
+    Ok(crate::settings::stored_danmaku_profile(&state.db))
+}
+
+#[tauri::command]
+pub fn danmaku_profile_save(
+    state: State<'_, AppState>,
+    profile: DanmakuProfile,
+) -> Result<DanmakuProfile, AppError> {
+    crate::settings::save_danmaku_profile(&state.db, &profile)
 }
 
 /// 保存设置；返回规范化后的值（目录会被创建）。
@@ -3699,6 +3845,7 @@ async fn remove_session_sidecars(path: &std::path::Path) -> Vec<PathBuf> {
     let mut targets = vec![
         path.with_extension("ass"),
         path.with_extension("jsonl"),
+        path.with_extension("danmaku.profile.json"),
         path.with_extension("split.json"),
         path.with_extension("ffmpeg.pid"),
     ];
@@ -3772,7 +3919,17 @@ async fn delete_recording_files(
         }
         verify_media_parent(&path).await?;
     }
+    // 烧录后的主文件 stem 会变成 `foo.danmaku.mp4`，旁挂文件仍在原始
+    // `foo.jsonl` 旁边。只按主文件清理会漏掉 Profile/ASS，所以再用弹幕轨
+    // 的 stem 清一遍；源已删时也能覆盖。
     if let Some(path) = danmaku {
+        let leftovers = remove_session_sidecars(path).await;
+        if let Some(failed) = leftovers.first() {
+            return Err(AppError::Path(format!(
+                "删除伴随文件失败：{}",
+                failed.display()
+            )));
+        }
         remove_media_file(path).await?;
     }
     Ok(())

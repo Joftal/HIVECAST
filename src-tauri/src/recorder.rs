@@ -1168,6 +1168,18 @@ impl Recorder {
             tracing::warn!(path = %danmaku_path.display(), "弹幕文件创建失败，本场只录视频");
         }
         let danmaku_path_text = danmaku.as_ref().map(|_| danmaku_path.display().to_string());
+        // 录制开始即快照全局外观：之后改设置/面板临时覆盖都不影响本场录像的
+        // ASS/烧录结果，保证同一场输出可复现。
+        if danmaku.is_some() {
+            let profile = crate::settings::load_danmaku_profile(&self.db);
+            if let Err(err) = crate::postprocess::write_profile_sidecar(&danmaku_path, &profile) {
+                tracing::warn!(
+                    path = %danmaku_path.display(),
+                    %err,
+                    "弹幕外观快照写入失败，ASS 将回退默认样式"
+                );
+            }
+        }
 
         let session_id = uuid::Uuid::new_v4().to_string();
         let quality_history = vec![QualitySegment {
@@ -1221,6 +1233,7 @@ impl Recorder {
             // 这次开录没成，留下的空文件/空弹幕/已生成分片也算残留，一并清掉。
             let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_file(&danmaku_path);
+            let _ = std::fs::remove_file(crate::postprocess::danmaku_profile_path(&danmaku_path));
             for part in segment::collect_parts(&path) {
                 let _ = std::fs::remove_file(part);
             }

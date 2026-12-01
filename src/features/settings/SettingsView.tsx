@@ -31,6 +31,8 @@ import { SearchField } from "../../components/arc/search-field/search-field";
 import { SelectMenu } from "../../components/ui/SelectMenu";
 import InfoTip from "../../components/ui/InfoTip";
 import AccountSection from "./AccountSection";
+import DanmakuSettingsPanel from "../watch/DanmakuSettingsPanel";
+import "../watch/player-controls.css";
 import { AboutSection } from "./AboutSection";
 
 function formatBytes(bytes: number): string {
@@ -186,6 +188,7 @@ const SEARCH_INDEX: SearchEntry[] = [
   { page: "danmaku", id: "set-danmaku-gift", titleKey: "settings.danmakuGift", descKey: "settings.danmakuGiftHint", extra: "礼物 gift 辣条 免费 连击" },
   { page: "danmaku", id: "set-danmaku-super-chat", titleKey: "settings.danmakuSuperChat", descKey: "settings.danmakuSuperChatHint", extra: "醒目留言 sc super chat 付费" },
   { page: "danmaku", id: "set-danmaku-guard", titleKey: "settings.danmakuGuard", descKey: "settings.danmakuGuardHint", extra: "舰长 提督 总督 guard 上舰" },
+  { page: "danmaku", id: "set-danmaku-look", titleKey: "settings.sectionDanmakuLook", descKey: "settings.sectionDanmakuLookDesc", extra: "弹幕 外观 字体 透明度 速度 sc 卡片 位置" },
   { page: "record", id: "set-post-mode", titleKey: "settings.postMode", descKey: "settings.postModeHint", extra: "后处理 源封装 转换 自定义 source convert custom" },
     { page: "record", id: "set-post-convert-format", titleKey: "settings.postConvertFormat", descKey: "settings.postConvertFormatHint", extra: "转封装 mp4 mkv ts 容器" },
     { page: "record", id: "set-post-delete-source", titleKey: "settings.postDeleteSource", descKey: "settings.postDeleteSourceHint", extra: "删除源 回收站 source trash" },
@@ -813,6 +816,20 @@ export default function SettingsView({
                 label={t("settings.danmakuGuard")}
               />
             </Row>
+          </Section>
+
+          <Section
+            title={t("settings.sectionDanmakuLook")}
+            tip={t("settings.sectionDanmakuLookDesc")}
+          >
+            <div className="p-4">
+              <div className="mx-auto w-full max-w-[360px]">
+                <DanmakuSettingsPanel scope="global" />
+              </div>
+              <p className="mt-3 text-center text-[11px] leading-5 text-faint">
+                {t("settings.danmakuLookHint")}
+              </p>
+            </div>
           </Section>
         </div>
       );
@@ -1458,6 +1475,9 @@ export default function SettingsView({
                       {t("settings.ffmpegFallback", { path: ffmpeg.configured })}
                     </p>
                   ) : null}
+                  <p className={ffmpeg.ass ? "text-muted" : "text-rec"}>
+                    {t(ffmpeg.ass ? "settings.ffmpegAssReady" : "settings.ffmpegAssMissing")}
+                  </p>
                 </>
               ) : (
                 <p className="text-[10.5px] text-faint">{t("settings.ffmpegUnavailable")}</p>

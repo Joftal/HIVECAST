@@ -230,9 +230,14 @@ pub async fn run(
             .as_ref()
             .and_then(|state| state.db.get_session(session_id).ok().flatten())
             .map(|session| session.room_id);
+        let kind = if cfg.mode == settings::POST_MODE_BURN {
+            "burn"
+        } else {
+            task_kind(id)
+        };
         jobs.start_external(
             id,
-            task_kind(id),
+            kind,
             title,
             Some(session_id.to_string()),
             Some(session_id.to_string()),
@@ -314,7 +319,9 @@ pub async fn run(
 
 /// 任务中心显示用的分类：自动收尾、手动转封装、合并。
 fn task_kind(id: &str) -> &'static str {
-    if id.starts_with("manual:") {
+    if id.starts_with("manual:burn:") {
+        "burn"
+    } else if id.starts_with("manual:") {
         "remux"
     } else if id.starts_with("merge:") {
         "merge"
@@ -350,6 +357,7 @@ async fn execute(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
     match cfg.mode.as_str() {
         settings::POST_MODE_CONVERT => run_convert(src, cfg, ctx).await,
         settings::POST_MODE_CUSTOM => run_custom(src, cfg, ctx).await,
+        settings::POST_MODE_BURN => run_burn(src, cfg, ctx).await,
         _ => {
             // 源封装就是母带，仍然要确认容器可读：合并命令退出码为 0 不等于文件完整。
             match validate_media(src).await {
@@ -501,7 +509,20 @@ async fn run_convert(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
     args.push(OsString::from("pipe:2"));
     args.push(OsString::from("-nostats"));
     args.push(temp.as_os_str().to_os_string());
-    finish_command(src, cfg, &target, &temp, args, "转封装", ctx).await
+    finish_command(
+        src,
+        cfg,
+        FinishPlan {
+            target: &target,
+            temp: &temp,
+            workdir: None,
+            binary: None,
+        },
+        args,
+        "转封装",
+        ctx,
+    )
+    .await
 }
 
 async fn run_custom(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
@@ -531,7 +552,20 @@ async fn run_custom(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
         return PostOutcome::source_only(src, STATE_FAILED, Some("自定义命令没有有效参数".into()));
     }
     inject_progress_args(&mut args, &temp);
-    finish_command(src, cfg, &target, &temp, args, "自定义后处理", ctx).await
+    finish_command(
+        src,
+        cfg,
+        FinishPlan {
+            target: &target,
+            temp: &temp,
+            workdir: None,
+            binary: None,
+        },
+        args,
+        "自定义后处理",
+        ctx,
+    )
+    .await
 }
 
 /// 自定义命令也要能显示百分比；把 -progress 插到输出参数之前，
@@ -553,23 +587,178 @@ fn inject_progress_args(args: &mut Vec<OsString>, output: &Path) {
     args.insert(at, OsString::from("-progress"));
 }
 
+/// 烧录输出：`foo.danmaku.mp4`；已存在则顺延 `.danmaku.1.mp4`，绝不覆盖。
+fn burn_target(src: &Path) -> PathBuf {
+    let stem = src
+        .file_stem()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_else(|| "output".to_string());
+    let parent = src.parent().unwrap_or_else(|| Path::new("."));
+    let mut candidate = parent.join(format!("{stem}.danmaku.mp4"));
+    let mut index = 1;
+    while candidate == src || candidate.exists() {
+        candidate = parent.join(format!("{stem}.danmaku.{index}.mp4"));
+        index += 1;
+    }
+    candidate
+}
+
+/// 烧录要重新编码，产物可能比源封装大；按 2 倍体积 + 512 MiB 预留。
+fn ensure_burn_headroom(src: &Path) -> Result<(), String> {
+    let size = std::fs::metadata(src)
+        .map(|meta| meta.len())
+        .map_err(|err| format!("读取源文件大小失败：{err}"))?;
+    let parent = src.parent().unwrap_or_else(|| Path::new("."));
+    let free =
+        fs4::available_space(parent).map_err(|err| format!("读取磁盘剩余空间失败：{err}"))?;
+    let need = size * 2 + 512 * 1024 * 1024;
+    if free < need {
+        return Err(format!(
+            "磁盘剩余空间不足：烧录约需 {}，当前可用 {}",
+            human_bytes(need),
+            human_bytes(free)
+        ));
+    }
+    Ok(())
+}
+
+/// 手动烧录：JSONL + 旁挂 Profile → 临时 ASS → libx264 重编码 → mp4。
+///
+/// 使用固定 1080p 预设：只缩小、不放大；音频统一 AAC，保证分享兼容性。
+async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
+    let Some(burn_ffmpeg) = ffmpeg::resolve_for_ass() else {
+        return PostOutcome::source_only(
+            src,
+            STATE_FAILED,
+            Some(
+                "当前 ffmpeg 缺少 ass/libass 滤镜，无法烧录；请安装 ffmpeg-full 或在设置→存储里指定带 libass 的 ffmpeg"
+                    .into(),
+            ),
+        );
+    };
+    let jsonl = src.with_extension("jsonl");
+    if !jsonl.is_file() || file_size(&jsonl) <= 0 {
+        return PostOutcome::source_only(
+            src,
+            STATE_FAILED,
+            Some("这段录像没有弹幕文件，无法烧录".into()),
+        );
+    }
+    if let Err(reason) = ensure_burn_headroom(src) {
+        return PostOutcome::source_only(src, STATE_FAILED, Some(reason));
+    }
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let ass = src.with_file_name(format!(".hivecast-burn-{}.ass", &nonce[..8]));
+    if let Err(err) = crate::postprocess::write_danmaku_ass_for_burn(&jsonl, &ass) {
+        let _ = std::fs::remove_file(&ass);
+        return PostOutcome::source_only(
+            src,
+            STATE_FAILED,
+            Some(format!("生成烧录字幕失败：{err}")),
+        );
+    }
+    let ass_name = ass
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let target = burn_target(src);
+    let temp = temp_path(src, "mp4");
+    let duration = media_duration_ms(src).await;
+    let mut burn_cfg = cfg.clone();
+    // 重编码比转封装慢：按 6 倍实时估时，至少 10 分钟，最多 24 小时。
+    // 慢机器上 1080p medium 可能低于 0.5 倍速，不能用 3 倍时长卡死长录像。
+    burn_cfg.custom_timeout_sec =
+        ((duration.unwrap_or(0) / 1000).saturating_mul(6)).clamp(600, 86_400) as u32;
+    let filter = format!(
+        "scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,ass={ass_name}"
+    );
+    let args = vec![
+        OsString::from("-hide_banner"),
+        OsString::from("-nostdin"),
+        OsString::from("-loglevel"),
+        OsString::from("error"),
+        OsString::from("-y"),
+        OsString::from("-i"),
+        src.as_os_str().to_os_string(),
+        OsString::from("-map"),
+        OsString::from("0:v:0"),
+        OsString::from("-map"),
+        OsString::from("0:a?"),
+        OsString::from("-sn"),
+        OsString::from("-dn"),
+        OsString::from("-vf"),
+        OsString::from(filter),
+        OsString::from("-c:v"),
+        OsString::from("libx264"),
+        OsString::from("-preset"),
+        OsString::from("medium"),
+        OsString::from("-crf"),
+        OsString::from("20"),
+        OsString::from("-pix_fmt"),
+        OsString::from("yuv420p"),
+        OsString::from("-c:a"),
+        OsString::from("aac"),
+        OsString::from("-b:a"),
+        OsString::from("192k"),
+        OsString::from("-movflags"),
+        OsString::from("+faststart"),
+        OsString::from("-progress"),
+        OsString::from("pipe:2"),
+        OsString::from("-nostats"),
+        temp.as_os_str().to_os_string(),
+    ];
+    let outcome = finish_command(
+        src,
+        &burn_cfg,
+        FinishPlan {
+            target: &target,
+            temp: &temp,
+            workdir: src.parent(),
+            binary: Some(&burn_ffmpeg),
+        },
+        args,
+        "弹幕烧录",
+        ctx,
+    )
+    .await;
+    let _ = std::fs::remove_file(&ass);
+    outcome
+}
+
+struct FinishPlan<'a> {
+    target: &'a Path,
+    temp: &'a Path,
+    /// 烧录需要把临时 ASS 放在源目录；普通后处理用进程当前目录。
+    workdir: Option<&'a Path>,
+    /// 烧录专用的 libass ffmpeg；普通后处理走全局解析。
+    binary: Option<&'a Path>,
+}
+
 async fn finish_command(
     src: &Path,
     cfg: &PostConfig,
-    target: &Path,
-    temp: &Path,
+    plan: FinishPlan<'_>,
     args: Vec<OsString>,
     label: &str,
     ctx: &Ctx,
 ) -> PostOutcome {
+    let target = plan.target;
+    let temp = plan.temp;
     let _ = tokio::fs::remove_file(temp).await;
     let duration = media_duration_ms(src).await;
-    let mut command = crate::process::background_async(ffmpeg::binary());
+    let mut command = crate::process::background_async(
+        plan.binary
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(ffmpeg::binary),
+    );
     command
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    if let Some(dir) = plan.workdir {
+        command.current_dir(dir);
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
@@ -1487,6 +1676,28 @@ mod tests {
         assert!(!target.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn burn_target_is_separate_and_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("hivecast-burn-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("live.flv");
+        std::fs::write(&src, b"recording").unwrap();
+
+        assert_eq!(burn_target(&src), dir.join("live.danmaku.mp4"));
+        std::fs::write(dir.join("live.danmaku.mp4"), b"first burn").unwrap();
+        assert_eq!(burn_target(&src), dir.join("live.danmaku.1.mp4"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn burn_task_kind_is_distinct_from_remux() {
+        assert_eq!(task_kind("manual:burn:session-1"), "burn");
+        assert_eq!(task_kind("manual:session-1"), "remux");
+        assert_eq!(task_kind("auto:session-1"), "post");
+        assert_eq!(task_kind("merge:session-1"), "merge");
     }
 
     #[test]

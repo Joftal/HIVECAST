@@ -9,7 +9,7 @@ export type ActiveTask = {
  */
 id: string,
 /**
- * record | remux | merge | danmaku
+ * record | remux | burn | merge | danmaku
  */
 kind: string,
 /**

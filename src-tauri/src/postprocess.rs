@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use hivecast_ipc::{PostProgress, PostResult};
+use hivecast_ipc::{DanmakuProfile, PostProgress, PostResult};
 use tauri::{AppHandle, Emitter};
 #[cfg(test)]
 use tokio::process::Command;
@@ -27,8 +27,6 @@ const SCROLL_SPEED: f64 = 190.0;
 /// ASS 画布宽度：与常见 16:9 一致，播放器会按视频等比缩放。
 const PLAY_RES_X: i64 = 1280;
 const PLAY_RES_Y: i64 = 720;
-const FONT_SIZE: u32 = 42;
-const LANE_HEIGHT: i64 = 54;
 const LANE_TOP: i64 = 20;
 /// 公告（礼物/上舰）停留 5 秒，同一泳道至少隔 0.8 秒。
 const ANNOUNCE_HOLD_MS: i64 = 5000;
@@ -46,7 +44,74 @@ const SC_CLOSING_PUNCT: &[char] = &[
 /// 行尾禁止出现的标点。
 const SC_OPENING_PUNCT: &[char] = &['（', '《', '「', '『', '【'];
 const SC_MARGIN: i64 = 32;
+/// ASS 字幕没有 Canvas 那样的无限堆叠能力，720p 高度最多排 3 个长卡槽位；
+/// 短卡仍会在各自槽位内按实际高度贴底。
 const SC_SLOTS: usize = 3;
+/// blivechat classic 价格档：顶栏深色、正文浅色；浅色档配黑字，深色档配白字。
+struct ScTier {
+    header_bg: u32,
+    content_bg: u32,
+    header_fg: u32,
+    content_fg: u32,
+    /// 滚动模式下的正文亮色，保证叠在视频上可读。
+    scroll_fg: u32,
+}
+
+fn sc_tier(price: u64) -> ScTier {
+    let (header_bg, content_bg, header_fg, content_fg, scroll_fg) = if price == 0 {
+        (0x99ECFF, 0x99ECFF, 0x000000, 0x000000, 0xB3F4FF)
+    } else if price < 14 {
+        (0x1565C0, 0x1E88E5, 0xFFFFFF, 0xFFFFFF, 0x64B5F6)
+    } else if price < 35 {
+        (0x00B8D4, 0x00E5FF, 0x000000, 0x000000, 0x18FFFF)
+    } else if price < 70 {
+        (0x00BFA5, 0x1DE9B6, 0x000000, 0x000000, 0x64FFDA)
+    } else if price < 140 {
+        (0xFFB300, 0xFFCA28, 0x212121, 0x212121, 0xFFD54F)
+    } else if price < 350 {
+        (0xE65100, 0xF57C00, 0xFFFFFF, 0xFFFFFF, 0xFFB74D)
+    } else if price < 700 {
+        (0xC2185B, 0xE91E63, 0xFFFFFF, 0xFFFFFF, 0xF06292)
+    } else {
+        (0xD00000, 0xE62117, 0xFFFFFF, 0xFFFFFF, 0xEF5350)
+    };
+    ScTier {
+        header_bg,
+        content_bg,
+        header_fg,
+        content_fg,
+        scroll_fg,
+    }
+}
+
+/// 录像旁挂的弹幕外观快照：`foo.jsonl` → `foo.danmaku.profile.json`。
+pub(crate) fn danmaku_profile_path(jsonl: &Path) -> PathBuf {
+    jsonl.with_extension("danmaku.profile.json")
+}
+
+/// 录制开始时写一份外观快照；ASS/后续烧录都读它，保证同一场录像可复现。
+pub(crate) fn write_profile_sidecar(jsonl: &Path, profile: &DanmakuProfile) -> std::io::Result<()> {
+    let profile = profile.sanitized();
+    let raw = serde_json::to_vec_pretty(&profile)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    std::fs::write(danmaku_profile_path(jsonl), raw)
+}
+
+/// 读取快照；旧录像没有快照时回到内置默认值（开发期数据不兼容也安全）。
+pub(crate) fn read_profile_sidecar(jsonl: &Path) -> DanmakuProfile {
+    std::fs::read(danmaku_profile_path(jsonl))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<DanmakuProfile>(&raw).ok())
+        .unwrap_or_default()
+        .sanitized()
+}
+
+fn copy_profile_sidecar(source: &Path, out: &Path) {
+    let from = danmaku_profile_path(source);
+    if from.is_file() {
+        let _ = std::fs::copy(from, danmaku_profile_path(out));
+    }
+}
 
 fn sibling(src: &Path, suffix: &str, ext: &str) -> PathBuf {
     let stem = src
@@ -537,6 +602,14 @@ pub fn merge_danmaku(
         let _ = std::fs::remove_file(&out);
         return Ok(None);
     }
+    // 合并后的 JSONL 沿用第一段有快照的配置，ASS 才能还原整场观感。
+    if let Some(source) = sources
+        .iter()
+        .filter_map(|source| source.jsonl.as_deref())
+        .find(|path| danmaku_profile_path(path).is_file())
+    {
+        copy_profile_sidecar(source, &out);
+    }
     tracing::info!(
         target: "hivecast_lib::postprocess",
         task = "merge-danmaku",
@@ -586,6 +659,9 @@ pub fn slice_danmaku(
     writer.flush()?;
     if count == 0 {
         let _ = std::fs::remove_file(out);
+    } else {
+        // 分割片段各自带一份外观快照，媒体库里逐段导出 ASS 时不会丢配置。
+        copy_profile_sidecar(jsonl, out);
     }
     Ok(count)
 }
@@ -632,19 +708,8 @@ struct AssLine {
     text: String,
     user: String,
     colour: u32,
-    fixed: bool,
     position: String,
     sc: Option<hivecast_ipc::SuperChatInfo>,
-}
-
-fn css_colour(value: &str, fallback: u32) -> u32 {
-    let hex = value.trim().trim_start_matches('#');
-    let expanded = match hex.len() {
-        3 => hex.chars().flat_map(|c| [c, c]).collect::<String>(),
-        6 => hex.to_string(),
-        _ => return fallback,
-    };
-    u32::from_str_radix(&expanded, 16).unwrap_or(fallback) & 0xFFFFFF
 }
 
 /// ASS 颜色不把 0x000000 当默认白色，SC 卡片里的纯黑文字要原样保留。
@@ -766,16 +831,52 @@ fn fit_ass_text(text: &str, size: f64, max_width: f64) -> String {
     out
 }
 
-/// B 站价格徽标的圆角：0 5px 0 4px（右上、左下），不是四角同圆。
-fn ass_price_badge(w: i64, h: i64) -> String {
-    let top = 5.min(w / 2).min(h / 2);
-    let bottom = 4.min(w / 2).min(h / 2);
-    format!(
-        "m 0 0 l {} 0 b {w} 0 {w} {top} {w} {top} l {w} {h} l {bottom} {h} b 0 {h} 0 {} 0 {} l 0 0",
-        w - top,
-        h - bottom,
-        h - bottom
-    )
+/// ASS 卡片几何：默认 1× 与 Canvas/旧 ASS 对齐；字号倍率只放大到 1.4×，
+/// 避免 720p 画布连一个完整三行卡都放不下。
+#[derive(Clone, Copy)]
+struct ScLayout {
+    scale: f64,
+    card_w: i64,
+    top_h: i64,
+    line_h: i64,
+    bottom_min_h: i64,
+    slot_step: i64,
+    slots: usize,
+}
+
+impl ScLayout {
+    fn new(font_scale: f64, scale_with_screen: bool) -> Self {
+        // 432 是 Canvas 在 1280 宽度、随屏幕缩放开启时的 1× 卡片；
+        // 关闭随屏幕缩放时 Canvas 用 300px 基准，这里按比例收回。
+        let scale = if scale_with_screen {
+            font_scale
+        } else {
+            font_scale * (300.0 / SC_CARD_W as f64)
+        }
+        .clamp(0.6, 1.4);
+        let card_w = (SC_CARD_W as f64 * scale).round() as i64;
+        let top_h = (SC_TOP_H as f64 * scale).round() as i64;
+        let line_h = (SC_LINE_H as f64 * scale).round() as i64;
+        let bottom_min_h = (SC_BOTTOM_MIN_H as f64 * scale).round() as i64;
+        let slot_step = top_h + bottom_min_h + 2 * line_h + (8.0 * scale).round() as i64;
+        let slots = (((PLAY_RES_Y - 2 * SC_MARGIN) / slot_step).max(1) as usize).min(SC_SLOTS);
+        Self {
+            scale,
+            card_w,
+            top_h,
+            line_h,
+            bottom_min_h,
+            slot_step,
+            slots,
+        }
+    }
+}
+
+struct ScPaint<'a> {
+    x: i64,
+    layout: ScLayout,
+    alpha: &'a str,
+    bold: bool,
 }
 
 fn render_sc_card(
@@ -784,124 +885,84 @@ fn render_sc_card(
     y: i64,
     line: &AssLine,
     card: &hivecast_ipc::SuperChatInfo,
+    paint: &ScPaint<'_>,
 ) -> String {
+    let ScPaint {
+        x,
+        layout,
+        alpha,
+        bold,
+    } = *paint;
     let text = if card.message.trim().is_empty() {
         line.text.as_str()
     } else {
         card.message.trim()
     };
-    // 与 Canvas 一致：左右各 10 CSS px（432 宽时约 16），按 19px 字号折行。
-    let lines = wrap_sc_text(text, 19.0, (SC_CARD_W - 32) as f64);
-    let bottom_h = SC_BOTTOM_MIN_H + (lines.len() as i64 - 1) * SC_LINE_H;
-    let card_h = SC_TOP_H + bottom_h;
-    // B 站 .card-item-middle-top 用 backgroundColor 纯色；start/end 字段 Web 端不消费。
-    let top_colour = css_colour(
-        if card.background_color.is_empty() {
-            if card.background_color_start.is_empty() {
-                &card.background_bottom_color
-            } else {
-                &card.background_color_start
-            }
-        } else {
-            &card.background_color
-        },
-        0x2EA7E0,
-    );
-    let bottom_colour = css_colour(&card.background_bottom_color, 0x1D7FBD);
-    let price_colour = css_colour(&card.background_price_color, 0xFFFFFF);
-    let name_colour = css_colour(&card.name_color, 0xFFFFFF);
-    let message_colour = css_colour(&card.message_font_color, 0xFFFFFF);
+    let scale = layout.scale;
+    let card_w = layout.card_w;
+    let top_h = layout.top_h;
+    let line_h = layout.line_h;
+    let pad = (16.0 * scale).round() as i64;
+    let header_fs = (22.0 * scale).round() as i64;
+    let body_fs = (19.0 * scale).round() as i64;
+    let radius = (6.0 * scale).round() as i64;
+    let lines = wrap_sc_text(text, 19.0 * scale, card_w as f64 - 32.0 * scale);
+    let bottom_h = layout.bottom_min_h + (lines.len() as i64 - 1) * line_h;
+    let card_h = top_h + bottom_h;
+    let tier = sc_tier(card.price);
     let user = if line.user.trim().is_empty() {
         "观众"
     } else {
         line.user.trim()
     };
+    let bold_tag = if bold { "\\b1" } else { "\\b0" };
     let mut out = String::new();
-    let x = SC_MARGIN;
-    // 底层整卡：底部正文区域。
+    // 底层整卡：正文底色；顶栏随后覆盖上半部分。
     out.push_str(&format!(
-        "Dialogue: 2,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({x},{y})\\p1\\c{}\\bord0\\shad0}}{}\n",
+        "Dialogue: 2,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({x},{y})\\p1\\c{}{alpha}\\bord0\\shad0}}{}\n",
         ass_time(at),
         ass_time(end),
-        ass_css_colour(bottom_colour),
-        ass_round_rect(SC_CARD_W, card_h, 6)
+        ass_css_colour(tier.content_bg),
+        ass_round_rect(card_w, card_h, radius)
     ));
-    // 顶栏：先用底栏色画整块，再内缩 2px 画纯色；露出的 2px 就是 B 站
-    // .card-item-middle-top 的 1px backgroundBottomColor 边框（ASS 按 1.55× 放大）。
+    // 顶栏：只保留上方两角圆角，底边平直。
     out.push_str(&format!(
-        "Dialogue: 2,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({x},{y})\\p1\\c{}\\bord0\\shad0}}{}\n",
+        "Dialogue: 2,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({x},{y})\\p1\\c{}{alpha}\\bord0\\shad0}}{}\n",
         ass_time(at),
         ass_time(end),
-        ass_css_colour(bottom_colour),
-        ass_round_rect_top(SC_CARD_W, SC_TOP_H, 6)
+        ass_css_colour(tier.header_bg),
+        ass_round_rect_top(card_w, top_h, radius)
     ));
+    // 顶栏左侧用户名、右侧金额；头像已按需求移除。
+    let name = fit_ass_text(user, 22.0 * scale, 250.0 * scale);
     out.push_str(&format!(
-        "Dialogue: 2,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({},{})\\p1\\c{}\\bord0\\shad0}}{}\n",
+        "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an4\\pos({},{})\\fs{header_fs}{alpha}\\c{}\\alpha&H40&{bold_tag}\\bord0\\shad0}}{}\n",
         ass_time(at),
         ass_time(end),
-        x + 2,
-        y + 2,
-        ass_css_colour(top_colour),
-        ass_round_rect_top(SC_CARD_W - 4, SC_TOP_H - 4, 4)
-    ));
-    // 价格徽标：B 站 absolute top 10/right 8、高 20，按 1.55× 为 16/13/31；
-    // 圆角只加工右上和左下。
-    let price_w = 64;
-    let price_h = 31;
-    out.push_str(&format!(
-        "Dialogue: 2,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({},{})\\p1\\c{}\\bord0\\shad0}}{}\n",
-        ass_time(at),
-        ass_time(end),
-        x + SC_CARD_W - 13 - price_w,
-        y + 16,
-        ass_css_colour(price_colour),
-        ass_price_badge(price_w, price_h)
-    ));
-    // 头像占位圆 + 首字：47px 圆，对应 30px 头像的 1.55×。
-    out.push_str(&format!(
-        "Dialogue: 2,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({},{})\\p1\\c&HFFFFFF&\\alpha&H40&\\bord0\\shad0}}m 0 23 b 0 10 10 0 23 0 b 36 0 47 10 47 23 b 47 36 36 47 23 47 b 10 47 0 36 0 23\n",
-        ass_time(at),
-        ass_time(end),
-        x + 8,
-        y + 3
-    ));
-    out.push_str(&format!(
-        "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an5\\pos({},{})\\fs22\\c{}\\bord0\\shad0}}{}\n",
-        ass_time(at),
-        ass_time(end),
-        x + 32,
-        y + 27,
-        ass_css_colour(name_colour),
-        escape_text(&user.chars().take(1).collect::<String>())
-    ));
-    // 用户名 + 价格：B 站 14px/700、上限 125 CSS px（ASS 按 1.55× 约 196）。
-    let name = fit_ass_text(user, 22.0, 196.0);
-    out.push_str(&format!(
-        "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an4\\pos({},{})\\fs22\\c{}\\bord0\\shad0}}{}\n",
-        ass_time(at),
-        ass_time(end),
-        x + 69,
-        y + 27,
-        ass_css_colour(name_colour),
+        x + pad,
+        y + top_h / 2,
+        ass_css_colour(tier.header_fg),
         escape_text(&name)
     ));
     out.push_str(&format!(
-        "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an5\\pos({},{})\\fs22\\c&H00333333&\\bord0\\shad0}}¥{}\n",
+        "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an6\\pos({},{})\\fs{header_fs}{alpha}\\c{}\\b1\\bord0\\shad0}}¥{}\n",
         ass_time(at),
         ass_time(end),
-        x + SC_CARD_W - 13 - price_w / 2,
-        y + 16 + price_h / 2,
+        x + card_w - pad,
+        y + top_h / 2,
+        ass_css_colour(tier.header_fg),
         card.price
     ));
-    // 正文 12px/20 → 19px/31，左内边距 10 CSS px（约 16）。
+    // 正文：最多 3 行；字号/行高随字号倍率放大。
+    let body_top = y + top_h + (13.0 * scale).round() as i64;
     for (index, line_text) in lines.iter().enumerate() {
         out.push_str(&format!(
-            "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({},{})\\fs19\\c{}\\bord0\\shad0}}{}\n",
+            "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({},{})\\fs{body_fs}{alpha}\\c{}{bold_tag}\\bord0\\shad0}}{}\n",
             ass_time(at),
             ass_time(end),
-            x + 16,
-            y + SC_TOP_H + 13 + index as i64 * SC_LINE_H,
-            ass_css_colour(message_colour),
+            x + pad,
+            body_top + index as i64 * line_h,
+            ass_css_colour(tier.content_fg),
             escape_text(line_text)
         ));
     }
@@ -912,14 +973,46 @@ pub fn danmaku_to_ass(jsonl: &Path) -> Result<PostResult, AppError> {
     write_danmaku_ass(jsonl, false)
 }
 
+/// 烧录用临时 ASS：不经过「同名 .ass 不覆盖」的发布逻辑，直接写调用方给的临时路径。
+pub(crate) fn write_danmaku_ass_for_burn(jsonl: &Path, out: &Path) -> Result<(), AppError> {
+    let text = render_danmaku_ass(jsonl)?;
+    std::fs::write(out, text)?;
+    Ok(())
+}
+
+fn ass_font_family(family: &str) -> &'static str {
+    match family {
+        "serif" => {
+            if cfg!(target_os = "macos") {
+                "Songti SC"
+            } else if cfg!(target_os = "windows") {
+                "SimSun"
+            } else {
+                "Noto Serif CJK SC"
+            }
+        }
+        "kai" => {
+            if cfg!(target_os = "macos") {
+                "Kaiti SC"
+            } else if cfg!(target_os = "windows") {
+                "KaiTi"
+            } else {
+                "Noto Sans CJK SC"
+            }
+        }
+        _ => danmaku_font(),
+    }
+}
+
 fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
     use std::io::{BufRead, BufReader};
 
     ensure_file(jsonl)?;
+    let profile = read_profile_sidecar(jsonl);
     // 仍需按时间排序，但读取逐行进行，避免 raw String 与解析结果双份占内存。
     let reader = BufReader::new(std::fs::File::open(jsonl)?);
-    // fixed 表示「固定不滚动」：chat 之外的礼物按公告处理；SC 单独走卡片。
-    // position 是聊天弹幕的位置（scroll/top/bottom），来自录制 JSONL 的 `p` 字段。
+    // position 是弹幕位置（scroll/top/bottom），来自录制 JSONL 的 `p` 字段。
+    // 礼物/舰长与实时 Canvas 保持一致，按普通滚动文字导出；SC 由 profile 决定卡片/滚动。
     let mut lines: Vec<AssLine> = Vec::new();
     for line in reader.split(b'\n') {
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line?) else {
@@ -953,7 +1046,6 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
             text,
             user,
             colour,
-            fixed: kind != "chat",
             position,
             sc,
         });
@@ -962,6 +1054,30 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
         return Err(AppError::User("这场没有弹幕".into()));
     }
     lines.sort_by_key(|line| line.at);
+
+    let font_scale = profile.font_scale.clamp(0.75, 1.6);
+    // Canvas 在 720p 高度下约 27.8px；ASS 也以 720p 为基准，保持同一比例。
+    let base_font = if profile.scale_with_screen {
+        27.8
+    } else {
+        25.0
+    };
+    let font_size = (base_font * font_scale).clamp(16.0, 60.0);
+    let lane_height = (font_size * 1.94).round().max(24.0) as i64;
+    let lane_count = (((PLAY_RES_Y - LANE_TOP) as f64 * profile.area) / lane_height as f64)
+        .floor()
+        .max(1.0) as usize;
+    let scroll_speed = SCROLL_SPEED * profile.speed.clamp(0.5, 2.0);
+    let alpha = ((1.0 - profile.opacity.clamp(0.3, 1.0)) * 255.0).round() as u8;
+    let alpha_tag = format!("\\alpha&H{alpha:02X}&");
+    let font_name = ass_font_family(&profile.font_family);
+    let bold = if profile.bold { 1 } else { 0 };
+    let (outline, shadow) = match profile.outline.as_str() {
+        "outline" => (2.5, 0.0),
+        "shadow45" => (0.0, 1.5),
+        _ => (2.0, 1.0),
+    };
+    let sc_layout = ScLayout::new(font_scale, profile.scale_with_screen);
 
     let mut ass = String::new();
     ass.push_str("[Script Info]\n");
@@ -973,55 +1089,91 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
     ass.push_str("[V4+ Styles]\n");
     ass.push_str("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n");
     ass.push_str(&format!(
-        "Style: Danmaku,{},{FONT_SIZE},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,7,0,0,0,1\n",
-        danmaku_font()
+        "Style: Danmaku,{font_name},{font_size:.1},&H{alpha:02X}FFFFFF,&H{alpha:02X}FFFFFF,&H{alpha:02X}000000,&H64000000,{bold},0,0,0,100,100,0,0,1,{outline:.1},{shadow:.1},7,0,0,0,1\n"
     ));
     ass.push_str(&format!(
-        "Style: SuperChat,{},18,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n\n",
-        danmaku_font()
+        "Style: SuperChat,{font_name},18,&H{alpha:02X}FFFFFF,&H{alpha:02X}FFFFFF,&H{alpha:02X}000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n\n"
     ));
     ass.push_str("[Events]\n");
     ass.push_str(
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
     );
 
-    let lane_count = ((PLAY_RES_Y - LANE_TOP) / LANE_HEIGHT).max(1);
-    let mut lane_free = vec![0i64; lane_count as usize];
-    // 公告只占顶部三条泳道，避免盖住画面主体。
-    let announce_lanes = 3usize.min(lane_count as usize);
-    let mut announce_free = vec![0i64; announce_lanes];
-    // 顶部/底部固定弹幕各占半屏，与 B 站 area=50 一致。
-    let fixed_lane_count = (lane_count as usize / 2).max(1);
+    let mut lane_free = vec![0i64; lane_count];
+    // 顶部/底部固定弹幕各占显示区域的一半，与 B 站 area=50 一致。
+    let fixed_lane_count = (lane_count / 2).max(1);
     let mut top_free = vec![0i64; fixed_lane_count];
     let mut bottom_free = vec![0i64; fixed_lane_count];
-    let mut sc_free = [0i64; SC_SLOTS];
+    let mut sc_free = vec![0i64; sc_layout.slots];
     for line in lines {
         let at = line.at;
-        let body = escape_text(&line.text);
-        let colour = ass_colour(line.colour);
+        let mut body = escape_text(&line.text);
+        let mut colour = ass_colour(line.colour);
+        let mut width = estimate_width(&line.text, font_size);
         if let Some(card) = &line.sc {
-            let slot = sc_free
-                .iter()
-                .position(|until| *until <= at)
-                .unwrap_or_else(|| {
-                    sc_free
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, until)| **until)
-                        .map(|(index, _)| index)
-                        .unwrap_or(0)
-                });
-            let hold = (8000 + card.price * 20).clamp(8000, 20_000) as i64;
-            let slot_bottom = PLAY_RES_Y
-                - SC_MARGIN
-                - slot as i64 * (SC_TOP_H + SC_BOTTOM_MIN_H + SC_LINE_H + SC_MARGIN / 2);
-            let bottom_h = SC_BOTTOM_MIN_H
-                + (wrap_sc_text(&line.text, 18.0, (SC_CARD_W - 24) as f64).len() as i64 - 1)
-                    * SC_LINE_H;
-            let y = slot_bottom - (SC_TOP_H + bottom_h);
-            sc_free[slot] = at + hold;
-            ass.push_str(&render_sc_card(at, at + hold, y, &line, card));
-            continue;
+            if profile.sc_mode == "scroll" {
+                // ASS 不能画 Canvas 的金额徽标；用价格档亮色 + [¥N] 前缀近似。
+                let tier = sc_tier(card.price);
+                let user = if line.user.trim().is_empty() {
+                    "观众"
+                } else {
+                    line.user.trim()
+                };
+                let text = format!("[¥{}] {}：{}", card.price, user, card.message);
+                width = estimate_width(&text, font_size);
+                body = escape_text(&text);
+                colour = ass_css_colour(tier.scroll_fg);
+            } else {
+                let slot = sc_free
+                    .iter()
+                    .position(|until| *until <= at)
+                    .unwrap_or_else(|| {
+                        sc_free
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, until)| **until)
+                            .map(|(index, _)| index)
+                            .unwrap_or(0)
+                    });
+                // 与 Canvas 一致：SC 卡片固定 10 秒生命周期。
+                let hold = 10_000;
+                let slot_bottom = PLAY_RES_Y - SC_MARGIN - slot as i64 * sc_layout.slot_step;
+                let card_text = if card.message.trim().is_empty() {
+                    line.text.as_str()
+                } else {
+                    card.message.trim()
+                };
+                let bottom_h = sc_layout.bottom_min_h
+                    + (wrap_sc_text(
+                        card_text,
+                        19.0 * sc_layout.scale,
+                        sc_layout.card_w as f64 - 32.0 * sc_layout.scale,
+                    )
+                    .len() as i64
+                        - 1)
+                        * sc_layout.line_h;
+                let y = slot_bottom - (sc_layout.top_h + bottom_h);
+                let x = if profile.sc_side == "right" {
+                    PLAY_RES_X - SC_MARGIN - sc_layout.card_w
+                } else {
+                    SC_MARGIN
+                };
+                sc_free[slot] = at + hold;
+                ass.push_str(&render_sc_card(
+                    at,
+                    at + hold,
+                    y,
+                    &line,
+                    card,
+                    &ScPaint {
+                        x,
+                        layout: sc_layout,
+                        alpha: &alpha_tag,
+                        bold: profile.bold,
+                    },
+                ));
+                continue;
+            }
         }
         if line.position == "top" || line.position == "bottom" {
             let bottom = line.position == "bottom";
@@ -1032,41 +1184,27 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
             };
             let lane = pick_lane(lanes, at);
             let y = if bottom {
-                PLAY_RES_Y - LANE_TOP - (lane as i64 + 1) * LANE_HEIGHT
+                PLAY_RES_Y - LANE_TOP - (lane as i64 + 1) * lane_height
             } else {
-                LANE_TOP + lane as i64 * LANE_HEIGHT
+                LANE_TOP + lane as i64 * lane_height
             };
             lanes[lane] = at + ANNOUNCE_GAP_MS;
             ass.push_str(&format!(
-                "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\an8\\pos({},{y})\\c{colour}}}{body}\n",
+                "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\an8\\pos({},{y}){alpha_tag}\\c{colour}}}{body}\n",
                 ass_time(at),
                 ass_time(at + ANNOUNCE_HOLD_MS),
                 PLAY_RES_X / 2
             ));
             continue;
         }
-        if line.fixed {
-            let lane = pick_lane(&announce_free, at);
-            let y = LANE_TOP + lane as i64 * LANE_HEIGHT;
-            announce_free[lane] = at + ANNOUNCE_GAP_MS;
-            ass.push_str(&format!(
-                "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\an8\\pos({},{y})\\c{colour}}}{body}\n",
-                ass_time(at),
-                ass_time(at + ANNOUNCE_HOLD_MS),
-                PLAY_RES_X / 2
-            ));
-            continue;
-        }
-        let width = estimate_width(&line.text);
         let lane = pick_lane(&lane_free, at);
-        let y = LANE_TOP + lane as i64 * LANE_HEIGHT;
-        let duration = ((PLAY_RES_X as f64 + width as f64) / SCROLL_SPEED * 1000.0) as i64;
+        let y = LANE_TOP + lane as i64 * lane_height;
+        let duration = ((PLAY_RES_X as f64 + width as f64) / scroll_speed * 1000.0) as i64;
         // 下一条要等上一条的尾巴完全进入画面（再留 24px 间隙）才能复用轨道。
-        // 固定 4 秒会让长弹幕还在屏幕右侧时就被下一条压住。
-        let lane_ms = ((width as f64 + 24.0) / SCROLL_SPEED * 1000.0) as i64;
+        let lane_ms = ((width as f64 + 24.0) / scroll_speed * 1000.0) as i64;
         lane_free[lane] = at + lane_ms.max(1);
         ass.push_str(&format!(
-            "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\move({PLAY_RES_X},{y},-{width},{y})\\c{colour}}}{body}\n",
+            "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\move({PLAY_RES_X},{y},-{width},{y}){alpha_tag}\\c{colour}}}{body}\n",
             ass_time(at),
             ass_time(at + duration)
         ));
@@ -1240,13 +1378,13 @@ fn pick_lane(free: &[i64], at: i64) -> usize {
 }
 
 /// 粗略估宽：中日韩字符按字宽算，ASCII 折半。
-fn estimate_width(text: &str) -> u32 {
+fn estimate_width(text: &str, font_size: f64) -> u32 {
     let mut width = 0.0f64;
     for ch in text.chars() {
         width += if (ch as u32) < 0x2e80 {
-            FONT_SIZE as f64 * 0.55
+            font_size * 0.55
         } else {
-            FONT_SIZE as f64
+            font_size
         };
     }
     width.max(40.0) as u32
@@ -1344,6 +1482,47 @@ mod tests {
     }
 
     #[test]
+    fn burn_ass_uses_profile_snapshot_and_sc_card() {
+        let dir = std::env::temp_dir().join(format!("hivecast-burn-ass-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jsonl = dir.join("live.jsonl");
+        std::fs::write(
+            &jsonl,
+            concat!(
+                "{\"t\":500,\"c\":\"普通弹幕\",\"u\":\"观众\",\"col\":16777215,\"k\":\"chat\",\"p\":\"scroll\"}\n",
+                "{\"t\":1200,\"c\":\"SC 正文\",\"u\":\"老板\",\"col\":16777215,\"k\":\"super_chat\",\"p\":\"scroll\",\"sc\":{\"price\":100,\"message\":\"SC 正文\",\"background_image\":\"\",\"background_color\":\"#2A9D8F\",\"background_color_start\":\"#2A9D8F\",\"background_color_end\":\"#2A9D8F\",\"background_bottom_color\":\"#21867A\",\"background_price_color\":\"#2A9D8F\",\"background_icon\":\"\",\"message_font_color\":\"#FFFFFF\",\"face\":\"\",\"face_frame\":\"\",\"name_color\":\"#FFFFFF\"}}\n"
+            ),
+        )
+        .unwrap();
+        write_profile_sidecar(
+            &jsonl,
+            &DanmakuProfile {
+                opacity: 0.8,
+                bold: false,
+                outline: "outline".into(),
+                sc_mode: "card".into(),
+                sc_side: "right".into(),
+                ..DanmakuProfile::default()
+            },
+        )
+        .unwrap();
+        let out = dir.join("burn.ass");
+        write_danmaku_ass_for_burn(&jsonl, &out).unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert!(text.starts_with("[Script Info]\n"));
+        assert!(text.contains("PlayResX: 1280"));
+        // 0.8 不透明度 → alpha 0x33；不能退回默认的 alpha 0。
+        assert!(text.contains("\\alpha&H33&"));
+        assert!(text.contains("SuperChat"));
+        // scSide=right：1280 - 32 - 432。
+        assert!(text.contains("\\pos(816,"));
+        assert!(text.contains("\\b0"));
+        assert!(!text.contains("HIVECAST subtitle export"));
+        assert_eq!(text.matches("Dialogue: 2,").count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn ass_time_pads_centiseconds() {
         assert_eq!(ass_time(0), "0:00:00.00");
         assert_eq!(ass_time(3_723_456), "1:02:03.45");
@@ -1396,6 +1575,14 @@ mod tests {
         let third = dir.join("c.jsonl");
         std::fs::write(&first, "{\"t\":100,\"k\":\"chat\",\"c\":\"a\"}\n").unwrap();
         std::fs::write(&third, "{\"t\":50,\"k\":\"chat\",\"c\":\"c\"}\n").unwrap();
+        write_profile_sidecar(
+            &first,
+            &DanmakuProfile {
+                sc_side: "right".into(),
+                ..DanmakuProfile::default()
+            },
+        )
+        .unwrap();
         let sources = vec![
             DanmakuSource {
                 jsonl: Some(first),
@@ -1415,6 +1602,7 @@ mod tests {
         let text = std::fs::read_to_string(&jsonl).unwrap();
         assert!(text.contains("\"t\":100"));
         assert!(text.contains("\"t\":2050"));
+        assert_eq!(read_profile_sidecar(&jsonl).sc_side, "right");
         let empty = dir.join("empty.mp4");
         assert!(merge_danmaku(&[], &empty).unwrap().is_none());
         assert!(!empty.with_extension("jsonl").exists());
@@ -1695,9 +1883,25 @@ mod tests {
         assert!(text.contains("&H000000FF&"));
         assert!(text.contains("｛"));
         assert!(!text.contains("{\\move(0,0)}"));
-        // 礼物走固定公告：居中、an8 顶部对齐，不带 move。
-        assert!(text.contains("\\an8\\pos(640,"));
-        assert!(text.contains("小刚：赠送 辣条 ×3"));
+        // 礼物/舰长与实时 Canvas 一致：普通滚动，不再按顶部公告固定。
+        let gift_line = text
+            .lines()
+            .find(|line| line.contains("小刚：赠送 辣条 ×3"))
+            .expect("礼物行");
+        assert!(gift_line.contains("\\move("), "礼物必须滚动：{gift_line}");
+        assert!(
+            !gift_line.contains("\\an8"),
+            "礼物不能再走顶部公告：{gift_line}"
+        );
+        let guard_line = text
+            .lines()
+            .find(|line| line.contains("小绿：开通了 舰长 × 1"))
+            .expect("舰长行");
+        assert!(guard_line.contains("\\move("), "舰长必须滚动：{guard_line}");
+        assert!(
+            !guard_line.contains("\\an8"),
+            "舰长不能再走顶部公告：{guard_line}"
+        );
         // 聊天固定弹幕：顶部 y=20、底部 y=646（720-20-54），同样居中并停留 5 秒。
         assert!(
             text.contains("\\an8\\pos(640,20)"),
@@ -1736,7 +1940,128 @@ mod tests {
     }
 
     #[test]
-    fn writes_super_chat_card_with_platform_colours() {
+    fn slice_copies_profile_sidecar() {
+        let dir =
+            std::env::temp_dir().join(format!("hivecast-sc-profile-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.jsonl");
+        std::fs::write(&src, "{\"t\":100,\"k\":\"chat\",\"c\":\"x\",\"col\":0}\n").unwrap();
+        let profile = DanmakuProfile {
+            font_scale: 1.4,
+            opacity: 0.7,
+            sc_side: "right".into(),
+            ..DanmakuProfile::default()
+        };
+        write_profile_sidecar(&src, &profile).unwrap();
+        let out = dir.join("out.jsonl");
+        slice_danmaku(&src, &out, 0, None).unwrap();
+        let copied = read_profile_sidecar(&out);
+        assert_eq!(copied.font_scale, 1.4);
+        assert_eq!(copied.opacity, 0.7);
+        assert_eq!(copied.sc_side, "right");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ass_reads_profile_sidecar_for_style_and_sc_side() {
+        let dir =
+            std::env::temp_dir().join(format!("hivecast-sc-ass-profile-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("danmaku.jsonl");
+        std::fs::write(
+            &file,
+            r##"{"t":1000,"k":"super_chat","u":"小蓝","c":"[30 元] 加油","col":0,"sc":{"price":30,"message":"加油"}}"##,
+        )
+        .unwrap();
+        let profile = DanmakuProfile {
+            opacity: 0.8,
+            font_scale: 1.2,
+            speed: 2.0,
+            area: 0.5,
+            scale_with_screen: true,
+            font_family: "serif".into(),
+            bold: false,
+            outline: "outline".into(),
+            sc_mode: "card".into(),
+            sc_side: "right".into(),
+            ..DanmakuProfile::default()
+        };
+        write_profile_sidecar(&file, &profile).unwrap();
+        let result = danmaku_to_ass(&file).unwrap();
+        let text = std::fs::read_to_string(&result.path).unwrap();
+        // opacity 0.8 -> ASS alpha 0x33
+        assert!(text.contains("&H33FFFFFF"));
+        // font family / outline / bold
+        assert!(text.contains(ass_font_family("serif")));
+        assert!(text.contains(",1,2.5,0.0,7,"));
+        // 字号 1.2×，SC 卡片右侧：1280 - 32 - (432 * 1.2) = 730
+        assert!(text.contains(r"\fs26"));
+        assert!(text.contains(r"\pos(730,"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ass_scale_with_screen_false_uses_300px_card() {
+        let dir =
+            std::env::temp_dir().join(format!("hivecast-sc-ass-fixed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("danmaku.jsonl");
+        std::fs::write(
+            &file,
+            r##"{"t":1000,"k":"super_chat","u":"小蓝","c":"[30 元] 加油","col":0,"sc":{"price":30,"message":"加油"}}"##,
+        )
+        .unwrap();
+        let profile = DanmakuProfile {
+            scale_with_screen: false,
+            sc_side: "right".into(),
+            ..DanmakuProfile::default()
+        };
+        write_profile_sidecar(&file, &profile).unwrap();
+        let result = danmaku_to_ass(&file).unwrap();
+        let text = std::fs::read_to_string(&result.path).unwrap();
+        // 关闭随屏幕缩放：卡片按 300px 基准，右侧 x = 1280 - 32 - 300 = 948。
+        assert!(text.contains(r"\pos(948,"));
+        assert!(text.contains(",25.0,"), "固定字号基准应为 25px");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ass_scroll_mode_renders_sc_as_scroll_text() {
+        let dir =
+            std::env::temp_dir().join(format!("hivecast-sc-ass-scroll-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("danmaku.jsonl");
+        std::fs::write(
+            &file,
+            r##"{"t":1000,"k":"super_chat","u":"小蓝","c":"[30 元] 加油","col":0,"sc":{"price":30,"message":"加油"}}"##,
+        )
+        .unwrap();
+        let profile = DanmakuProfile {
+            sc_mode: "scroll".into(),
+            ..DanmakuProfile::default()
+        };
+        write_profile_sidecar(&file, &profile).unwrap();
+        let result = danmaku_to_ass(&file).unwrap();
+        let text = std::fs::read_to_string(&result.path).unwrap();
+        assert!(text.contains(r"\move("));
+        assert!(text.contains("[¥30] 小蓝：加油"));
+        assert!(text.contains("&H00FFFF18&"), "30 元档滚动亮色");
+        assert!(!text.contains(r"\p1"), "滚动模式不应再画卡片");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sc_tier_matches_classic_price_bands() {
+        assert_eq!(sc_tier(0).header_bg, 0x99ECFF);
+        assert_eq!(sc_tier(30).header_bg, 0x00B8D4);
+        assert_eq!(sc_tier(50).header_bg, 0x00BFA5);
+        assert_eq!(sc_tier(100).header_bg, 0xFFB300);
+        assert_eq!(sc_tier(500).header_bg, 0xC2185B);
+        assert_eq!(sc_tier(1000).header_bg, 0xD00000);
+    }
+
+    #[test]
+    fn writes_super_chat_card_with_classic_tier_colours() {
         let dir = std::env::temp_dir().join(format!("hivecast-sc-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("sc.jsonl");
@@ -1752,15 +2077,62 @@ mod tests {
         assert!(text.contains("这波操作可以"));
         assert!(text.contains("小蓝"));
         assert!(text.contains("¥30"));
-        // #1D7FBD 在 ASS 里是 BGR 顺序。
-        assert!(text.contains("&H00BD7F1D&"));
-        // 顶栏只用 backgroundColor 纯色，Web 端不消费 start/end。
+        // 30 元落在 blivechat classic 的青色档：顶栏 #00B8D4、正文 #00E5FF。
+        assert!(text.contains("&H00D4B800&"), "顶栏应使用 classic 青色档");
+        assert!(text.contains("&H00FFE500&"), "正文应使用 classic 青色档");
+        assert!(!text.contains("&H00BD7F1D&"), "不能继续使用平台底色");
+        assert!(!text.contains("&H00E0A72E&"), "不能继续使用平台顶栏色");
+        // 头像已按需求移除：旧版 47px 头像圆形路径不应再出现。
         assert!(
-            text.contains("&H00E0A72E&"),
-            "SC 顶栏必须使用 backgroundColor"
+            !text.contains("m 0 23 b 0 10 10 0 23 0"),
+            "SC 卡片不再绘制头像"
         );
-        assert!(!text.contains("&H000000FF&"), "不能把红色 start 画到顶栏");
-        assert!(!text.contains("&H0000FF00&"), "不能把绿色 end 画到顶栏");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn three_long_super_chat_slots_do_not_overlap() {
+        let dir = std::env::temp_dir().join(format!("hivecast-sc-slots-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sc.jsonl");
+        let long = "这是一条三行长留言，用来验证多个醒目留言同时出现时卡片不会互相覆盖。中文标点、英文单词和数字 12345 混排时，卡片高度必须按实际行数计算。";
+        let mut lines = Vec::new();
+        for (index, price) in [30u64, 50, 100].into_iter().enumerate() {
+            lines.push(serde_json::json!({
+                "t": index as i64 * 100,
+                "k": "super_chat",
+                "u": format!("观众{index}"),
+                "c": format!("[{price} 元] {long}"),
+                "col": 0,
+                "sc": {
+                    "price": price,
+                    "message": long,
+                    "backgroundColor": "#2EA7E0",
+                    "backgroundBottomColor": "#1565C0",
+                    "backgroundPriceColor": "#FFFFFF",
+                    "messageFontColor": "#FFFFFF",
+                    "nameColor": "#FFFFFF",
+                }
+            }));
+        }
+        std::fs::write(
+            &file,
+            lines
+                .iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        let result = danmaku_to_ass(&file).unwrap();
+        let text = std::fs::read_to_string(&result.path).unwrap();
+        // 三行卡片高 174（53 顶栏 + 59 最小正文 + 2×31），槽位步长 182。
+        for y in [514, 332, 150] {
+            assert!(
+                text.contains(&format!("\\pos(32,{y})")),
+                "缺少槽位 y={y}，三张 SC 会重叠"
+            );
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }

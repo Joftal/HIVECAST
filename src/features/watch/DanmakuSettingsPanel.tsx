@@ -10,6 +10,8 @@ import {
   useDanmakuPrefs,
   type DanmakuFontFamily,
   type DanmakuOutline,
+  type DanmakuScMode,
+  type DanmakuScSide,
 } from "../../lib/danmakuPrefs";
 
 type RangeProps = {
@@ -74,10 +76,30 @@ const AREA_OPTIONS = [
   { key: "4", labelKey: "watch.danmakuAreaFull" },
 ] as const;
 
-export default function DanmakuSettingsPanel() {
+const SC_MODE_OPTIONS: { key: DanmakuScMode; labelKey: string }[] = [
+  { key: "scroll", labelKey: "watch.danmakuScScroll" },
+  { key: "card", labelKey: "watch.danmakuScCard" },
+];
+
+const SC_SIDE_OPTIONS: { key: DanmakuScSide; labelKey: string }[] = [
+  { key: "left", labelKey: "watch.danmakuScLeft" },
+  { key: "right", labelKey: "watch.danmakuScRight" },
+];
+
+type Props = {
+  /** session：播放器临时覆盖；global：设置页全局默认。 */
+  scope?: "session" | "global";
+};
+
+export default function DanmakuSettingsPanel({ scope = "session" }: Props) {
   const { t } = useTranslation();
   const prefs = useDanmakuPrefs();
   const [advanced, setAdvanced] = useState(false);
+  const apply = (patch: Parameters<typeof prefs.set>[0]) => {
+    if (scope === "global") prefs.setGlobal(patch);
+    else prefs.set(patch);
+  };
+  const reset = scope === "global" ? prefs.resetGlobal : prefs.resetOverride;
 
   if (advanced) {
     return (
@@ -103,7 +125,7 @@ export default function DanmakuSettingsPanel() {
                   label: t(option.labelKey),
                 }))}
                 onChange={(value) =>
-                  prefs.set({ fontFamily: value as DanmakuFontFamily })
+                  apply({ fontFamily: value as DanmakuFontFamily })
                 }
                 menuVariant="video"
                 className="w-[112px]"
@@ -111,7 +133,7 @@ export default function DanmakuSettingsPanel() {
               <div className={cx("dm-settings__checkbox-row dm-settings__bold", prefs.bold && "is-checked")}>
                 <Checkbox
                   checked={prefs.bold}
-                  onCheckedChange={(next) => prefs.set({ bold: next === true })}
+                  onCheckedChange={(next) => apply({ bold: next === true })}
                   label={t("watch.danmakuBold")}
                 />
               </div>
@@ -123,7 +145,7 @@ export default function DanmakuSettingsPanel() {
             <Segmented
               fullWidth
               value={prefs.outline}
-              onChange={(next) => prefs.set({ outline: next })}
+              onChange={(next) => apply({ outline: next })}
               items={OUTLINE_OPTIONS.map((option) => ({
                 key: option.value,
                 label: t(option.labelKey),
@@ -135,8 +157,10 @@ export default function DanmakuSettingsPanel() {
         </div>
 
         <div className="dm-settings__advanced-footer">
-          <Button size="sm" variant="ghost" onClick={() => prefs.reset()}>
-            {t("watch.danmakuResetDefaults")}
+          <Button size="sm" variant="ghost" onClick={reset}>
+            {scope === "session"
+              ? t("watch.danmakuResetToGlobal")
+              : t("watch.danmakuResetDefaults")}
           </Button>
         </div>
       </section>
@@ -146,13 +170,21 @@ export default function DanmakuSettingsPanel() {
   return (
     <section className="dm-settings" role="dialog" aria-label={t("watch.danmakuSettings")}>
       <div className="dm-settings__body">
+        {scope === "session" && prefs.hasOverride ? (
+          <div className="dm-settings__scope">
+            <span>{t("watch.danmakuSessionOverride")}</span>
+            <button type="button" onClick={prefs.resetOverride}>
+              {t("watch.danmakuResetToGlobal")}
+            </button>
+          </div>
+        ) : null}
         <div className="dm-settings__block">
           <div className="dm-settings__field-label">{t("watch.danmakuArea")}</div>
           <div className="dm-settings__area">
             <Segmented
               fullWidth
               value={String(Math.round(snapArea(prefs.area) * 4))}
-              onChange={(next) => prefs.set({ area: Number(next) / 4 })}
+              onChange={(next) => apply({ area: Number(next) / 4 })}
               items={AREA_OPTIONS.map((option) => ({
                 key: option.key,
                 label: t(option.labelKey),
@@ -162,10 +194,41 @@ export default function DanmakuSettingsPanel() {
         </div>
 
         <div className="dm-settings__block">
+          <div className="dm-settings__field-label">{t("watch.danmakuScMode")}</div>
+          <Segmented
+            fullWidth
+            value={prefs.scMode}
+            onChange={(next) => apply({ scMode: next })}
+            items={SC_MODE_OPTIONS.map((option) => ({
+              key: option.key,
+              label: t(option.labelKey),
+            }))}
+          />
+          {prefs.scMode === "card" ? (
+            <div className="dm-settings__subblock">
+              <div className="dm-settings__field-label">{t("watch.danmakuScSide")}</div>
+              <Segmented
+                fullWidth
+                value={prefs.scSide}
+                onChange={(next) => apply({ scSide: next })}
+                items={SC_SIDE_OPTIONS.map((option) => ({
+                  key: option.key,
+                  label: t(option.labelKey),
+                }))}
+              />
+              <p className="dm-settings__hint">{t("watch.danmakuScCardHint")}</p>
+              <p className="dm-settings__hint">{t("watch.danmakuScCardSettingsHint")}</p>
+            </div>
+          ) : (
+            <p className="dm-settings__hint">{t("watch.danmakuScScrollHint")}</p>
+          )}
+        </div>
+
+        <div className="dm-settings__block">
           <div className="dm-settings__checkbox-row">
             <Checkbox
               checked={prefs.overlap}
-              onCheckedChange={(next) => prefs.set({ overlap: next === true })}
+              onCheckedChange={(next) => apply({ overlap: next === true })}
               label={t("watch.danmakuOverlap")}
             />
           </div>
@@ -181,7 +244,7 @@ export default function DanmakuSettingsPanel() {
           max={1}
           step={0.05}
           valueLabel={`${Math.round(prefs.opacity * 100)}%`}
-          onChange={(next) => prefs.set({ opacity: next })}
+          onChange={(next) => apply({ opacity: next })}
         />
 
         <SliderRow
@@ -191,7 +254,7 @@ export default function DanmakuSettingsPanel() {
           max={1.6}
           step={0.05}
           valueLabel={`${Math.round(prefs.fontScale * 100)}%`}
-          onChange={(next) => prefs.set({ fontScale: next })}
+          onChange={(next) => apply({ fontScale: next })}
         />
 
         <SliderRow
@@ -207,14 +270,14 @@ export default function DanmakuSettingsPanel() {
                 ? t("watch.danmakuSpeedFast")
                 : t("watch.danmakuSpeedMedium")
           }
-          onChange={(next) => prefs.set({ speed: next })}
+          onChange={(next) => apply({ speed: next })}
         />
 
         <div className="dm-settings__quick">
           <div className={cx("dm-settings__checkbox-row", prefs.scaleWithScreen && "is-checked")}>
             <Checkbox
               checked={prefs.scaleWithScreen}
-              onCheckedChange={(next) => prefs.set({ scaleWithScreen: next === true })}
+              onCheckedChange={(next) => apply({ scaleWithScreen: next === true })}
               label={t("watch.danmakuScaleWithScreen")}
             />
           </div>

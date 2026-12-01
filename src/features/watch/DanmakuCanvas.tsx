@@ -10,6 +10,7 @@ import {
   danmakuFontOf,
   drawDanmakuText,
 } from "./danmakuStyle";
+import { superChatTier } from "./superChatStyle";
 
 type Props = {
   roomId?: string;
@@ -18,6 +19,8 @@ type Props = {
   messages?: DanmakuMessage[] | null;
   /** 录像回放：当前播放位置（相对整段开头，毫秒）。 */
   positionMs?: number;
+  /** 开发预览用：用外部虚拟时钟驱动布局与动画；正式播放不传。 */
+  clock?: () => number;
 };
 
 type Emote = DanmakuMessage["emotes"][number];
@@ -32,7 +35,18 @@ type LaidSegment =
       ascent: number;
       descent: number;
     }
-  | { kind: "emote"; emote: Emote; x: number; width: number; height: number };
+  | { kind: "emote"; emote: Emote; x: number; width: number; height: number }
+  /** SC 滚动弹幕的金额徽标：独立底色 + 文字，用来做金额档位区分。 */
+  | {
+      kind: "badge";
+      text: string;
+      x: number;
+      width: number;
+      height: number;
+      bg: string;
+      fg: string;
+      font: string;
+    };
 
 type Item = {
   /** 按顺序排好的文字/表情片段；混排不再整条二选一。 */
@@ -56,6 +70,8 @@ type Item = {
 type SuperChatItem = {
   card: SuperChatInfo;
   user: string;
+  /** 原始 content，用于 card.message 为空时兜底。 */
+  content: string;
   bornAt: number;
 };
 
@@ -79,13 +95,24 @@ const DURATION = 7900;
 // B 站固定弹幕 config.setting.duration = 4.5s；顶部/底部各占半屏（area=50）。
 const FIXED_DURATION = 4500;
 const FIXED_AREA = 0.5;
-// B 站 SC 卡：左下角滑入，按价格停留后滑出；最多同时叠 3 条。
-const SC_ENTER = 280;
-const SC_EXIT = 420;
-const SC_MAX = 3;
+// SC 卡片：从选定一侧滑入，按金额配色，向上堆叠；10 秒后销毁。
+const SC_ENTER = 220;
+const SC_HOLD = 10000;
+const SC_EXIT = 320;
+// 只作为内存安全阀，不参与同屏数量限制：超过后丢弃最旧的历史卡。
+const SC_MAX_HISTORY = 200;
 const SC_BOTTOM = 84;
 const SC_GAP = 8;
 const SC_MAX_LINES = 3;
+// 经典 SC 卡片 1× 几何：300px 宽、36px 顶栏、正文 13px/19px。
+const SC_CARD_W = 300;
+const SC_HEADER_H = 36;
+const SC_BODY_FONT = 13;
+const SC_HEADER_FONT = 14;
+const SC_LINE_H = 19;
+const SC_BODY_MIN_H = 34;
+const SC_PAD_X = 12;
+const SC_PAD_Y = 10;
 // 行首/行尾禁则标点，对齐浏览器中文换行。
 const SC_CLOSING_PUNCT = "，。、；：！？）》」』】…％‰";
 const SC_OPENING_PUNCT = "（《「『【";
@@ -175,6 +202,7 @@ export default function DanmakuCanvas({
   enabled,
   messages,
   positionMs = 0,
+  clock,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -183,6 +211,11 @@ export default function DanmakuCanvas({
   enabledRef.current = enabled;
   const replayRef = useRef<{ messages: DanmakuMessage[]; positionMs: number } | null>(null);
   replayRef.current = messages ? { messages, positionMs } : null;
+  // SC 卡片是持久堆叠：调字号/字体/描边时 effect 会重启，但卡片不能跟着清空。
+  // 把卡片列表放在 ref 里跨 effect 存活；房间/录像/SC 模式变化时再显式清空。
+  const scItemsRef = useRef<SuperChatItem[]>([]);
+  const scSessionRef = useRef("");
+  const scMessagesRef = useRef<DanmakuMessage[] | null>(null);
   const opacity = useDanmakuPrefs((state) => state.opacity);
   const fontScale = useDanmakuPrefs((state) => state.fontScale);
   const speedScale = useDanmakuPrefs((state) => state.speed);
@@ -192,6 +225,8 @@ export default function DanmakuCanvas({
   const fontFamily = useDanmakuPrefs((state) => state.fontFamily);
   const bold = useDanmakuPrefs((state) => state.bold);
   const outline = useDanmakuPrefs((state) => state.outline);
+  const scMode = useDanmakuPrefs((state) => state.scMode);
+  const scSide = useDanmakuPrefs((state) => state.scSide);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -210,7 +245,13 @@ export default function DanmakuCanvas({
     const fixedItems: FixedItem[] = [];
     // B 站 SC 单独一条队列：礼物/上舰仍走滚动弹幕，只有带平台样式的 SC 才进卡片。
     const scQueue: DanmakuMessage[] = [];
-    const scItems: SuperChatItem[] = [];
+    const scItems = scItemsRef.current;
+    const scSession = `${roomId ?? ""}|${scMode}`;
+    if (scSessionRef.current !== scSession || scMessagesRef.current !== (messages ?? null)) {
+      scItems.length = 0;
+      scSessionRef.current = scSession;
+      scMessagesRef.current = messages ?? null;
+    }
     let width = 0;
     let height = 0;
     let fontSize = 25;
@@ -235,23 +276,6 @@ export default function DanmakuCanvas({
     };
     const preloadEmotes = (emotes: readonly Emote[]) => {
       for (const emote of emotes) preloadEmote(emote);
-    };
-
-    // SC 卡片里的头像/头像框/背景图/角标都是异步资源；失败时保留纯色卡片。
-    const scImages = new Map<string, HTMLImageElement>();
-    const scFailed = new Set<string>();
-    const preloadScImage = (url: string) => {
-      if (!url || scImages.has(url) || scFailed.has(url)) return;
-      const image = new Image();
-      image.decoding = "async";
-      image.referrerPolicy = "no-referrer";
-      image.onload = () => {
-        if (!disposed) scImages.set(url, image);
-      };
-      image.onerror = () => {
-        if (!disposed) scFailed.add(url);
-      };
-      image.src = url;
     };
 
     // 动图（GIF/WebP/APNG）交给浏览器原生 img 解码，Canvas 只负责静态首帧和排版。
@@ -347,10 +371,10 @@ export default function DanmakuCanvas({
       // B 站 fullScreenSync：字号随播放器高度分档，而不是随宽度线性缩放。
       fontSize = bilibiliFontSize(height, fontScale, scaleWithScreen);
       font = danmakuFontOf(fontSize, fontFamily, bold);
-      // 尺寸变了就把在飞的清掉，避免坐标错位。
+      // 尺寸变了就把在飞的滚动/固定弹幕清掉，避免坐标错位。
+      // SC 卡片只存消息与进入时间，坐标每帧重算，所以保留下来重新排版。
       items.length = 0;
       fixedItems.length = 0;
-      scItems.length = 0;
       clearAnimated();
     };
 
@@ -358,8 +382,63 @@ export default function DanmakuCanvas({
     observer.observe(canvas);
     resize();
 
+    const scBodyOf = (card: SuperChatInfo, content: string) =>
+      card.message.trim() ||
+      content.replace(/^\[\s*\d+(?:\.\d+)?\s*元\]\s*/, "").trim();
+
+    /** SC 滚动模式：正文用价格档亮色，前面加一枚金额徽标。 */
+    const layoutSuperChatScroll = (message: DanmakuMessage) => {
+      const card = message.superChat;
+      if (!card) return null;
+      const tier = superChatTier(card.price);
+      const badgeFont = danmakuFontOf(Math.round(fontSize * 0.82), fontFamily, true);
+      const badgeText = `¥${card.price}`;
+      ctx.font = badgeFont;
+      const badgeTextWidth = ctx.measureText(badgeText).width;
+      const badgeHeight = Math.max(20, fontSize * 1.12);
+      const badgeWidth = Math.max(badgeHeight, badgeTextWidth + badgeHeight * 0.62);
+      const gap = Math.max(4, fontSize * 0.24);
+      const user = message.user?.trim() || t("watch.giftAnonymous");
+      const body = scBodyOf(card, message.content);
+      const text = body ? `${user}：${body}` : `${user}：`;
+      ctx.font = font;
+      const metrics = ctx.measureText(text);
+      const textHeight = fontSize * 1.125;
+      const itemHeight = Math.max(badgeHeight, textHeight);
+      const laid: LaidSegment[] = [
+        {
+          kind: "badge",
+          text: badgeText,
+          x: 0,
+          width: badgeWidth,
+          height: badgeHeight,
+          bg: tier.badgeBg,
+          fg: tier.badgeFg,
+          font: badgeFont,
+        },
+        {
+          kind: "text",
+          text,
+          x: badgeWidth + gap,
+          width: metrics.width,
+          ascent: metrics.fontBoundingBoxAscent ?? metrics.actualBoundingBoxAscent,
+          descent: metrics.fontBoundingBoxDescent ?? metrics.actualBoundingBoxDescent,
+        },
+      ];
+      return {
+        segments: laid,
+        width: badgeWidth + gap + metrics.width,
+        height: itemHeight,
+        color: tier.scrollFg,
+      };
+    };
+
     /** 把一条消息排成文字/表情片段；滚动与固定弹幕共用同一套测量。 */
     const layout = (message: DanmakuMessage) => {
+      if (message.kind === "super_chat" && message.superChat) {
+        const special = layoutSuperChatScroll(message);
+        if (special) return special;
+      }
       const segments = segmentsOf(message);
       if (segments.length === 0) return null;
       for (const segment of segments) {
@@ -392,7 +471,9 @@ export default function DanmakuCanvas({
           itemHeight = Math.max(itemHeight, size.height);
         }
       }
-      return itemWidth > 0 ? { segments: laid, width: itemWidth, height: itemHeight } : null;
+      return itemWidth > 0
+        ? { segments: laid, width: itemWidth, height: itemHeight, color: undefined }
+        : null;
     };
 
     const spawnFixed = (now: number) => {
@@ -403,12 +484,15 @@ export default function DanmakuCanvas({
         if (!laid) continue;
         const position = message.position === "top" ? "top" : "bottom";
         const limit = height * FIXED_AREA;
+        if (laid.height > limit) continue;
         let top =
           position === "top"
             ? AREA_TOP
             : Math.floor(height - laid.height - AREA_TOP);
         let placed = false;
-        // 与 B 站一样按“上一条的 bottom + 1”向下/向上堆叠；固定弹幕只占各自半屏。
+        // B 站 TopSpaceManager / BottomSpaceManager 只在自己的固定弹幕列表里找空位，
+        // 不会避让滚动弹幕；滚动弹幕也不会避让固定弹幕。三种模式允许视觉重叠，
+        // 由 DOM 插入顺序决定谁盖住谁。
         for (let guard = 0; guard <= fixedItems.length; guard += 1) {
           let blocked = false;
           for (const item of fixedItems) {
@@ -429,12 +513,9 @@ export default function DanmakuCanvas({
           !placed ||
           (position === "top" ? top + laid.height > limit : top < limit)
         ) {
-          if (!overlap) continue;
-          // 放不下时和滚动弹幕一样允许叠在首行，避免固定弹幕被静默丢掉。
-          top =
-            position === "top"
-              ? AREA_TOP
-              : Math.floor(height - laid.height - AREA_TOP);
+          // B 站固定弹幕没有“排队”语义：半屏内没有空位就丢弃这条，
+          // 不能延后 4.5 秒再出现，否则多条固定弹幕会队头阻塞、时间轴错乱。
+          continue;
         }
         fixedItems.push({
           segments: laid.segments,
@@ -456,6 +537,7 @@ export default function DanmakuCanvas({
         const measured = layout(message);
         if (!measured) continue;
         const { segments: laid, width: itemWidth, height: itemHeight } = measured;
+        const itemColor = measured.color ?? colorOf(message.color);
 
         // B 站 spaceManager 不是“一条占一轨到离场”，而是允许同一 top 里前后错开：
         // 只要新弹幕在旧弹幕离场前追不上它的尾巴，就可以复用这一行。
@@ -505,7 +587,7 @@ export default function DanmakuCanvas({
 
         items.push({
           segments: laid,
-          color: colorOf(message.color),
+          color: itemColor,
           top,
           bornAt: now,
           startX: width,
@@ -514,22 +596,6 @@ export default function DanmakuCanvas({
           speed,
         });
       }
-    };
-
-    /** SC 卡片按 B 站价格档停留：最低 30 元约 8s，越贵停留越久，最多 15s。 */
-    const scDuration = (price: number) => {
-      if (price >= 500) return 15000;
-      if (price >= 200) return 12000;
-      if (price >= 100) return 10000;
-      if (price >= 50) return 9000;
-      return 8000;
-    };
-
-    const scColor = (value: string, fallback: string) => {
-      const color = value.trim();
-      if (!color) return fallback;
-      // 平台颜色来自服务端；只接受 CSS 颜色，避免坏值把整张卡画黑。
-      return /^(#[0-9a-f]{3,8}|rgba?\(|hsla?\()/i.test(color) ? color : fallback;
     };
 
     /** 把文字按宽度折行；中文逐字折，英文优先在空格处断，最多 SC_MAX_LINES 行。 */
@@ -581,170 +647,142 @@ export default function DanmakuCanvas({
       return kept;
     };
 
-    /** SC 卡片的 1:1 几何：276px 宽、34px 顶栏、底部正文随行数增长。 */
+    /**
+     * 经典 SC 卡片的 1× 几何：300px 宽、36px 顶栏、13px/19px 正文。
+     *
+     * 「随屏幕缩放」关闭时固定 1×；打开时以 825px 播放器为基准等比缩放。
+     * 「字体大小」再乘一次倍率，因此字号滑杆会整体放大卡片与文字。
+     */
     const scLayout = (item: SuperChatItem) => {
-      // 以 B 站 825px 播放器里的 276px 卡片为 1×，随画面宽度等比放大，
-      // 这样窗口/全屏下卡片与视频的比例仍接近 B 站聊天栏；最高 1.55×。
-      const scale = Math.min(1.55, Math.max(0.78, width / 825));
-      const cardW = 276 * scale;
-      const topH = 34 * scale;
-      ctx.font = `400 ${Math.round(12 * scale)}px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif`;
-      const lines = wrapScText(item.card.message, cardW - 20 * scale, SC_MAX_LINES);
-      const bottomH = Math.max(38 * scale, 16 * scale + lines.length * 20 * scale);
-      return { scale, cardW, topH, bottomH, cardH: topH + bottomH, lines };
-    };
-
-    const drawScImage = (
-      url: string,
-      x: number,
-      y: number,
-      w: number,
-      h: number,
-      mode: "cover" | "contain" | "contain-right",
-    ) => {
-      const image = scImages.get(url);
-      if (!image || image.naturalWidth === 0 || image.naturalHeight === 0) return;
-      const scale =
-        mode === "cover"
-          ? Math.max(w / image.naturalWidth, h / image.naturalHeight)
-          : Math.min(w / image.naturalWidth, h / image.naturalHeight);
-      const dw = image.naturalWidth * scale;
-      const dh = image.naturalHeight * scale;
-      // 顶栏主题图在 B 站是 background-position:right top + contain。
-      const dx = mode === "contain-right" ? x + w - dw : x + (w - dw) / 2;
-      ctx.drawImage(image, dx, y + (h - dh) / 2, dw, dh);
+      const base = scaleWithScreen
+        ? Math.min(1.55, Math.max(0.78, width / 825))
+        : 1;
+      const scale = Math.min(2.5, Math.max(0.6, base * fontScale));
+      const margin = Math.max(10, 16 * scale);
+      const cardW = Math.min(SC_CARD_W * scale, Math.max(80, width - margin * 2));
+      const headerH = SC_HEADER_H * scale;
+      const padX = SC_PAD_X * scale;
+      const padY = SC_PAD_Y * scale;
+      const bodyFont = danmakuFontOf(Math.round(SC_BODY_FONT * scale), fontFamily, bold);
+      const headerFont = danmakuFontOf(Math.round(SC_HEADER_FONT * scale), fontFamily, bold);
+      const amountFont = danmakuFontOf(Math.round(SC_HEADER_FONT * scale), fontFamily, true);
+      ctx.font = bodyFont;
+      const lines = wrapScText(
+        scBodyOf(item.card, item.content),
+        cardW - padX * 2,
+        SC_MAX_LINES,
+      );
+      const lineH = SC_LINE_H * scale;
+      const bodyH = Math.max(SC_BODY_MIN_H * scale, padY * 2 + lines.length * lineH);
+      return {
+        scale,
+        margin,
+        cardW,
+        headerH,
+        padX,
+        padY,
+        lineH,
+        bodyH,
+        cardH: headerH + bodyH,
+        lines,
+        bodyFont,
+        headerFont,
+        amountFont,
+        tier: superChatTier(item.card.price),
+      };
     };
 
     const paintSuperChat = (item: SuperChatItem, y: number, now: number) => {
       const age = now - item.bornAt;
       if (age < 0) return;
       const layout = scLayout(item);
-      const { scale, cardW, topH, cardH, lines } = layout;
+      const {
+        scale,
+        margin,
+        cardW,
+        headerH,
+        padX,
+        padY,
+        lineH,
+        cardH,
+        lines,
+        bodyFont,
+        headerFont,
+        amountFont,
+        tier,
+      } = layout;
       const enter = easeOutCubic(age / SC_ENTER);
-      const duration = scDuration(item.card.price);
-      const exit = Math.min(1, Math.max(0, (age - duration) / SC_EXIT));
-      const alpha = 1 - exit;
-      const x = 16 * scale - (1 - enter) * (cardW + 24) - exit * (cardW + 32);
-      const radius = 6 * scale;
-      const topColor = scColor(item.card.backgroundColor, "#2EA7E0");
-      const bottomColor = scColor(item.card.backgroundBottomColor, "#1E88E5");
-      const nameColor = scColor(item.card.nameColor, "#333333");
-      const messageColor = scColor(item.card.messageFontColor, "#FFFFFF");
+      // 10 秒生命周期：最后 320ms 淡出并向选定侧滑走，正好在 10s 时移除。
+      const exit = Math.min(1, Math.max(0, (age - (SC_HOLD - SC_EXIT)) / SC_EXIT));
+      const alpha = enter * (1 - exit);
+      // 固定侧滑入：左侧从画面外向右，右侧从画面外向左。
+      const baseX =
+        scSide === "right"
+          ? width - margin - cardW + (1 - enter) * (cardW + margin)
+          : margin - (1 - enter) * (cardW + margin);
+      const x =
+        baseX + (scSide === "right" ? 1 : -1) * exit * (cardW + margin);
+      const radius = 4 * scale;
       const user = item.user.trim() || t("watch.giftAnonymous");
+      const amount = `¥${item.card.price}`;
 
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.fillStyle = bottomColor;
+
+      // 整卡投影：先铺一层正文底色，顶栏随后覆盖上半部分。
+      ctx.save();
+      ctx.shadowColor = "rgba(0,0,0,.35)";
+      ctx.shadowBlur = 10 * scale;
+      ctx.shadowOffsetY = 3 * scale;
+      ctx.fillStyle = tier.contentBg;
       roundRect(ctx, x, y, cardW, cardH, radius);
       ctx.fill();
+      ctx.restore();
 
+      // 顶栏：只保留上方两角圆角，底边平直。
       ctx.save();
       roundRect(ctx, x, y, cardW, cardH, radius);
       ctx.clip();
-
-      // 顶栏：B 站 .card-item-middle-top 是 backgroundColor 纯色底 + 右侧 contain
-      // 主题图 + 1px backgroundBottomColor 边框；start/end 字段 Web 端并不使用。
-      const topPath = () => {
-        ctx.beginPath();
-        ctx.moveTo(x, y + radius);
-        ctx.arcTo(x, y, x + radius, y, radius);
-        ctx.lineTo(x + cardW - radius, y);
-        ctx.arcTo(x + cardW, y, x + cardW, y + radius, radius);
-        ctx.lineTo(x + cardW, y + topH);
-        ctx.lineTo(x, y + topH);
-        ctx.closePath();
-      };
-      topPath();
-      ctx.save();
-      ctx.clip();
-      ctx.fillStyle = topColor;
-      ctx.fillRect(x, y, cardW, topH);
-      drawScImage(item.card.backgroundImage, x, y, cardW, topH, "contain-right");
+      ctx.fillStyle = tier.headerBg;
+      ctx.fillRect(x, y, cardW, headerH);
       ctx.restore();
-      topPath();
-      ctx.lineWidth = Math.max(1, scale);
-      ctx.strokeStyle = bottomColor;
-      ctx.stroke();
+      ctx.fillStyle = "rgba(0,0,0,.12)";
+      ctx.fillRect(x, y + headerH - Math.max(1, scale), cardW, Math.max(1, scale));
 
-      // 头像/头像框：30px 圆形头像，34px 框向四周溢出 2px；没有平台头像时画首字。
-      const avatarSize = 30 * scale;
-      const avatarX = x + 5 * scale;
-      const avatarY = y + (topH - avatarSize) / 2;
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(avatarX + avatarSize / 2, avatarY + avatarSize / 2, avatarSize / 2, 0, Math.PI * 2);
-      ctx.clip();
-      ctx.fillStyle = "rgba(255,255,255,.28)";
-      ctx.fillRect(avatarX, avatarY, avatarSize, avatarSize);
-      drawScImage(item.card.face, avatarX, avatarY, avatarSize, avatarSize, "cover");
-      ctx.restore();
-      if (!scImages.has(item.card.face) || scFailed.has(item.card.face)) {
-        ctx.fillStyle = "#FFFFFF";
-        ctx.font = `600 ${Math.round(14 * scale)}px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(Array.from(user)[0] ?? "?", avatarX + avatarSize / 2, avatarY + avatarSize / 2 + 0.5);
-      }
-      if (item.card.faceFrame) {
-        // B 站头像框 34px，相对 30px 头像四周各溢出 2px。
-        drawScImage(item.card.faceFrame, avatarX - 2 * scale, avatarY - 2 * scale, 34 * scale, 34 * scale, "contain");
-      }
-
-      // 用户名：14px/700、opacity .78、最多 125px，与 B 站 .card-item-name 对齐。
+      // 顶栏左侧用户名、右侧金额；头像已按需求移除。
+      const headerCenterY = y + headerH / 2;
+      ctx.font = amountFont;
+      const amountWidth = ctx.measureText(amount).width;
+      const maxNameWidth = Math.max(0, cardW - padX * 2 - amountWidth - 8 * scale);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      // 卡片是实色底，文字不再套用滚动弹幕的重墨/描边：
+      // 重墨会在实色底上形成一圈黑边，缩放后看起来发糊、可读性差。
+      ctx.font = headerFont;
       ctx.globalAlpha = alpha * 0.78;
-      ctx.font = `700 ${Math.round(14 * scale)}px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif`;
-      ctx.fillStyle = nameColor;
+      ctx.fillStyle = tier.headerFg;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      ctx.fillText(
-        fitText(ctx, user, 125 * scale),
-        x + 44 * scale,
-        y + topH / 2,
-      );
+      ctx.fillText(fitText(ctx, user, maxNameWidth), x + padX, headerCenterY);
+
       ctx.globalAlpha = alpha;
+      ctx.font = amountFont;
+      ctx.fillStyle = tier.headerFg;
+      ctx.textAlign = "right";
+      ctx.fillText(amount, x + cardW - padX, headerCenterY);
 
-      // 价格徽标：绝对定位 top 10/right 8、高 20、圆角 0 5 0 4。
-      const priceText = `¥${item.card.price}`;
-      // B 站 .card-item-top-right 只有 font-size:14px，未加粗；用 400 才和 1:1 一致。
-      ctx.font = `400 ${Math.round(14 * scale)}px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif`;
-      const priceW = ctx.measureText(priceText).width + 8 * scale;
-      const priceH = 20 * scale;
-      const priceX = x + cardW - 8 * scale - priceW;
-      const priceY = y + 10 * scale;
-      ctx.fillStyle = scColor(item.card.backgroundPriceColor, "rgba(255,255,255,.78)");
-      // 对齐 B 站 border-radius: 0 5px 0 4px（右上 5、左下 4，其余直角）。
-      ctx.beginPath();
-      ctx.moveTo(priceX, priceY);
-      ctx.lineTo(priceX + priceW - 5 * scale, priceY);
-      ctx.arcTo(priceX + priceW, priceY, priceX + priceW, priceY + 5 * scale, 5 * scale);
-      ctx.lineTo(priceX + priceW, priceY + priceH);
-      ctx.lineTo(priceX + 4 * scale, priceY + priceH);
-      ctx.arcTo(priceX, priceY + priceH, priceX, priceY + priceH - 4 * scale, 4 * scale);
-      ctx.lineTo(priceX, priceY);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = "#333333";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(priceText, priceX + priceW / 2, priceY + priceH / 2 + 0.5);
-
-      // 正文：12px / 行高 20 / 底部 8px 内边距；超出 3 行用省略号。
-      ctx.font = `400 ${Math.round(12 * scale)}px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif`;
-      ctx.fillStyle = messageColor;
+      // 正文：最多 3 行，超出省略；跟随字体族/粗体。
+      ctx.font = bodyFont;
+      ctx.fillStyle = tier.contentFg;
       ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      const textX = x + 10 * scale;
-      const textTop = y + topH;
-      lines.forEach((line, lineIndex) => {
-        ctx.fillText(line, textX, textTop + (8 + lineIndex * 20 + 10) * scale);
+      lines.forEach((line, index) => {
+        ctx.fillText(
+          line,
+          x + padX,
+          y + headerH + padY + lineH * (index + 0.5),
+        );
       });
 
-      // 右下角 16px 的 SC 装饰角标（平台有下发才画）。
-      if (item.card.backgroundIcon) {
-        drawScImage(item.card.backgroundIcon, x + cardW - 16 * scale, y + cardH - 16 * scale, 16 * scale, 16 * scale, "cover");
-      }
-
-      ctx.restore();
       ctx.restore();
     };
 
@@ -755,10 +793,46 @@ export default function DanmakuCanvas({
         scItems.push({
           card: message.superChat,
           user: message.user ?? "",
+          content: message.content,
           bornAt: now,
         });
-        if (scItems.length > SC_MAX) scItems.shift();
+        // 不按同屏数量截断；只保留最近 200 条作为内存安全阀。
+        if (scItems.length > SC_MAX_HISTORY) {
+          scItems.splice(0, scItems.length - SC_MAX_HISTORY);
+        }
       }
+    };
+
+    /**
+     * 回放跳转时重建历史卡片。
+     *
+     * 卡片生命周期是 10 秒；跳到某个位置时，只重建该位置前 10 秒内
+     * 仍然“活着”的 SC。更早的 SC 已经超时销毁，不能重新出现。
+     * bornAt 按真实经过时间回推，卡片会在剩余寿命结束后正常销毁。
+     */
+    const rebuildSuperChatHistory = (
+      messages: DanmakuMessage[],
+      end: number,
+      now: number,
+      positionMs: number,
+    ) => {
+      scItems.length = 0;
+      if (scMode !== "card") return;
+      const history: SuperChatItem[] = [];
+      const oldest = positionMs - SC_HOLD;
+      for (let index = end - 1; index >= 0 && history.length < SC_MAX_HISTORY; index -= 1) {
+        const message = messages[index];
+        if (message.offsetMs < oldest) break;
+        if (message.kind !== "super_chat" || !message.superChat) continue;
+        history.push({
+          card: message.superChat,
+          user: message.user ?? "",
+          content: message.content,
+          bornAt: now - (positionMs - message.offsetMs),
+        });
+      }
+      history.reverse();
+      scItems.push(...history);
     };
 
     /** 绘制一条已排版的弹幕；滚动与固定弹幕共用。 */
@@ -770,6 +844,8 @@ export default function DanmakuCanvas({
       left: number,
     ) => {
       const centerY = top + itemHeight / 2;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
       for (const segment of laid) {
         const segmentX = left + segment.x;
         if (segment.kind === "text") {
@@ -777,6 +853,22 @@ export default function DanmakuCanvas({
           ctx.font = font;
           ctx.fillStyle = color;
           drawDanmakuText(ctx, segment.text, segmentX, baselineY, outline);
+          continue;
+        }
+
+        if (segment.kind === "badge") {
+          const badgeY = top + (itemHeight - segment.height) / 2;
+          const radius = Math.min(segment.height / 2, Math.max(3, fontSize * 0.18));
+          ctx.fillStyle = segment.bg;
+          roundRect(ctx, segmentX, badgeY, segment.width, segment.height, radius);
+          ctx.fill();
+          ctx.font = segment.font;
+          ctx.fillStyle = segment.fg;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(segment.text, segmentX + segment.width / 2, badgeY + segment.height / 2 + 0.5);
+          ctx.textAlign = "left";
+          ctx.textBaseline = "alphabetic";
           continue;
         }
 
@@ -819,19 +911,11 @@ export default function DanmakuCanvas({
       }
     };
 
-    const preloadSuperChat = (card: SuperChatInfo) => {
-      preloadScImage(card.backgroundImage);
-      preloadScImage(card.face);
-      preloadScImage(card.faceFrame);
-      preloadScImage(card.backgroundIcon);
-    };
-
     const enqueue = (message: DanmakuMessage) => {
       preloadEmotes(message.emotes);
-      // 只有带 B 站 SC 样式的超级留言才进卡片队列；礼物/上舰和无样式的 SC
-      // 都走普通滚动弹幕，保持原来的彩色文字表现。
-      if (message.kind === "super_chat" && message.superChat) {
-        preloadSuperChat(message.superChat);
+      // card 模式下，带 B 站 SC 样式的超级留言进独立卡片队列；
+      // scroll 模式或没有平台样式的 SC（如斗鱼 ssd）走普通滚动弹幕。
+      if (scMode === "card" && message.kind === "super_chat" && message.superChat) {
         scQueue.push(message);
         if (scQueue.length > MAX_QUEUE) scQueue.splice(0, scQueue.length - MAX_QUEUE);
         return;
@@ -840,9 +924,10 @@ export default function DanmakuCanvas({
       else queue.push(message);
     };
 
-    const draw = (now: number) => {
+    const draw = (_frameAt: number) => {
       raf = requestAnimationFrame(draw);
       if (disposed) return;
+      const now = clock ? clock() : _frameAt;
 
       ctx.clearRect(0, 0, width, height);
       if (!enabledRef.current) {
@@ -870,6 +955,7 @@ export default function DanmakuCanvas({
           scItems.length = 0;
           if (animatedNodes.size > 0) clearAnimated();
           replayCursor = lowerBound(replay.messages, pos);
+          rebuildSuperChatHistory(replay.messages, replayCursor, now, pos);
           replayMessages = replay.messages;
         }
         while (
@@ -886,19 +972,16 @@ export default function DanmakuCanvas({
       spawn(now);
       spawnSuperChat(now);
 
+      // 先移除离场项，再按“到达顺序”合并绘制滚动与固定弹幕。
+      // B 站三种模式共用同一个 z-index，DOM 后插入的盖住先插入的；
+      // Canvas 用 bornAt 近似 DOM 顺序，跨模式重叠时后来者在上。
       for (let index = fixedItems.length - 1; index >= 0; index -= 1) {
         const item = fixedItems[index];
         if (now - item.bornAt > FIXED_DURATION) {
           releaseAnimated(item.segments);
           fixedItems.splice(index, 1);
-          continue;
         }
-        // 固定弹幕水平居中，不会横向移动。
-        const left = Math.round((width - item.width) / 2);
-        paint(item.segments, item.color, item.top, item.height, left);
-        syncAnimated(item.segments, item.top, item.height, left);
       }
-
       for (let index = items.length - 1; index >= 0; index -= 1) {
         const item = items[index];
         const elapsed = now - item.bornAt;
@@ -906,27 +989,45 @@ export default function DanmakuCanvas({
         if (x + item.width < -8) {
           releaseAnimated(item.segments);
           items.splice(index, 1);
+        }
+      }
+      let scrollIndex = 0;
+      let fixedIndex = 0;
+      while (scrollIndex < items.length || fixedIndex < fixedItems.length) {
+        const scroll = items[scrollIndex];
+        const fixed = fixedItems[fixedIndex];
+        const takeScroll = !fixed || (scroll && scroll.bornAt <= fixed.bornAt);
+        if (takeScroll && scroll) {
+          const elapsed = now - scroll.bornAt;
+          const x = scroll.startX - elapsed * scroll.speed;
+          paint(scroll.segments, scroll.color, scroll.top, scroll.height, x);
+          syncAnimated(scroll.segments, scroll.top, scroll.height, x);
+          scrollIndex += 1;
           continue;
         }
-        paint(item.segments, item.color, item.top, item.height, x);
-        syncAnimated(item.segments, item.top, item.height, x);
+        if (fixed) {
+          // 固定弹幕水平居中，不会横向移动。
+          const left = Math.round((width - fixed.width) / 2);
+          paint(fixed.segments, fixed.color, fixed.top, fixed.height, left);
+          syncAnimated(fixed.segments, fixed.top, fixed.height, left);
+          fixedIndex += 1;
+        }
       }
 
-      // 最新 SC 在最下方，旧的按各自实际卡片高度向上堆；最多同时展示 3 张。
-      // 不能再用固定 index * cardH：不同价格的正文行数不同，卡片高度会变。
+      // SC 卡片不设同屏数量上限：最新一张贴底，旧的按各自实际高度向上堆。
+      // 10 秒后销毁；堆到画面顶部之外就自然裁掉。
+      for (let index = scItems.length - 1; index >= 0; index -= 1) {
+        if (now - scItems[index].bornAt >= SC_HOLD) scItems.splice(index, 1);
+      }
       let stackBottom = height - Math.max(44, SC_BOTTOM * (height < 420 ? 0.72 : 1));
-      let shown = 0;
-      for (let index = scItems.length - 1; index >= 0 && shown < SC_MAX; index -= 1) {
+      for (let index = scItems.length - 1; index >= 0; index -= 1) {
         const item = scItems[index];
-        if (now - item.bornAt > scDuration(item.card.price) + SC_EXIT) {
-          scItems.splice(index, 1);
-          continue;
-        }
         const layout = scLayout(item);
-        const y = Math.max(8, stackBottom - layout.cardH);
+        const y = stackBottom - layout.cardH;
+        if (y + layout.cardH <= 0) break;
         paintSuperChat(item, y, now);
         stackBottom = y - SC_GAP * layout.scale;
-        shown += 1;
+        if (stackBottom <= 0) break;
       }
     };
 
@@ -958,13 +1059,25 @@ export default function DanmakuCanvas({
       queue.length = 0;
       fixedItems.length = 0;
       fixedQueue.length = 0;
-      scItems.length = 0;
       scQueue.length = 0;
       clearAnimated();
       images.clear();
       failedEmotes.clear();
     };
-  }, [roomId, fontScale, speedScale, area, overlap, scaleWithScreen, fontFamily, bold, outline, t]);
+  }, [
+    roomId,
+    fontScale,
+    speedScale,
+    area,
+    overlap,
+    scaleWithScreen,
+    fontFamily,
+    bold,
+    outline,
+    scMode,
+    scSide,
+    t,
+  ]);
 
   return (
     <div
