@@ -33,6 +33,20 @@ const LANE_TOP: i64 = 20;
 /// 公告（礼物/上舰）停留 5 秒，同一泳道至少隔 0.8 秒。
 const ANNOUNCE_HOLD_MS: i64 = 5000;
 const ANNOUNCE_GAP_MS: i64 = 800;
+/// ASS 导出的 SC 卡片：1280×720 画布下的尺寸，按 B 站 276px 卡片等比放大。
+const SC_CARD_W: i64 = 432;
+const SC_TOP_H: i64 = 53;
+const SC_BOTTOM_MIN_H: i64 = 59;
+const SC_LINE_H: i64 = 31;
+const SC_MAX_LINES: usize = 3;
+/// 行首禁止出现的标点；换行时让它悬挂在上一行末尾。
+const SC_CLOSING_PUNCT: &[char] = &[
+    '，', '。', '、', '；', '：', '！', '？', '）', '》', '」', '』', '】', '…', '％', '‰',
+];
+/// 行尾禁止出现的标点。
+const SC_OPENING_PUNCT: &[char] = &['（', '《', '「', '『', '【'];
+const SC_MARGIN: i64 = 32;
+const SC_SLOTS: usize = 3;
 
 fn sibling(src: &Path, suffix: &str, ext: &str) -> PathBuf {
     let stem = src
@@ -612,6 +626,288 @@ pub fn recovered_chat_count(jsonl: &Path) -> std::io::Result<i64> {
     }
 }
 
+/// 录制里的一行，已归一化成 ASS 渲染需要的形式。
+struct AssLine {
+    at: i64,
+    text: String,
+    user: String,
+    colour: u32,
+    fixed: bool,
+    position: String,
+    sc: Option<hivecast_ipc::SuperChatInfo>,
+}
+
+fn css_colour(value: &str, fallback: u32) -> u32 {
+    let hex = value.trim().trim_start_matches('#');
+    let expanded = match hex.len() {
+        3 => hex.chars().flat_map(|c| [c, c]).collect::<String>(),
+        6 => hex.to_string(),
+        _ => return fallback,
+    };
+    u32::from_str_radix(&expanded, 16).unwrap_or(fallback) & 0xFFFFFF
+}
+
+/// ASS 颜色不把 0x000000 当默认白色，SC 卡片里的纯黑文字要原样保留。
+fn ass_css_colour(rgb: u32) -> String {
+    let r = (rgb >> 16) & 0xFF;
+    let g = (rgb >> 8) & 0xFF;
+    let b = rgb & 0xFF;
+    format!("&H00{b:02X}{g:02X}{r:02X}&")
+}
+
+fn ass_round_rect(w: i64, h: i64, r: i64) -> String {
+    let r = r.min(w / 2).min(h / 2).max(0);
+    format!(
+        "m {r} 0 l {} 0 b {w} 0 {w} {r} {w} {r} l {w} {} b {w} {h} {} {h} {} {h} l {r} {h} b 0 {h} 0 {} 0 {} l 0 {r} b 0 0 {r} 0 {r} 0",
+        w - r,
+        h - r,
+        w - r,
+        w - r,
+        h - r,
+        h - r,
+    )
+}
+
+/// 只有上方两角是圆角的矩形，用于 SC 顶栏：下缘必须平直，不能露出底卡颜色。
+fn ass_round_rect_top(w: i64, h: i64, r: i64) -> String {
+    let r = r.min(w / 2).min(h / 2).max(0);
+    format!(
+        "m {r} 0 l {} 0 b {w} 0 {w} {r} {w} {r} l {w} {h} l 0 {h} l 0 {r} b 0 0 {r} 0 {r} 0",
+        w - r
+    )
+}
+
+fn wrap_sc_text(text: &str, size: f64, max_width: f64) -> Vec<String> {
+    let max_chars_width = |line: &str| -> f64 {
+        line.chars()
+            .map(|ch| {
+                if (ch as u32) < 0x2E80 {
+                    size * 0.55
+                } else {
+                    size
+                }
+            })
+            .sum()
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars() {
+        if ch == '\n' || ch == '\r' {
+            continue;
+        }
+        let next = format!("{current}{ch}");
+        if !current.is_empty() && max_chars_width(&next) > max_width {
+            // 行首禁则：标点悬挂在上一行，不留到下一行开头。
+            if SC_CLOSING_PUNCT.contains(&ch) {
+                current.push(ch);
+                continue;
+            }
+            // 行尾禁则：左括号/左引号不能留在行末。
+            if let Some(last) = current.chars().last() {
+                if SC_OPENING_PUNCT.contains(&last) && current.chars().count() > 1 {
+                    current.pop();
+                    lines.push(std::mem::take(&mut current));
+                    if lines.len() == SC_MAX_LINES {
+                        break;
+                    }
+                    current.push(last);
+                    current.push(ch);
+                    continue;
+                }
+            }
+            lines.push(std::mem::take(&mut current));
+            if lines.len() == SC_MAX_LINES {
+                break;
+            }
+        }
+        current.push(ch);
+    }
+    if lines.len() < SC_MAX_LINES && !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    // 超过两行时在最后一行补省略号，避免 STR 文本溢出卡片。
+    let consumed: usize = lines.iter().map(|l| l.chars().count()).sum();
+    if consumed < text.chars().filter(|c| *c != '\n' && *c != '\r').count() {
+        if let Some(last) = lines.last_mut() {
+            last.push('…');
+        }
+    }
+    lines
+}
+
+/// 按估算宽度截断用户名，超宽时补省略号；B 站卡片用户名上限 125 CSS px。
+fn fit_ass_text(text: &str, size: f64, max_width: f64) -> String {
+    let width = |line: &str| -> f64 {
+        line.chars()
+            .map(|ch| {
+                if (ch as u32) < 0x2E80 {
+                    size * 0.55
+                } else {
+                    size
+                }
+            })
+            .sum()
+    };
+    if width(text) <= max_width {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        let next = format!("{out}{ch}");
+        if width(&next) + size > max_width {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
+/// B 站价格徽标的圆角：0 5px 0 4px（右上、左下），不是四角同圆。
+fn ass_price_badge(w: i64, h: i64) -> String {
+    let top = 5.min(w / 2).min(h / 2);
+    let bottom = 4.min(w / 2).min(h / 2);
+    format!(
+        "m 0 0 l {} 0 b {w} 0 {w} {top} {w} {top} l {w} {h} l {bottom} {h} b 0 {h} 0 {} 0 {} l 0 0",
+        w - top,
+        h - bottom,
+        h - bottom
+    )
+}
+
+fn render_sc_card(
+    at: i64,
+    end: i64,
+    y: i64,
+    line: &AssLine,
+    card: &hivecast_ipc::SuperChatInfo,
+) -> String {
+    let text = if card.message.trim().is_empty() {
+        line.text.as_str()
+    } else {
+        card.message.trim()
+    };
+    // 与 Canvas 一致：左右各 10 CSS px（432 宽时约 16），按 19px 字号折行。
+    let lines = wrap_sc_text(text, 19.0, (SC_CARD_W - 32) as f64);
+    let bottom_h = SC_BOTTOM_MIN_H + (lines.len() as i64 - 1) * SC_LINE_H;
+    let card_h = SC_TOP_H + bottom_h;
+    // B 站 .card-item-middle-top 用 backgroundColor 纯色；start/end 字段 Web 端不消费。
+    let top_colour = css_colour(
+        if card.background_color.is_empty() {
+            if card.background_color_start.is_empty() {
+                &card.background_bottom_color
+            } else {
+                &card.background_color_start
+            }
+        } else {
+            &card.background_color
+        },
+        0x2EA7E0,
+    );
+    let bottom_colour = css_colour(&card.background_bottom_color, 0x1D7FBD);
+    let price_colour = css_colour(&card.background_price_color, 0xFFFFFF);
+    let name_colour = css_colour(&card.name_color, 0xFFFFFF);
+    let message_colour = css_colour(&card.message_font_color, 0xFFFFFF);
+    let user = if line.user.trim().is_empty() {
+        "观众"
+    } else {
+        line.user.trim()
+    };
+    let mut out = String::new();
+    let x = SC_MARGIN;
+    // 底层整卡：底部正文区域。
+    out.push_str(&format!(
+        "Dialogue: 2,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({x},{y})\\p1\\c{}\\bord0\\shad0}}{}\n",
+        ass_time(at),
+        ass_time(end),
+        ass_css_colour(bottom_colour),
+        ass_round_rect(SC_CARD_W, card_h, 6)
+    ));
+    // 顶栏：先用底栏色画整块，再内缩 2px 画纯色；露出的 2px 就是 B 站
+    // .card-item-middle-top 的 1px backgroundBottomColor 边框（ASS 按 1.55× 放大）。
+    out.push_str(&format!(
+        "Dialogue: 2,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({x},{y})\\p1\\c{}\\bord0\\shad0}}{}\n",
+        ass_time(at),
+        ass_time(end),
+        ass_css_colour(bottom_colour),
+        ass_round_rect_top(SC_CARD_W, SC_TOP_H, 6)
+    ));
+    out.push_str(&format!(
+        "Dialogue: 2,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({},{})\\p1\\c{}\\bord0\\shad0}}{}\n",
+        ass_time(at),
+        ass_time(end),
+        x + 2,
+        y + 2,
+        ass_css_colour(top_colour),
+        ass_round_rect_top(SC_CARD_W - 4, SC_TOP_H - 4, 4)
+    ));
+    // 价格徽标：B 站 absolute top 10/right 8、高 20，按 1.55× 为 16/13/31；
+    // 圆角只加工右上和左下。
+    let price_w = 64;
+    let price_h = 31;
+    out.push_str(&format!(
+        "Dialogue: 2,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({},{})\\p1\\c{}\\bord0\\shad0}}{}\n",
+        ass_time(at),
+        ass_time(end),
+        x + SC_CARD_W - 13 - price_w,
+        y + 16,
+        ass_css_colour(price_colour),
+        ass_price_badge(price_w, price_h)
+    ));
+    // 头像占位圆 + 首字：47px 圆，对应 30px 头像的 1.55×。
+    out.push_str(&format!(
+        "Dialogue: 2,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({},{})\\p1\\c&HFFFFFF&\\alpha&H40&\\bord0\\shad0}}m 0 23 b 0 10 10 0 23 0 b 36 0 47 10 47 23 b 47 36 36 47 23 47 b 10 47 0 36 0 23\n",
+        ass_time(at),
+        ass_time(end),
+        x + 8,
+        y + 3
+    ));
+    out.push_str(&format!(
+        "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an5\\pos({},{})\\fs22\\c{}\\bord0\\shad0}}{}\n",
+        ass_time(at),
+        ass_time(end),
+        x + 32,
+        y + 27,
+        ass_css_colour(name_colour),
+        escape_text(&user.chars().take(1).collect::<String>())
+    ));
+    // 用户名 + 价格：B 站 14px/700、上限 125 CSS px（ASS 按 1.55× 约 196）。
+    let name = fit_ass_text(user, 22.0, 196.0);
+    out.push_str(&format!(
+        "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an4\\pos({},{})\\fs22\\c{}\\bord0\\shad0}}{}\n",
+        ass_time(at),
+        ass_time(end),
+        x + 69,
+        y + 27,
+        ass_css_colour(name_colour),
+        escape_text(&name)
+    ));
+    out.push_str(&format!(
+        "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an5\\pos({},{})\\fs22\\c&H00333333&\\bord0\\shad0}}¥{}\n",
+        ass_time(at),
+        ass_time(end),
+        x + SC_CARD_W - 13 - price_w / 2,
+        y + 16 + price_h / 2,
+        card.price
+    ));
+    // 正文 12px/20 → 19px/31，左内边距 10 CSS px（约 16）。
+    for (index, line_text) in lines.iter().enumerate() {
+        out.push_str(&format!(
+            "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({},{})\\fs19\\c{}\\bord0\\shad0}}{}\n",
+            ass_time(at),
+            ass_time(end),
+            x + 16,
+            y + SC_TOP_H + 13 + index as i64 * SC_LINE_H,
+            ass_css_colour(message_colour),
+            escape_text(line_text)
+        ));
+    }
+    out
+}
+
 pub fn danmaku_to_ass(jsonl: &Path) -> Result<PostResult, AppError> {
     write_danmaku_ass(jsonl, false)
 }
@@ -622,8 +918,9 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
     ensure_file(jsonl)?;
     // 仍需按时间排序，但读取逐行进行，避免 raw String 与解析结果双份占内存。
     let reader = BufReader::new(std::fs::File::open(jsonl)?);
-    // 第四位表示「固定不滚动」：chat 之外（gift / super_chat）都按公告处理。
-    let mut lines: Vec<(i64, String, u32, bool)> = Vec::new();
+    // fixed 表示「固定不滚动」：chat 之外的礼物按公告处理；SC 单独走卡片。
+    // position 是聊天弹幕的位置（scroll/top/bottom），来自录制 JSONL 的 `p` 字段。
+    let mut lines: Vec<AssLine> = Vec::new();
     for line in reader.split(b'\n') {
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line?) else {
             continue;
@@ -633,24 +930,38 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
             continue;
         }
         let at = value["t"].as_i64().unwrap_or(0);
-        let color = value["col"].as_u64().unwrap_or(0) as u32;
+        let colour = value["col"].as_u64().unwrap_or(0) as u32;
         let kind = value["k"].as_str().unwrap_or("chat");
+        let user = value["u"].as_str().unwrap_or("").trim().to_string();
+        let sc = value.get("sc").and_then(|raw| {
+            serde_json::from_value::<hivecast_ipc::SuperChatInfo>(raw.clone()).ok()
+        });
         // 礼物/上舰在实时浮层里是「发送者：内容」，字幕也保持一致；
-        // 聊天保持纯文本，避免每条滚动弹幕都顶一个名字。
-        let text = if kind != "chat" {
-            match value["u"].as_str().map(str::trim).filter(|u| !u.is_empty()) {
-                Some(user) => format!("{user}：{text}"),
-                None => text,
+        // 聊天保持纯文本，避免每条滚动弹幕都顶一个名字。SC 由卡片自己排版。
+        let text = if kind != "chat" && sc.is_none() {
+            if user.is_empty() {
+                text
+            } else {
+                format!("{user}：{text}")
             }
         } else {
             text
         };
-        lines.push((at, text, color, kind != "chat"));
+        let position = value["p"].as_str().unwrap_or("scroll").to_string();
+        lines.push(AssLine {
+            at,
+            text,
+            user,
+            colour,
+            fixed: kind != "chat",
+            position,
+            sc,
+        });
     }
     if lines.is_empty() {
         return Err(AppError::User("这场没有弹幕".into()));
     }
-    lines.sort_by_key(|(at, _, _, _)| *at);
+    lines.sort_by_key(|line| line.at);
 
     let mut ass = String::new();
     ass.push_str("[Script Info]\n");
@@ -662,7 +973,11 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
     ass.push_str("[V4+ Styles]\n");
     ass.push_str("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n");
     ass.push_str(&format!(
-        "Style: Danmaku,{},{FONT_SIZE},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,7,0,0,0,1\n\n",
+        "Style: Danmaku,{},{FONT_SIZE},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,7,0,0,0,1\n",
+        danmaku_font()
+    ));
+    ass.push_str(&format!(
+        "Style: SuperChat,{},18,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n\n",
         danmaku_font()
     ));
     ass.push_str("[Events]\n");
@@ -675,10 +990,62 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
     // 公告只占顶部三条泳道，避免盖住画面主体。
     let announce_lanes = 3usize.min(lane_count as usize);
     let mut announce_free = vec![0i64; announce_lanes];
-    for (at, text, color, fixed) in lines {
-        let body = escape_text(&text);
-        let colour = ass_colour(color);
-        if fixed {
+    // 顶部/底部固定弹幕各占半屏，与 B 站 area=50 一致。
+    let fixed_lane_count = (lane_count as usize / 2).max(1);
+    let mut top_free = vec![0i64; fixed_lane_count];
+    let mut bottom_free = vec![0i64; fixed_lane_count];
+    let mut sc_free = [0i64; SC_SLOTS];
+    for line in lines {
+        let at = line.at;
+        let body = escape_text(&line.text);
+        let colour = ass_colour(line.colour);
+        if let Some(card) = &line.sc {
+            let slot = sc_free
+                .iter()
+                .position(|until| *until <= at)
+                .unwrap_or_else(|| {
+                    sc_free
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, until)| **until)
+                        .map(|(index, _)| index)
+                        .unwrap_or(0)
+                });
+            let hold = (8000 + card.price * 20).clamp(8000, 20_000) as i64;
+            let slot_bottom = PLAY_RES_Y
+                - SC_MARGIN
+                - slot as i64 * (SC_TOP_H + SC_BOTTOM_MIN_H + SC_LINE_H + SC_MARGIN / 2);
+            let bottom_h = SC_BOTTOM_MIN_H
+                + (wrap_sc_text(&line.text, 18.0, (SC_CARD_W - 24) as f64).len() as i64 - 1)
+                    * SC_LINE_H;
+            let y = slot_bottom - (SC_TOP_H + bottom_h);
+            sc_free[slot] = at + hold;
+            ass.push_str(&render_sc_card(at, at + hold, y, &line, card));
+            continue;
+        }
+        if line.position == "top" || line.position == "bottom" {
+            let bottom = line.position == "bottom";
+            let lanes = if bottom {
+                &mut bottom_free
+            } else {
+                &mut top_free
+            };
+            let lane = pick_lane(lanes, at);
+            let y = if bottom {
+                PLAY_RES_Y - LANE_TOP - (lane as i64 + 1) * LANE_HEIGHT
+            } else {
+                LANE_TOP + lane as i64 * LANE_HEIGHT
+            };
+            lanes[lane] = at + ANNOUNCE_GAP_MS;
+            ass.push_str(&format!(
+                "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\an8\\pos({},{y})\\c{colour}}}{body}\n",
+                ass_time(at),
+                ass_time(at + ANNOUNCE_HOLD_MS),
+                PLAY_RES_X / 2
+            ));
+            continue;
+        }
+        if line.fixed {
             let lane = pick_lane(&announce_free, at);
             let y = LANE_TOP + lane as i64 * LANE_HEIGHT;
             announce_free[lane] = at + ANNOUNCE_GAP_MS;
@@ -690,7 +1057,7 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
             ));
             continue;
         }
-        let width = estimate_width(&text);
+        let width = estimate_width(&line.text);
         let lane = pick_lane(&lane_free, at);
         let y = LANE_TOP + lane as i64 * LANE_HEIGHT;
         let duration = ((PLAY_RES_X as f64 + width as f64) / SCROLL_SPEED * 1000.0) as i64;
@@ -1313,6 +1680,8 @@ mod tests {
 {"t":2000,"k":"gift","u":"小刚","c":"赠送 辣条 ×3","col":16776960}
 {"t":3000,"k":"super_chat","u":"小蓝","c":"[30 元] 加油","col":123456}
 {"t":4000,"k":"guard","u":"小绿","c":"开通了 舰长 × 1","col":123456}
+{"t":5000,"k":"chat","u":"小黄","c":"顶部固定","col":0,"p":"top"}
+{"t":5200,"k":"chat","u":"小紫","c":"底部固定","col":0,"p":"bottom"}
 "#,
         )
         .unwrap();
@@ -1329,8 +1698,69 @@ mod tests {
         // 礼物走固定公告：居中、an8 顶部对齐，不带 move。
         assert!(text.contains("\\an8\\pos(640,"));
         assert!(text.contains("小刚：赠送 辣条 ×3"));
+        // 聊天固定弹幕：顶部 y=20、底部 y=646（720-20-54），同样居中并停留 5 秒。
+        assert!(
+            text.contains("\\an8\\pos(640,20)"),
+            "顶部固定弹幕必须定位到顶部"
+        );
+        assert!(
+            text.contains("\\an8\\pos(640,646)"),
+            "底部固定弹幕必须定位到底部"
+        );
         assert!(text.contains("[30 元] 加油"), "SC 不能丢");
         assert!(text.contains("开通了 舰长 × 1"), "舰长不能丢");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sc_wrap_avoids_leading_punctuation() {
+        // 宽度刚好把逗号推到行首，折行时必须让标点悬挂在上一行。
+        let lines = wrap_sc_text(
+            "从常规赛一路看到现在，今天这场真的值回票价，继续加油！",
+            19.0,
+            400.0,
+        );
+        assert!(lines.len() >= 2);
+        for line in &lines {
+            let first = line.chars().next().unwrap_or(' ');
+            assert!(
+                !SC_CLOSING_PUNCT.contains(&first),
+                "行首不能出现标点：{line}"
+            );
+            let last = line.chars().last().unwrap_or(' ');
+            assert!(
+                !SC_OPENING_PUNCT.contains(&last),
+                "行尾不能出现左括号/左引号：{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn writes_super_chat_card_with_platform_colours() {
+        let dir = std::env::temp_dir().join(format!("hivecast-sc-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sc.jsonl");
+        std::fs::write(
+            &file,
+            r##"{"t":1000,"k":"super_chat","u":"小蓝","c":"[30 元] 这波操作可以","col":0,"sc":{"price":30,"message":"这波操作可以","backgroundColor":"#2EA7E0","backgroundColorStart":"#FF0000","backgroundColorEnd":"#00FF00","backgroundBottomColor":"#1D7FBD","backgroundPriceColor":"#FFFFFF","messageFontColor":"#FFFFFF","nameColor":"#FFFFFF"}}"##,
+        )
+        .unwrap();
+        let result = danmaku_to_ass(&file).unwrap();
+        let text = std::fs::read_to_string(&result.path).unwrap();
+        assert!(text.contains("Style: SuperChat,"), "必须声明 SC 样式");
+        assert!(text.contains(r"\p1"), "卡片背景必须用矢量绘制");
+        assert!(text.contains("这波操作可以"));
+        assert!(text.contains("小蓝"));
+        assert!(text.contains("¥30"));
+        // #1D7FBD 在 ASS 里是 BGR 顺序。
+        assert!(text.contains("&H00BD7F1D&"));
+        // 顶栏只用 backgroundColor 纯色，Web 端不消费 start/end。
+        assert!(
+            text.contains("&H00E0A72E&"),
+            "SC 顶栏必须使用 backgroundColor"
+        );
+        assert!(!text.contains("&H000000FF&"), "不能把红色 start 画到顶栏");
+        assert!(!text.contains("&H0000FF00&"), "不能把绿色 end 画到顶栏");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

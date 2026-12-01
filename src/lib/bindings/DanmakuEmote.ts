@@ -3,8 +3,9 @@
 /**
  * 平台表情（目前只有 B 站直播表情）。
  *
- * 一条带表情的弹幕仍然保留 `content` 作为占位/回退文字；表情在正文里
+ * 一条带表情的弹幕仍然保留 `content` 作为占位/回退文字；每个表情在正文里
  * 用 `[alt]` 占位，可以出现在开头、中间或结尾，客户端按占位符拆成文字/表情片段。
+ * 同一条弹幕可以携带多个不同表情（B 站内联小表情），顺序以正文占位符为准。
  */
 export type DanmakuEmote = {
 /**
@@ -22,4 +23,9 @@ alt: string,
 /**
  * B 站 is_dynamic：GIF/WebP 动图。
  */
-animated: boolean, };
+animated: boolean,
+/**
+ * 是否是 B 站大表情/表情包（info[0][13]）。前端按 1.8em 绘制；
+ * 内联小表情（extra.emots）为 false，按 1em 绘制。
+ */
+large: boolean, };

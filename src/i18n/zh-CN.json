@@ -1014,6 +1014,7 @@
     "fullscreenHint": "全屏观看（Esc 退出，F11 切换）",
     "exitFullscreen": "退出全屏",
     "danmakuOverlap": "允许弹幕重叠",
+    "giftAnonymous": "观众",
     "danmakuOverlapHint": "关闭后弹幕按轨道排队，弹幕量大时可能延迟显示",
     "danmakuScaleWithScreen": "弹幕随屏幕缩放",
     "danmakuSpeedSlow": "慢",

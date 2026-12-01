@@ -604,8 +604,9 @@ pub struct StreamOptions {
 
 /// 平台表情（目前只有 B 站直播表情）。
 ///
-/// 一条带表情的弹幕仍然保留 `content` 作为占位/回退文字；表情在正文里
+/// 一条带表情的弹幕仍然保留 `content` 作为占位/回退文字；每个表情在正文里
 /// 用 `[alt]` 占位，可以出现在开头、中间或结尾，客户端按占位符拆成文字/表情片段。
+/// 同一条弹幕可以携带多个不同表情（B 站内联小表情），顺序以正文占位符为准。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../../src/lib/bindings/")]
@@ -619,6 +620,40 @@ pub struct DanmakuEmote {
     pub alt: String,
     /// B 站 is_dynamic：GIF/WebP 动图。
     pub animated: bool,
+    /// 是否是 B 站大表情/表情包（info[0][13]）。前端按 1.8em 绘制；
+    /// 内联小表情（extra.emots）为 false，按 1em 绘制。
+    #[serde(default)]
+    pub large: bool,
+}
+
+fn default_danmaku_position() -> String {
+    "scroll".into()
+}
+
+/// B 站醒目留言（Super Chat）的卡片数据。
+///
+/// 只有 B 站会下发这些字段；其他平台即使有「超级弹幕」也仍然按普通滚动文字展示。
+/// 颜色都是平台下发的 CSS 颜色字符串（如 `#2EA7E0`），图片是 CDN 地址。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+pub struct SuperChatInfo {
+    /// 价格（元）。
+    #[ts(type = "number")]
+    pub price: u64,
+    /// 去掉价格前缀后的正文，供卡片直接排版。
+    pub message: String,
+    pub background_image: String,
+    pub background_color: String,
+    pub background_color_start: String,
+    pub background_color_end: String,
+    pub background_bottom_color: String,
+    pub background_price_color: String,
+    pub background_icon: String,
+    pub message_font_color: String,
+    pub face: String,
+    pub face_frame: String,
+    pub name_color: String,
 }
 
 /// 一条弹幕（已归一化，平台差异在客户端层消化）。
@@ -631,14 +666,24 @@ pub struct DanmakuMessage {
     pub offset_ms: i64,
     /// chat | gift | super_chat | guard
     pub kind: String,
+    /// scroll | top | bottom。B 站 DANMU_MSG 的 mode 4/5 分别映射到 top/bottom，
+    /// 其他平台和旧录像默认 scroll；回放/录制时也要保留这个位置语义。
+    #[serde(default = "default_danmaku_position")]
+    pub position: String,
     /// 仅礼物、SC、上舰携带；三平台普通聊天在服务端归一化时已清空。
     pub user: Option<String>,
     pub content: String,
     /// 0xRRGGBB
     pub color: u32,
-    /// 带表情弹幕（纯表情或文字+表情混排）的图片；普通文本为 None。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub emote: Option<DanmakuEmote>,
+    /// 本条弹幕携带的所有表情；普通文本为空数组。
+    ///
+    /// 纯文字、Unicode emoji 不需要图片，仍直接放在 `content` 里由 Canvas 字体绘制；
+    /// 只有平台下发了图片地址的 B 站大表情/内联小表情才进入这里。
+    #[serde(default)]
+    pub emotes: Vec<DanmakuEmote>,
+    /// B 站 SC 卡片的平台样式；普通弹幕、礼物和其他平台为 None。
+    #[serde(default)]
+    pub super_chat: Option<SuperChatInfo>,
 }
 
 /// 批量推送：每 200ms 合并一次，避免高频事件把 webview 打满。

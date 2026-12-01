@@ -1014,6 +1014,7 @@
     "fullscreenHint": "Watch fullscreen (Esc to exit, F11 to toggle)",
     "exitFullscreen": "Exit fullscreen",
     "danmakuOverlap": "Allow danmaku overlap",
+    "giftAnonymous": "Viewer",
     "danmakuOverlapHint": "When off, danmaku queues by lane and may appear late in busy rooms",
     "danmakuScaleWithScreen": "Scale danmaku with player",
     "danmakuSpeedSlow": "Slow",

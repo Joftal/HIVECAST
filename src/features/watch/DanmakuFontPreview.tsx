@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useDanmakuPrefs } from "../../lib/danmakuPrefs";
-import { applyDanmakuOutline, danmakuFontOf } from "./danmakuStyle";
+import { danmakuFontOf, drawDanmakuText } from "./danmakuStyle";
 
 /** 高级设置里的实时预览：字体、粗体、描边都直接走播放器的 Canvas 绘制参数。 */
 export default function DanmakuFontPreview() {
@@ -29,14 +29,17 @@ export default function DanmakuFontPreview() {
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, rect.width, rect.height);
-      ctx.font = danmakuFontOf(1.35, fontFamily, bold);
+      // 预览只展示字体族/粗体/描边，字号固定 20px；实际直播字号由播放器高度决定。
+      ctx.font = danmakuFontOf(20, fontFamily, bold);
       ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      applyDanmakuOutline(ctx, outline);
+      ctx.textBaseline = "alphabetic";
       const text = t("watch.danmakuPreviewSample");
-      ctx.strokeText(text, 10, rect.height / 2);
+      const metrics = ctx.measureText(text);
+      const ascent = metrics.fontBoundingBoxAscent ?? metrics.actualBoundingBoxAscent;
+      const descent = metrics.fontBoundingBoxDescent ?? metrics.actualBoundingBoxDescent;
+      const baselineY = rect.height / 2 + (ascent - descent) / 2;
       ctx.fillStyle = "#ffffff";
-      ctx.fillText(text, 10, rect.height / 2);
+      drawDanmakuText(ctx, text, 10, baselineY, outline);
     };
 
     render();

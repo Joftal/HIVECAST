@@ -1,5 +1,5 @@
 //! Sparse byte ranges for the current playback track. Min/max covers unordered legacy JSONL too.
-use hivecast_ipc::{DanmakuEmote, DanmakuMessage};
+use hivecast_ipc::{DanmakuEmote, DanmakuMessage, SuperChatInfo};
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
@@ -109,20 +109,36 @@ pub fn read(path: &Path, from: Option<i64>, to: Option<i64>) -> io::Result<Vec<D
                 continue;
             }
             let content = row["c"].as_str().unwrap_or("");
-            let emote = row
-                .get("e")
-                .cloned()
-                .and_then(|value| serde_json::from_value::<DanmakuEmote>(value).ok());
-            if content.is_empty() && emote.is_none() {
+            // 新录像把 e 写成数组；旧录像写的是单个对象，这里都兼容。
+            let emotes = match row.get("e") {
+                Some(serde_json::Value::Array(items)) => items
+                    .iter()
+                    .filter_map(|item| serde_json::from_value::<DanmakuEmote>(item.clone()).ok())
+                    .collect::<Vec<_>>(),
+                Some(value) => serde_json::from_value::<DanmakuEmote>(value.clone())
+                    .ok()
+                    .into_iter()
+                    .collect(),
+                None => Vec::new(),
+            };
+            if content.is_empty() && emotes.is_empty() {
                 continue;
             }
+            // 新录像写 SC 卡片样式；旧录像没有 sc，回放时按普通文字展示。
+            let super_chat = row
+                .get("sc")
+                .cloned()
+                .and_then(|value| serde_json::from_value::<SuperChatInfo>(value).ok());
             messages.push(DanmakuMessage {
                 offset_ms: t,
                 content: content.into(),
                 kind: row["k"].as_str().unwrap_or("chat").into(),
+                // 旧录像没有 p 字段，默认滚动；新录像只给顶部/底部固定弹幕写 p。
+                position: row["p"].as_str().unwrap_or("scroll").into(),
                 user: row["u"].as_str().map(str::to_owned),
                 color: row["col"].as_u64().unwrap_or(0xffffff) as u32,
-                emote,
+                emotes,
+                super_chat,
             });
         }
     }
@@ -160,12 +176,52 @@ mod tests {
         .unwrap();
         let rows = read(&path, None, None).unwrap();
         assert_eq!(rows.len(), 1);
-        let emote = rows[0].emote.as_ref().expect("回放应保留表情");
+        assert_eq!(rows[0].emotes.len(), 1);
+        let emote = &rows[0].emotes[0];
         assert_eq!(emote.url, "https://i0.hdslb.com/bfs/live/emote.png");
         assert_eq!(emote.width, 183);
         assert_eq!(emote.height, 60);
         assert_eq!(emote.alt, "表情");
         assert!(emote.animated);
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reads_new_emote_array_rows_for_replay() {
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut file = File::create(&path).unwrap();
+        writeln!(
+            file,
+            r#"{{"t":6,"k":"chat","c":"前[狗头]后[笑哭]","col":16777215,"e":[{{"url":"https://i0.hdslb.com/bfs/live/dog.png","width":162,"height":162,"alt":"狗头","animated":false}},{{"url":"https://i0.hdslb.com/bfs/live/laugh.png","width":162,"height":162,"alt":"笑哭","animated":false}}]}}"#
+        )
+        .unwrap();
+        let rows = read(&path, None, None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].emotes.len(), 2);
+        assert_eq!(rows[0].emotes[0].alt, "狗头");
+        assert_eq!(rows[0].emotes[1].alt, "笑哭");
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reads_super_chat_style_for_replay() {
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut file = File::create(&path).unwrap();
+        writeln!(
+            file,
+            r##"{{"t":7,"k":"super_chat","c":"[30 元] 加油","col":3061728,"u":"乙","sc":{{"price":30,"message":"加油","backgroundColor":"#2EA7E0","backgroundBottomColor":"#1565C0","face":"https://i0.hdslb.com/bfs/face/avatar.jpg","nameColor":"#FFD700"}}}}"##
+        )
+        .unwrap();
+        let rows = read(&path, None, None).unwrap();
+        assert_eq!(rows.len(), 1);
+        let card = rows[0].super_chat.as_ref().expect("sc style");
+        assert_eq!(card.price, 30);
+        assert_eq!(card.background_color, "#2EA7E0");
+        assert_eq!(card.background_bottom_color, "#1565C0");
+        assert_eq!(card.face, "https://i0.hdslb.com/bfs/face/avatar.jpg");
+        assert_eq!(card.name_color, "#FFD700");
         drop(file);
         std::fs::remove_file(path).unwrap();
     }
