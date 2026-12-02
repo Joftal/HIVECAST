@@ -64,9 +64,9 @@ pub struct RoomRecord {
     pub cover_url: Option<String>,
     pub area_name: Option<String>,
     pub is_live: bool,
-    #[ts(type = "number")]
+    #[ts(type = "number | null")]
     pub started_at: Option<i64>,
-    #[ts(type = "number")]
+    #[ts(type = "number | null")]
     pub online: Option<u64>,
     /// 开播后是否自动录制
     pub auto_record: bool,
@@ -78,11 +78,11 @@ pub struct RoomRecord {
     pub view_qn: u32,
     /// 录制线路偏好（线路组名，None = 自动选最优）
     pub record_line: Option<String>,
-    #[ts(type = "number")]
+    #[ts(type = "number | null")]
     pub last_checked_at: Option<i64>,
     /// 最近一场录制的摘要；由 session 写入/收尾时刷新，监控列表不再单独查 sessions。
     pub last_session_id: Option<String>,
-    #[ts(type = "number")]
+    #[ts(type = "number | null")]
     pub last_session_started_at: Option<i64>,
     #[ts(type = "number")]
     pub last_session_duration_ms: i64,
@@ -100,9 +100,9 @@ pub struct RoomRecord {
     pub title_include: Option<String>,
     pub title_exclude: Option<String>,
     /// 单房间分片覆盖；None = 跟随全局设置，0 = 关闭该项。
-    #[ts(type = "number")]
+    #[ts(type = "number | null")]
     pub split_max_duration_sec: Option<i64>,
-    #[ts(type = "number")]
+    #[ts(type = "number | null")]
     pub split_max_size_mb: Option<i64>,
     /// 单房间通知覆盖；None = 跟随全局设置。
     pub notify_live: Option<bool>,
@@ -207,7 +207,7 @@ pub struct MonitorStatus {
     pub throttle_streak: u32,
     #[ts(type = "number")]
     pub error_count: u32,
-    #[ts(type = "number")]
+    #[ts(type = "number | null")]
     pub last_checked_at: Option<i64>,
     pub last_outcome: Option<String>,
 }
@@ -442,7 +442,7 @@ pub struct RecordSession {
     pub room_id: String,
     #[ts(type = "number")]
     pub started_at: i64,
-    #[ts(type = "number")]
+    #[ts(type = "number | null")]
     pub ended_at: Option<i64>,
     /// recording | finished | failed | aborted
     pub status: String,
@@ -768,7 +768,10 @@ impl DanmakuProfile {
             [0.25, 0.5, 0.75, 1.0]
                 .into_iter()
                 .min_by(|a, b| {
-                    (a - self.area).abs().partial_cmp(&(b - self.area).abs()).unwrap_or(std::cmp::Ordering::Equal)
+                    (a - self.area)
+                        .abs()
+                        .partial_cmp(&(b - self.area).abs())
+                        .unwrap_or(std::cmp::Ordering::Equal)
                 })
                 .unwrap_or(1.0)
         } else {
@@ -881,7 +884,14 @@ impl BurnOptions {
             "none" => "无音频",
             _ => "AAC192k",
         };
-        format!("{resolution} · CRF{} · {} · {audio}", self.crf, self.preset)
+        let preset = match self.preset.as_str() {
+            "veryfast" => "极速",
+            "fast" => "快速",
+            "medium" => "均衡",
+            "slow" => "慢速",
+            other => other,
+        };
+        format!("{resolution} · CRF{} · {preset} · {audio}", self.crf)
     }
 }
 
@@ -912,8 +922,6 @@ pub struct BurnPreflight {
     /// no_video | no_libass | audio_not_aac | low_disk
     pub blocked_code: Option<String>,
     pub blocked_detail: Option<String>,
-    pub defaults: BurnOptions,
-    pub last_options: Option<BurnOptions>,
 }
 
 /// 全局设置（v1 只有一个作用域，即「全局」）。
@@ -1112,7 +1120,7 @@ pub struct TaskRecord {
     /// 真正开始执行（离开 queued）的时刻；排队中被取消时为空。
     #[ts(type = "number | null")]
     pub started_running_at: Option<i64>,
-    #[ts(type = "number")]
+    #[ts(type = "number | null")]
     pub finished_at: Option<i64>,
 }
 
@@ -1418,7 +1426,7 @@ pub struct MediaFile {
     pub exists: bool,
     #[ts(type = "number")]
     pub created_at: i64,
-    #[ts(type = "number")]
+    #[ts(type = "number | null")]
     pub deleted_at: Option<i64>,
 }
 

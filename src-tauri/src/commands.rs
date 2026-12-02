@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+
 use hivecast_ipc::{
     ActiveTask, AddRoomResult, AppInfo, BurnOptions, BurnPreflight, CredentialInfo, DanmakuMessage,
     DanmakuProfile, DouyinFollow, DouyinFollowingPage, DouyinPoolAddResult, DouyuFollowingPage,
@@ -25,7 +28,9 @@ use crate::stream::demo;
 
 #[tauri::command]
 pub async fn app_info(state: State<'_, AppState>) -> Result<AppInfo, AppError> {
-    Ok(state.info.clone())
+    let mut info = state.info.clone();
+    info.ffmpeg_path = crate::ffmpeg::path_string();
+    Ok(info)
 }
 
 /// 在系统文件管理器中打开应用数据目录（含数据库与凭据配置）。
@@ -1437,6 +1442,20 @@ fn session_file(state: &AppState, session_id: &str) -> Result<RecordSession, App
         .ok_or_else(|| AppError::Internal("录像不存在".into()))
 }
 
+/// 删除/删源/保留策略前确认没有正在读写的烧录或后处理任务。
+/// 仅看 `status == recording` 不够：烧录是独立任务，session 早已 finished。
+fn ensure_session_idle(session: &RecordSession) -> Result<(), AppError> {
+    if session.burn_state == "running" {
+        return Err(AppError::User("这段正在烧录，先取消烧录再操作".into()));
+    }
+    if crate::post::session_active(&session.id) {
+        return Err(AppError::User(
+            "这段还有后处理任务在运行，先取消再操作".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn file_label(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -1544,6 +1563,7 @@ fn burn_source_path(session: &RecordSession) -> Result<PathBuf, &'static str> {
     session
         .source_path
         .as_deref()
+        .filter(|_| !session.source_deleted)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute() && path.is_file())
         .or_else(|| {
@@ -1554,6 +1574,21 @@ fn burn_source_path(session: &RecordSession) -> Result<PathBuf, &'static str> {
                 .filter(|path| path.is_absolute() && path.is_file())
         })
         .ok_or("no_source")
+}
+
+/// 烧录用 JSONL：优先数据库登记的 danmaku_path，旧录像才回退到源文件同 stem。
+/// 只接受非空文件，避免 0 字节占位直接进入烧录。
+fn burn_jsonl_path(session: &RecordSession, source: &Path) -> Option<PathBuf> {
+    session
+        .danmaku_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|path| path.is_file() && std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0))
+        .or_else(|| {
+            let fallback = source.with_extension("jsonl");
+            (fallback.is_file() && std::fs::metadata(&fallback).is_ok_and(|meta| meta.len() > 0))
+                .then_some(fallback)
+        })
 }
 
 /// 烧录预检：弹窗打开/参数变化时调用，返回目标文件、磁盘、libass 与阻塞原因。
@@ -1567,7 +1602,6 @@ pub async fn session_burn_preflight(
     let settings = crate::settings::load(&state.db);
     let defaults = crate::settings::burn_options(&settings);
     let selected = options.unwrap_or_else(|| defaults.clone()).sanitized();
-    let last_options = state.db.session_burn_options(&session_id)?;
     // libass 探测要启动 ffmpeg 子进程；放 blocking 线程，不能卡住 Tauri runtime。
     let libass_ready = tokio::task::spawn_blocking(crate::ffmpeg::supports_ass_filter)
         .await
@@ -1588,8 +1622,6 @@ pub async fn session_burn_preflight(
         audio_copy_ok: false,
         blocked_code: None,
         blocked_detail: None,
-        defaults,
-        last_options,
     };
     if session.status == "recording" {
         preflight.blocked_code = Some("recording".into());
@@ -1612,7 +1644,7 @@ pub async fn session_burn_preflight(
     preflight.free_bytes = source
         .parent()
         .and_then(|parent| fs4::available_space(parent).ok());
-    if !source.with_extension("jsonl").is_file() {
+    if burn_jsonl_path(&session, &source).is_none() {
         preflight.blocked_code = Some("no_jsonl".into());
         return Ok(preflight);
     }
@@ -1629,9 +1661,18 @@ pub async fn session_burn_preflight(
     preflight.height = info.height;
     preflight.has_video = info.has_video;
     preflight.audio_codec = info.audio_codec.clone();
-    preflight.audio_copy_ok = info.audio_codec.as_deref() == Some("aac");
-    preflight.estimated_ms =
-        crate::post::burn_estimated_ms(info.duration_ms, &selected.preset, &selected.resolution);
+    // 无音轨时 copy 没有可复制的流，按可用处理；只有明确非 AAC 才拦截。
+    preflight.audio_copy_ok = info
+        .audio_codec
+        .as_deref()
+        .is_none_or(|codec| codec == "aac");
+    preflight.estimated_ms = crate::post::burn_estimated_ms_for(
+        info.duration_ms,
+        &selected.preset,
+        &selected.resolution,
+        info.width,
+        info.height,
+    );
     if !info.has_video {
         preflight.blocked_code = Some("no_video".into());
     } else if !preflight.libass_ready {
@@ -1647,6 +1688,31 @@ pub async fn session_burn_preflight(
     Ok(preflight)
 }
 
+fn active_burns() -> &'static Mutex<HashSet<String>> {
+    static ACTIVE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct BurnGuard(String);
+
+impl Drop for BurnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = active_burns().lock() {
+            guard.remove(&self.0);
+        }
+    }
+}
+
+fn try_begin_burn(session_id: &str) -> Option<BurnGuard> {
+    let mut guard = active_burns()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !guard.insert(session_id.to_string()) {
+        return None;
+    }
+    Some(BurnGuard(session_id.to_string()))
+}
+
 /// 手动烧录弹幕：从源封装重新编码，生成独立的 `*.danmaku.mp4` 派生版本。
 /// 主文件、源封装与后处理状态保持不变；失败/取消只写 burn_state。
 #[allow(clippy::too_many_arguments)]
@@ -1658,6 +1724,42 @@ async fn run_burn_session(
     selected: BurnOptions,
     task_id: &str,
 ) -> Result<PostResult, AppError> {
+    let _burn_guard = try_begin_burn(&session.id)
+        .ok_or_else(|| AppError::User("这段正在烧录，请等当前任务结束或先取消".into()))?;
+    // 后端入口再预检一次：即使绕过 UI（直接 IPC / burnConfirm=false 旧路径），
+    // 也不要把纯音频、缺 libass、非 AAC copy、低磁盘写成永久 failed 卡。
+    if !crate::ffmpeg::supports_ass_filter() {
+        return Err(AppError::User(
+            "当前 ffmpeg 缺少 ass/libass 滤镜，无法烧录".into(),
+        ));
+    }
+    let info = crate::post::probe_burn_source(source)
+        .await
+        .map_err(|err| AppError::User(format!("读取源文件媒体信息失败：{err}")))?;
+    if !info.has_video {
+        return Err(AppError::User("源文件没有视频流，无法烧录".into()));
+    }
+    if selected.audio == "copy"
+        && info
+            .audio_codec
+            .as_deref()
+            .is_some_and(|codec| codec != "aac")
+    {
+        return Err(AppError::User(
+            "源音频不是 AAC，不能直接复制；请改用 AAC 192k/128k 或移除音频".into(),
+        ));
+    }
+    let source_size = std::fs::metadata(source)
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    let required = crate::post::burn_required_bytes(source_size);
+    if source
+        .parent()
+        .and_then(|parent| fs4::available_space(parent).ok())
+        .is_some_and(|free| free < required)
+    {
+        return Err(AppError::User("磁盘剩余空间不足，无法开始烧录".into()));
+    }
     let settings = crate::settings::load(&state.db);
     let mut cfg = crate::post::PostConfig::from_settings(&settings);
     cfg.mode = crate::settings::POST_MODE_BURN.to_string();
@@ -1727,9 +1829,14 @@ pub async fn session_burn_danmaku(
     if session.status == "recording" {
         return Err(AppError::User("这段还在录制，先停下再烧录".into()));
     }
+    if session.burn_state == "running" {
+        return Err(AppError::User(
+            "这段正在烧录，请等当前任务结束或先取消".into(),
+        ));
+    }
     let source = burn_source_path(&session)
         .map_err(|_| AppError::User("这段录像没有可烧录的源文件".into()))?;
-    if !source.with_extension("jsonl").is_file() {
+    if burn_jsonl_path(&session, &source).is_none() {
         return Err(AppError::User("这段录像没有弹幕文件，无法烧录".into()));
     }
     let settings = crate::settings::load(&state.db);
@@ -1759,7 +1866,7 @@ pub async fn session_burn_retry(
     }
     let source = burn_source_path(&session)
         .map_err(|_| AppError::User("这段录像没有可烧录的源文件".into()))?;
-    if !source.with_extension("jsonl").is_file() {
+    if burn_jsonl_path(&session, &source).is_none() {
         return Err(AppError::User("这段录像没有弹幕文件，无法烧录".into()));
     }
     let settings = crate::settings::load(&state.db);
@@ -1879,7 +1986,7 @@ pub async fn post_retry(
             keep_source.as_deref(),
             &mode,
             &outcome.state,
-            false,
+            session.source_deleted,
             None,
         )?;
     } else {
@@ -1891,7 +1998,7 @@ pub async fn post_retry(
             session.source_path.as_deref(),
             &mode,
             &outcome.state,
-            false,
+            session.source_deleted,
             outcome.error.as_deref(),
         )?;
     }
@@ -1932,6 +2039,7 @@ pub async fn media_delete_source(
     if session.status == "recording" {
         return Err(AppError::User("这段还在录制，先停下再删源".into()));
     }
+    ensure_session_idle(&session)?;
     let Some(main) = session.file_path.as_deref() else {
         return Err(AppError::User("这段录像没有主文件".into()));
     };
@@ -1953,7 +2061,10 @@ pub async fn media_delete_source(
     crate::post::validate_media(std::path::Path::new(main))
         .await
         .map_err(|err| AppError::User(format!("主文件校验未通过，不能删除源封装：{err}")))?;
-    state.local.stop(&session_id).await;
+    state
+        .local
+        .stop_variant(&session_id, crate::local::PlaybackVariant::Source)
+        .await;
     crate::post::trash(std::path::Path::new(source)).map_err(AppError::Internal)?;
     state.db.set_source_deleted(&session_id, true)?;
     tracing::info!(target: "hivecast_lib::commands", session_id = %session_id, source, "已把源封装移入回收站");
@@ -2234,7 +2345,8 @@ async fn execute_merge(
         total_ms,
     });
     let merged = postprocess::merge(&plan.files, expected, progress.as_ref()).await?;
-    let danmaku = merge_danmaku_files(&sources, &merged.path);
+    let auto_ass = crate::settings::load(db).record_danmaku_auto_ass;
+    let danmaku = merge_danmaku_files(&sources, &merged.path, auto_ass);
     let session = merged_session(
         plan.room_id.as_deref().unwrap_or_default(),
         &merged,
@@ -2314,16 +2426,22 @@ fn count_lines(path: &std::path::Path) -> i64 {
 
 /// 合并成功后把各段 JSONL 拼成一条，并导出同名 ASS。
 /// 弹幕失败只记日志，不影响已经成功的视频合并。
-fn merge_danmaku_files(sources: &[postprocess::DanmakuSource], merged: &str) -> Option<PathBuf> {
+fn merge_danmaku_files(
+    sources: &[postprocess::DanmakuSource],
+    merged: &str,
+    export_ass: bool,
+) -> Option<PathBuf> {
     let path = std::path::Path::new(merged);
     match postprocess::merge_danmaku(sources, path) {
         Ok(Some(jsonl)) => {
-            match postprocess::write_danmaku_ass(&jsonl, true) {
-                Ok(result) => {
-                    tracing::info!(target: "hivecast_lib::commands", ass = %result.path, "合并弹幕字幕完成")
-                }
-                Err(err) => {
-                    tracing::warn!(target: "hivecast_lib::commands", %err, "合并弹幕转 ASS 失败")
+            if export_ass {
+                match postprocess::write_danmaku_ass(&jsonl, true) {
+                    Ok(result) => {
+                        tracing::info!(target: "hivecast_lib::commands", ass = %result.path, "合并弹幕字幕完成")
+                    }
+                    Err(err) => {
+                        tracing::warn!(target: "hivecast_lib::commands", %err, "合并弹幕转 ASS 失败")
+                    }
                 }
             }
             Some(jsonl)
@@ -3986,13 +4104,33 @@ pub async fn session_export_danmaku(
     let session = session_file(&state, &session_id)?;
     let path = session
         .danmaku_path
+        .clone()
         .filter(|path| Path::new(path).is_absolute() && Path::new(path).is_file())
         .ok_or_else(|| AppError::User("这段录像没有弹幕文件".into()))?;
-    let _job = state
-        .jobs
-        .begin("danmaku", file_label(&PathBuf::from(&path)), None);
+    let job = state.jobs.begin_for(
+        "danmaku",
+        file_label(&PathBuf::from(&path)),
+        None,
+        Some(session_id.clone()),
+        Some(session.room_id.clone()),
+    );
     tracing::info!(target: "hivecast_lib::commands", session_id = %session_id, file = %path, "导出弹幕为 ASS");
-    postprocess::danmaku_to_ass(std::path::Path::new(&path))
+    let track = PathBuf::from(path);
+    // 大 JSONL 的解析/落盘不能占住 Tokio worker；同时让任务中心拿到真实
+    // room/session 归属，失败也写 failed 而不是靠 Drop 默认 done。
+    let result = tokio::task::spawn_blocking(move || postprocess::danmaku_to_ass(&track))
+        .await
+        .map_err(|err| AppError::Internal(format!("导出 ASS 任务失败：{err}")))?;
+    match result {
+        Ok(result) => {
+            job.finish("done", None);
+            Ok(result)
+        }
+        Err(err) => {
+            job.finish("failed", Some(&err.to_string()));
+            Err(err)
+        }
+    }
 }
 
 /// 读取一段录像的弹幕 JSONL，供媒体库按视频进度回放。
@@ -4132,6 +4270,7 @@ pub async fn media_delete(
     if session.status == "recording" {
         return Err(AppError::User("这段还在录制，先停下再删除".into()));
     }
+    ensure_session_idle(&session)?;
     // 分割录像是一个整体：单删首段会把其余片段的 group_id 指向不存在的行。
     if state.db.session_group_size(&session_id)? > 1 {
         return Err(AppError::User("这段录像包含多个片段，请删除整场".into()));
@@ -4164,6 +4303,15 @@ pub async fn media_delete_group(
     }
     if sessions.iter().any(|session| session.status == "recording") {
         return Err(AppError::User("这场直播还在录制，先停下再删除".into()));
+    }
+    if let Some(busy) = sessions
+        .iter()
+        .find(|session| session.burn_state == "running" || crate::post::session_active(&session.id))
+    {
+        return Err(AppError::User(format!(
+            "片段 {} 还有烧录或后处理在运行，先取消再删除",
+            busy.id
+        )));
     }
 
     let mut removed = 0u32;
@@ -4274,6 +4422,19 @@ pub async fn media_stop(state: State<'_, AppState>, session_id: String) -> Resul
     Ok(())
 }
 
+/// 只停一个播放版本；切换主文件/源封装/烧录版时不能把刚打开的新版本一起停掉。
+#[tauri::command]
+pub async fn media_stop_variant(
+    state: State<'_, AppState>,
+    session_id: String,
+    variant: String,
+) -> Result<(), AppError> {
+    let variant = crate::local::PlaybackVariant::parse(Some(&variant), None);
+    tracing::debug!(target: "hivecast_lib::commands", session_id = %session_id, variant = ?variant, "停止本地回放版本");
+    state.local.stop_variant(&session_id, variant).await;
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 fn reveal_in_file_manager(path: &std::path::Path) -> Result<(), AppError> {
     std::process::Command::new("open")
@@ -4311,12 +4472,14 @@ pub fn task_center(
     state: State<'_, AppState>,
     history: Option<usize>,
 ) -> Result<TaskCenter, AppError> {
+    // 运行期安装/切换 ffmpeg 后，任务中心的告警要立刻消失，不能等重启。
+    let ffmpeg_path = crate::ffmpeg::path_string();
     crate::task_center::build(
         &state.db,
         &state.recorder,
         &state.jobs,
         &state.monitor_status,
-        state.info.ffmpeg_path.as_deref(),
+        ffmpeg_path.as_deref(),
         &state.media_root,
         history.unwrap_or(100),
     )

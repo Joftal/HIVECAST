@@ -25,6 +25,7 @@ import {
   type TrashInfo,
 } from "../../lib/ipc";
 import { Button, Segmented, Switch, cx } from "../../components/ui/Controls";
+import CrfInput from "../../components/ui/CrfInput";
 import { ButtonGroup } from "../../components/arc/button-group/button-group";
 import { useNotify } from "../../lib/notify";
 import { SearchField } from "../../components/arc/search-field/search-field";
@@ -849,11 +850,11 @@ export default function SettingsView({
             tip={t("settings.sectionDanmakuLookDesc")}
           >
             <div className="p-4">
-              <div className="mx-auto w-full max-w-[360px]">
-                <DanmakuSettingsPanel scope="global" />
+              <div className="w-full">
+                <DanmakuSettingsPanel scope="global" embedded />
               </div>
               <p className="mt-3 text-center text-[11px] leading-5 text-faint">
-                {t("settings.danmakuLookHint")}
+                {t("settings.danmakuLookHint")} · {t("settings.danmakuImmediateSave")}
               </p>
             </div>
           </Section>
@@ -1237,19 +1238,11 @@ export default function SettingsView({
             >
               <div className="flex items-center gap-2">
                 <div className="w-[88px]">
-                  <input
-                    type="number"
+                  <CrfInput
+                    value={settings.burnCrf}
                     min={BURN_CRF_MIN}
                     max={BURN_CRF_MAX}
-                    step={1}
-                    value={settings.burnCrf}
-                    onChange={(event) => {
-                      // 清空输入框时保留原值，避免 UI 瞬时显示 0 而保存时被夹到 18。
-                      if (event.target.value.trim() === "") return;
-                      const next = Number(event.target.value);
-                      if (!Number.isFinite(next)) return;
-                      patch({ burnCrf: Math.round(next) });
-                    }}
+                    onChange={(burnCrf) => patch({ burnCrf })}
                     className={FIELD + " font-mono tabular-nums"}
                   />
                 </div>

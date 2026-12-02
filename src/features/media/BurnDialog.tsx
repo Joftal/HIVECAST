@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Controls";
+import CrfInput from "../../components/ui/CrfInput";
 import { SelectMenu } from "../../components/ui/SelectMenu";
 import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
 import { sessionBurnPreflight, type BurnOptions, type BurnPreflight, type MediaItem, type Settings } from "../../lib/ipc";
@@ -45,12 +46,10 @@ function resolutionText(width: number | null, height: number | null): string {
   return width && height ? `${width}×${height}` : "—";
 }
 
-function blockKey(code: string | null): string | null {
+export function burnBlockKey(code: string | null): string | null {
   switch (code) {
     case "no_source":
       return "burn.blockNoSource";
-    case "already_burned":
-      return "burn.blockAlreadyBurned";
     case "recording":
       return "burn.blockRecording";
     case "no_jsonl":
@@ -128,7 +127,7 @@ export default function BurnDialog({
   }, [open, item, options]);
 
   const blocked = preflight?.blockedCode ?? null;
-  const blockedKey = blockKey(blocked);
+  const blockedKey = burnBlockKey(blocked);
   const canStart = Boolean(item && preflight && !loading && !failed && !blocked);
   const resolution = preflight ? resolutionText(preflight.width, preflight.height) : "—";
   const audioOptions = BURN_AUDIO_OPTIONS.map((option) => ({
@@ -200,20 +199,12 @@ export default function BurnDialog({
               <div className="space-y-1.5">
                 <span className="block text-[11px] text-muted">{t("burn.crf")}</span>
                 <div className="flex items-center gap-2">
-                  <input
-                    type="number"
+                  <CrfInput
+                    value={options.crf}
                     min={BURN_CRF_MIN}
                     max={BURN_CRF_MAX}
-                    step={1}
-                    value={options.crf}
-                    aria-label={t("burn.crf")}
-                    onChange={(event) => {
-                      // 清空输入框时不要立刻变成 0；保留原值，等用户输入合法数字。
-                      if (event.target.value.trim() === "") return;
-                      const next = Number(event.target.value);
-                      if (!Number.isFinite(next)) return;
-                      setOptions((current) => ({ ...current, crf: Math.round(next) }));
-                    }}
+                    ariaLabel={t("burn.crf")}
+                    onChange={(crf) => setOptions((current) => ({ ...current, crf }))}
                     className="focus-ring h-9 w-[92px] rounded-[7px] border border-line bg-surface px-3 font-mono text-[12.5px] tabular-nums text-ink"
                   />
                   <span className="text-[10.5px] text-faint">{BURN_CRF_MIN}–{BURN_CRF_MAX}</span>

@@ -51,6 +51,15 @@
   --c-ok: #0e9f5f;
   --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.05), 0 10px 28px -18px rgba(16, 24, 40, 0.22);
   --shadow-pop: 0 2px 6px rgba(16, 24, 40, 0.06), 0 18px 46px -20px rgba(16, 24, 40, 0.3);
+  /* 嵌入设置页的弹幕面板用它把“视频深色玻璃”还原成页面语义色。 */
+  --app-surface: var(--c-surface);
+  --app-raised: var(--c-raised);
+  --app-line: var(--c-line);
+  --app-line-strong: var(--c-line-strong);
+  --app-ink: var(--c-ink);
+  --app-ink-soft: var(--c-ink-soft);
+  --app-muted: var(--c-muted);
+  --app-accent-text: var(--c-accent-text);
 }
 
 [data-theme="dark"] {
@@ -75,6 +84,15 @@
   --c-ok: #3dd68c;
   --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
   --shadow-pop: 0 2px 8px rgba(0, 0, 0, 0.5), 0 24px 60px -24px rgba(0, 0, 0, 0.85);
+  /* 嵌入设置页的弹幕面板用它把“视频深色玻璃”还原成页面语义色。 */
+  --app-surface: var(--c-surface);
+  --app-raised: var(--c-raised);
+  --app-line: var(--c-line);
+  --app-line-strong: var(--c-line-strong);
+  --app-ink: var(--c-ink);
+  --app-ink-soft: var(--c-ink-soft);
+  --app-muted: var(--c-muted);
+  --app-accent-text: var(--c-accent-text);
 }
 
 

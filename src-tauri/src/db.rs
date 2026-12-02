@@ -1306,20 +1306,43 @@ impl Db {
             params![id, burn_path],
         )
         .map_err(db_err)?;
+        // 只保留最新烧录版为 role=burn；旧产物降级为 derived，文件清单里
+        // 不会出现多个“烧录版”条目，但仍计入容量/删除/保留策略。
+        conn.execute(
+            "UPDATE media_file SET role = 'derived'
+              WHERE session_id = ?1 AND role = 'burn' AND path <> ?2",
+            params![id, burn_path],
+        )
+        .map_err(db_err)?;
         upsert_media_file(&conn, id, burn_path, "burn", "present", now_ts()).map_err(db_err)?;
         conn.commit().map_err(db_err)
     }
 
-    /// 启动时把上次进程中断的烧录标成失败；主文件不受影响。
+    /// 启动时把上次进程中断的烧录收口；主文件不受影响。
+    ///
+    /// 退出流程可能已经把任务写成 cancelled，但命令层来不及写回 burn_state；
+    /// 先按任务历史恢复成 cancelled，再兜底 failed，避免用户看到“中断失败”。
     pub fn recover_interrupted_burns(&self) -> Result<usize, AppError> {
-        self.lock()
+        let conn = self.lock();
+        let cancelled = conn
+            .execute(
+                "UPDATE record_session
+                    SET burn_state = 'cancelled', burn_error = '上次烧录已取消'
+                  WHERE burn_state = 'running'
+                    AND id IN (SELECT session_id FROM task_history
+                                WHERE kind = 'burn' AND state = 'cancelled')",
+                [],
+            )
+            .map_err(db_err)?;
+        let failed = conn
             .execute(
                 "UPDATE record_session
                     SET burn_state = 'failed', burn_error = '上次烧录被中断'
                   WHERE burn_state = 'running'",
                 [],
             )
-            .map_err(db_err)
+            .map_err(db_err)?;
+        Ok(cancelled + failed)
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<RecordSession>, AppError> {
@@ -1924,6 +1947,8 @@ impl Db {
                         started_at
                    FROM record_session
                   WHERE file_path IS NOT NULL AND file_path <> '' AND status <> 'recording'
+                    AND burn_state <> 'running'
+                    AND post_state NOT IN ('recording','sealed','posting','validating','committing')
                     AND COALESCE(group_id,id) NOT IN (SELECT COALESCE(group_id,id)
                         FROM record_session WHERE status = 'recording' OR split_manifest IS NOT NULL)
                   ORDER BY started_at DESC",
@@ -2454,6 +2479,7 @@ impl Db {
     fn media_paths(conn: &Connection) -> Result<Vec<Option<String>>, AppError> {
         let mut q = conn.prepare("SELECT file_path FROM record_session UNION SELECT source_path FROM record_session
                 UNION SELECT danmaku_path FROM record_session UNION SELECT split_manifest FROM record_session
+                UNION SELECT burn_path FROM record_session
                 UNION SELECT path FROM media_file").map_err(db_err)?;
         let rows = q
             .query_map([], |row| row.get::<_, Option<String>>(0))
@@ -2550,7 +2576,13 @@ impl Db {
         located: &Path,
     ) -> Result<(), AppError> {
         let new = located.to_string_lossy();
-        for column in ["file_path", "source_path", "danmaku_path", "split_manifest"] {
+        for column in [
+            "file_path",
+            "source_path",
+            "danmaku_path",
+            "split_manifest",
+            "burn_path",
+        ] {
             tx.execute(
                 &format!("UPDATE record_session SET {column}=?1 WHERE {column}=?2"),
                 params![new, old],
@@ -5287,6 +5319,41 @@ mod tests {
     }
 
     #[test]
+    fn repeated_burn_demotes_old_media_file_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("live.mp4");
+        let source = dir.path().join("live.flv");
+        let first = dir.path().join("live.danmaku.mp4");
+        let second = dir.path().join("live.danmaku.1.mp4");
+        for path in [&main, &source, &first, &second] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        let db = Db::open(&dir.path().join("test.db")).unwrap();
+        db.exec_batch_for_test(&format!(
+            "INSERT INTO room (id, platform, room_key, canonical_url, host_name, title, created_at, updated_at)
+             VALUES ('r', 'bilibili', '1', 'https://live.bilibili.com/1', '主播', '房间', 0, 0);
+             INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size, duration_ms, source_path, post_mode, post_state)
+             VALUES ('s', 'r', 1, 'finished', '{}', 1, 1000, '{}', 'source', 'done');",
+            main.display(),
+            source.display()
+        ))
+        .unwrap();
+
+        db.finish_session_burn("s", &first.display().to_string())
+            .unwrap();
+        db.finish_session_burn("s", &second.display().to_string())
+            .unwrap();
+
+        let files = db.media_files("s").unwrap();
+        let burns: Vec<_> = files.iter().filter(|file| file.role == "burn").collect();
+        assert_eq!(burns.len(), 1, "只保留最新烧录版为 burn");
+        assert_eq!(burns[0].path, second.to_string_lossy());
+        assert!(files
+            .iter()
+            .any(|file| file.path == first.to_string_lossy() && file.role == "derived"));
+    }
+
+    #[test]
     fn failed_burn_keeps_previous_burn_and_post_state() {
         let db = Db::open(Path::new(":memory:")).unwrap();
         db.exec_batch_for_test(
@@ -5306,6 +5373,25 @@ mod tests {
         assert_eq!(session.burn_path.as_deref(), Some("/tmp/old.danmaku.mp4"));
         assert_eq!(session.burn_state, "failed");
         assert_eq!(session.burn_error.as_deref(), Some("ffmpeg 失败"));
+    }
+
+    #[test]
+    fn cancelled_burn_task_wins_over_interrupted_fallback() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        db.exec_batch_for_test(
+            "INSERT INTO room (id, platform, room_key, canonical_url, host_name, title, created_at, updated_at)
+             VALUES ('r', 'bilibili', '1', 'https://live.bilibili.com/1', '主播', '房间', 0, 0);
+             INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size, duration_ms, burn_state)
+             VALUES ('s', 'r', 1, 'finished', '/tmp/main.mp4', 1, 1000, 'running');
+             INSERT INTO task_history (id, kind, title, state, started_at, session_id)
+             VALUES ('manual:burn:s', 'burn', '烧录', 'cancelled', 1, 's');",
+        )
+        .unwrap();
+
+        assert_eq!(db.recover_interrupted_burns().unwrap(), 1);
+        let session = db.get_session("s").unwrap().unwrap();
+        assert_eq!(session.burn_state, "cancelled");
+        assert_eq!(session.burn_error.as_deref(), Some("上次烧录已取消"));
     }
 
     #[test]
@@ -5346,8 +5432,8 @@ mod tests {
                 VALUES('r','test','1','test',1,1)",
             )
             .unwrap();
-            conn.execute("INSERT INTO record_session(id,room_id,started_at,status,file_path,source_path,danmaku_path)
-                VALUES('s','r',1,'finished',?1,?2,?3)",params![old.join("Recording/clip.mp4").to_string_lossy(),outside.to_string_lossy(),old.join("Recording/chat.jsonl").to_string_lossy()]).unwrap();
+            conn.execute("INSERT INTO record_session(id,room_id,started_at,status,file_path,source_path,danmaku_path,burn_path)
+                VALUES('s','r',1,'finished',?1,?2,?3,?4)",params![old.join("Recording/clip.mp4").to_string_lossy(),outside.to_string_lossy(),old.join("Recording/chat.jsonl").to_string_lossy(),old.join("Recording/clip.danmaku.mp4").to_string_lossy()]).unwrap();
         }
         db.backfill_media_files().unwrap();
         db.relocate_portable_library(&new).unwrap();
@@ -5361,11 +5447,21 @@ mod tests {
         for path in [
             new.join("Recording/clip.mp4"),
             new.join("Recording/chat.jsonl"),
+            new.join("Recording/clip.danmaku.mp4"),
             outside,
         ] {
             assert!(paths.contains(&path));
         }
         assert!(!paths.iter().any(|p| p.starts_with(&old)));
+        assert_eq!(
+            db.get_session("s")
+                .unwrap()
+                .unwrap()
+                .burn_path
+                .as_deref()
+                .map(std::path::Path::new),
+            Some(new.join("Recording/clip.danmaku.mp4").as_path())
+        );
         assert_eq!(
             db.get_setting(crate::settings::KEY_MEDIA_ROOT)
                 .unwrap()

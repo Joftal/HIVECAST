@@ -3,4 +3,4 @@
 /**
  * 监控排期快照：详情抽屉显示下次检查、退避与失败计数。
  */
-export type MonitorStatus = { roomId: string, nextCheckInSecs: number, inflight: boolean, backoff: boolean, throttleStreak: number, errorCount: number, lastCheckedAt: number, lastOutcome: string | null, };
+export type MonitorStatus = { roomId: string, nextCheckInSecs: number, inflight: boolean, backoff: boolean, throttleStreak: number, errorCount: number, lastCheckedAt: number | null, lastOutcome: string | null, };

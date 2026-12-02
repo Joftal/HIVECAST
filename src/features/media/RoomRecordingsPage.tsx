@@ -10,7 +10,7 @@ import EmptyArt from "../../components/ui/EmptyArt";
 import { useNotify } from "../../lib/notify";
 import { useDanmakuPrefs } from "../../lib/danmakuPrefs";
 import { burnOptionsFromSettings } from "../../lib/burnOptions";
-import BurnDialog from "./BurnDialog";
+import BurnDialog, { burnBlockKey } from "./BurnDialog";
 import { PageBody, PageChip, PageHeader, PageSearch, PageShell, PageToolbar } from "../../components/ui/PageShell";
 import {
   isTauri,
@@ -25,6 +25,7 @@ import {
   mediaRevealFile,
   mediaRevealSource,
   mediaStop,
+  mediaStopVariant,
   onMediaChanged,
   settingsGet,
   onMediaThumb,
@@ -32,6 +33,7 @@ import {
   postCancel,
   postRetry,
   sessionBurnDanmaku,
+  sessionBurnPreflight,
   sessionBurnRetry,
   sessionExportDanmaku,
   sessionRemux,
@@ -60,11 +62,6 @@ const FILE_ROLE: Record<string, string> = {
   burn: "media.burnFile",
   derived: "media.derivedFile",
 };
-
-/** 烧录产物固定命名为 foo.danmaku.mp4 / foo.danmaku.1.mp4。 */
-export function isBurnedMainPath(path: string | null | undefined): boolean {
-  return !!path && /\.danmaku(?:\.\d+)?\.mp4$/i.test(path);
-}
 
 const VARIANT_LABEL: Record<PlaybackVariant, string> = {
   main: "media.mainFile",
@@ -433,22 +430,25 @@ export default function RoomRecordingsPage({
 
   useEffect(() => {
     const item = playing?.item;
-    const offset = playing?.playback.offsetMs ?? 0;
+    const position =
+      (playing?.playback.startMs ?? 0) + (playing?.playback.offsetMs ?? 0);
     danmakuSeqRef.current += 1;
     danmakuLoadingRef.current = false;
-    setPlayPosition(offset);
+    setPlayPosition(position);
     setDanmakuTrack(null);
     setDanmakuWindow(null);
     if (!item?.danmakuPath) {
       setDanmakuLoading(false);
       return;
     }
-    loadDanmakuWindow(item, offset);
+    loadDanmakuWindow(item, position);
   }, [playing?.item.id, playing?.item.danmakuPath, loadDanmakuWindow]);
 
   useEffect(() => {
-    if (playing) setPlayPosition(playing.playback.offsetMs);
-  }, [playing?.playback.offsetMs]);
+    if (playing) {
+      setPlayPosition(playing.playback.startMs + playing.playback.offsetMs);
+    }
+  }, [playing?.playback.startMs, playing?.playback.offsetMs]);
 
   useEffect(() => {
     if (!playing) return;
@@ -708,7 +708,11 @@ export default function RoomRecordingsPage({
 
   const playingPostJob = playing ? postJobs[playing.item.id] : undefined;
   // 烧录版把弹幕烧进画面；只有这个独立版本关闭 Canvas 叠加。
-  const burnedVariant = playing?.variant === "burn";
+  // 旧模型曾把 *.danmaku.mp4 写进 file_path 且 burn_path 为空：这里做一次
+  // 只读防御，避免旧开发库出现“视频内字幕 + Canvas 叠加”双份弹幕。
+  const legacyBurnedMain =
+    playing?.variant === "main" && /\.danmaku(?:\.\d+)?\.mp4$/i.test(playing.item.path);
+  const burnedVariant = playing?.variant === "burn" || legacyBurnedMain;
   const canRetryPost = Boolean(
     playing && (playing.item.postState === "failed" || playing.item.postState === "cancelled"),
   );
@@ -778,23 +782,26 @@ export default function RoomRecordingsPage({
     }
   };
 
-  // 同一个抽屉里切主文件/源封装/烧录版：先停旧变体，再按新变体起播。
+  // 同一个抽屉里切主文件/源封装/烧录版：先打开目标变体，成功后再停旧变体；
+  // 目标文件缺失时保留当前画面，不能把用户正在看的流先拆掉。
   const switchVariant = async (variant: PlaybackVariant) => {
     if (!playing || playing.variant === variant) return;
     const item = playing.item;
+    const previousVariant = playing.variant;
+    const positionMs = playPositionRef.current;
     setPlayBusy(item.id);
     setConfirmSourceDelete(false);
     const seq = ++playSeqRef.current;
     desiredPlayRef.current = { id: item.id, variant };
     try {
-      await stopPlayback(item.id);
-      const playback = await mediaPlay(item.id, null, variant);
+      const playback = await mediaPlay(item.id, Math.round(positionMs), variant);
       if (!acceptPlayback(item, variant, seq)) return;
       setPlaying({ item, playback, variant });
+      await mediaStopVariant(item.id, previousVariant).catch(() => undefined);
     } catch (err) {
       notify.error(err, t("media.playFailed"));
     } finally {
-      setPlayBusy(null);
+      if (seq === playSeqRef.current) setPlayBusy(null);
     }
   };
 
@@ -874,7 +881,33 @@ export default function RoomRecordingsPage({
   }, [hostId, burnDialogOpen]);
 
   const refreshAll = async () => {
-    return loadFiles(0);
+    const ok = await loadFiles(0);
+    if (!ok) return false;
+    const current = playingRef.current;
+    if (!current) return true;
+    // 列表刷新只取前 60 条；正在播第 61 条以后的录像时，必须单独补回
+    // 当前分组，否则播放器里的 hasBurn/burnState 和片段切换栏会失联。
+    try {
+      const clips = await mediaGroupClips(current.item.groupId || current.item.id);
+      const withThumbs = clips.map((clip) => ({
+        ...clip,
+        thumbnailUrl: clip.thumbnailUrl ?? thumbsRef.current[clip.id] ?? null,
+      }));
+      setItems((prev) => {
+        const byId = new Map(prev.map((item) => [item.id, item]));
+        for (const clip of withThumbs) byId.set(clip.id, clip);
+        return Array.from(byId.values());
+      });
+      const fresh = withThumbs.find((clip) => clip.id === current.item.id);
+      if (fresh) {
+        setPlaying((prev) =>
+          prev && prev.item.id === fresh.id ? { ...prev, item: fresh } : prev,
+        );
+      }
+    } catch {
+      // 当前分组补拉失败不应让整页刷新报错；下一次刷新会再试。
+    }
+    return true;
   };
 
   const refreshView = async () => {
@@ -883,7 +916,19 @@ export default function RoomRecordingsPage({
 
   const openBurn = (item: MediaItem) => {
     if (burnSettings && !burnSettings.burnConfirm) {
-      void postOne("burn", item, burnOptionsFromSettings(burnSettings));
+      const options = burnOptionsFromSettings(burnSettings);
+      // 跳过确认弹窗也必须先预检；否则纯音频/缺 libass/磁盘不足会直接写
+      // burn_state=failed，在媒体库留下永远重试不成功的失败卡。
+      void sessionBurnPreflight(item.id, options)
+        .then((preflight) => {
+          if (preflight.blockedCode) {
+            const key = burnBlockKey(preflight.blockedCode) ?? "burn.blockGeneric";
+            notify.error(t(key));
+            return;
+          }
+          void postOne("burn", item, options);
+        })
+        .catch((err) => notify.error(err));
       return;
     }
     setBurnItem(item);
@@ -1028,6 +1073,7 @@ export default function RoomRecordingsPage({
   };
 
   const removeOne = async (item: MediaItem) => {
+    if (busy) return;
     setBusy(item.id);
     try {
       // 片段不是独立录像：只删其中一段会让整场缺号。抽屉里的删除也按整场处理。
@@ -1221,8 +1267,15 @@ export default function RoomRecordingsPage({
                 return state === "queued" || state === "running";
               });
               const job = jobClip && postJobs[jobClip.id];
-              const retryable = item.postState === "failed" || item.postState === "cancelled";
-              const burnRetryable = item.burnState === "failed" || item.burnState === "cancelled";
+              const retryClip = group.clips.find(
+                (clip) => clip.postState === "failed" || clip.postState === "cancelled",
+              );
+              const burnRetryClip = group.clips.find(
+                (clip) => clip.burnState === "failed" || clip.burnState === "cancelled",
+              );
+              const retryable = Boolean(retryClip);
+              const burnRetryable = Boolean(burnRetryClip);
+              const groupHasBurn = group.clips.some((clip) => clip.hasBurn);
               const missingClips = Math.max(0, group.clipCount - group.clips.length);
               return (
                 <article
@@ -1281,27 +1334,28 @@ export default function RoomRecordingsPage({
                         {burnRetryable ? (
                           <button
                             type="button"
-                            onClick={() => void burnRetryOne(item)}
-                            title={item.burnError ?? undefined}
+                            onClick={() => burnRetryClip && void burnRetryOne(burnRetryClip)}
+                            title={burnRetryClip?.burnError ?? undefined}
                             className="focus-ring absolute left-2 top-[26px] z-10 rounded-[4px] bg-black/60 px-1.5 py-[3px] text-[10px] leading-none text-amber-200 backdrop-blur-[2px] hover:bg-black/80"
                           >
-                            {item.burnState === "cancelled"
+                            {burnRetryClip?.burnState === "cancelled"
                               ? t("media.burnCancelled")
                               : t("media.burnFailed")}{" "}
                             · {t("media.retryBurn")}
+                            {groupHasBurn ? " · " + t("media.hasBurn") : ""}
                           </button>
                         ) : null}
                         {retryable ? (
                           <button
                             type="button"
-                            onClick={() => void retryOne(item)}
-                            title={item.postError ?? undefined}
+                            onClick={() => retryClip && void retryOne(retryClip)}
+                            title={retryClip?.postError ?? undefined}
                             className={cx(
                               "focus-ring absolute left-2 z-10 rounded-[4px] bg-black/60 px-1.5 py-[3px] text-[10px] leading-none text-red-200 backdrop-blur-[2px] hover:bg-black/80",
                               burnRetryable ? "top-[46px]" : "top-[26px]",
                             )}
                           >
-                            {item.postState === "cancelled"
+                            {retryClip?.postState === "cancelled"
                               ? t("media.postCancelled")
                               : t("media.postFailed")}{" "}
                             · {t("media.retry")}
@@ -1314,9 +1368,7 @@ export default function RoomRecordingsPage({
                               : item.postMode === "custom"
                                 ? t("media.postCustom")
                                 : t("media.postSource")}
-                            {item.burnState === "done" && item.hasBurn
-                              ? " · " + t("media.hasBurn")
-                              : ""}
+                            {groupHasBurn ? " · " + t("media.hasBurn") : ""}
                             {item.sourceDeleted ? " · " + t("media.sourceDeleted") : ""}
                           </span>
                         ) : null}
@@ -1588,9 +1640,10 @@ export default function RoomRecordingsPage({
                         : undefined
                     }
                     overlay={
-                      danmakuTrack && danmakuTrack.length > 0 ? (
+                      danmakuTrack ? (
                         <div className="pointer-events-none absolute inset-0">
                           <DanmakuCanvas
+                            key={`${playing.item.id}:${playing.variant}`}
                             enabled={!burnedVariant && danmakuOn}
                             messages={danmakuTrack}
                             positionMs={playPosition}

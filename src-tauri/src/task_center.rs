@@ -456,7 +456,7 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
     let all_members_post_done = !group_members.is_empty() && post_done.len() == group_members.len();
     let all_members_burn_done = !group_members.is_empty() && burn_done.len() == group_members.len();
     draft.tasks.retain(|task| {
-        if !matches!(task.state.as_str(), "failed" | "interrupted") {
+        if !matches!(task.state.as_str(), "failed" | "interrupted" | "cancelled") {
             return true;
         }
         let (kind_done, all_done) = match task.kind.as_str() {
@@ -798,25 +798,34 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
             .iter()
             .any(|member| member.status != "finished");
 
+    // 任务中心“最近异常”按 Run 结束时间过滤 24 小时。对几天前旧录像的
+    // 烧录/后处理，结束时间必须取任务本身的完成时刻，否则失败会被藏掉。
+    let ended_at = if group_members
+        .iter()
+        .any(|member| member.status == "recording")
+    {
+        None
+    } else {
+        draft
+            .ended_at
+            .or_else(|| {
+                group_members
+                    .iter()
+                    .filter_map(|member| member.ended_at)
+                    .max()
+            })
+            .into_iter()
+            .chain(tasks.iter().filter_map(|task| task.finished_at))
+            .max()
+    };
+
     RunView {
         id: draft.id,
         room,
         state: state.into(),
         stage,
         started_at: draft.started_at,
-        ended_at: draft.ended_at.or_else(|| {
-            if group_members
-                .iter()
-                .any(|member| member.status == "recording")
-            {
-                None
-            } else {
-                group_members
-                    .iter()
-                    .filter_map(|member| member.ended_at)
-                    .max()
-            }
-        }),
+        ended_at,
         duration_ms,
         bytes: bytes.min(i64::MAX as u64) as i64,
         quality,
@@ -921,10 +930,10 @@ fn build_stages(
         !members.is_empty() && members.iter().all(|session| session.post_state == "done");
     let all_source =
         !members.is_empty() && members.iter().all(|session| session.post_mode == "source");
-    let post_state = if post_tasks.iter().any(|task| task.state == "failed") || member_post_failed {
-        "failed"
-    } else if post_tasks.iter().any(|task| is_active(task)) {
+    let post_state = if post_tasks.iter().any(|task| is_active(task)) {
         "active"
+    } else if post_tasks.iter().any(|task| task.state == "failed") || member_post_failed {
+        "failed"
     } else if post_tasks.iter().any(|task| task.state == "cancelled") {
         "cancelled"
     } else if !post_tasks.is_empty() && post_tasks.iter().all(|task| task.state == "done") {
@@ -1007,10 +1016,10 @@ fn build_stages(
             .any(|session| session.burn_state == "cancelled");
     let burn_done = burn_tasks.iter().any(|task| task.state == "done")
         || members.iter().any(|session| session.burn_state == "done");
-    let burn_state = if burn_failed {
-        "failed"
-    } else if burn_active {
+    let burn_state = if burn_active {
         "active"
+    } else if burn_failed {
+        "failed"
     } else if burn_cancelled {
         "cancelled"
     } else if burn_done {
@@ -1018,12 +1027,22 @@ fn build_stages(
     } else {
         "skipped"
     };
-    let burn_detail = session.and_then(|session| {
-        session
-            .burn_error
-            .clone()
-            .or_else(|| session.burn_path.clone())
-    });
+    let burn_detail = members
+        .iter()
+        .find_map(|session| {
+            session
+                .burn_error
+                .clone()
+                .or_else(|| session.burn_path.clone())
+        })
+        .or_else(|| {
+            session.and_then(|session| {
+                session
+                    .burn_error
+                    .clone()
+                    .or_else(|| session.burn_path.clone())
+            })
+        });
 
     let mut stages = vec![
         StageView {
@@ -2102,6 +2121,56 @@ mod tests {
         assert_eq!(burn.session_id.as_deref(), Some("session-1"));
         assert_eq!(burn.message.as_deref(), Some("上次烧录被中断"));
         assert_eq!(run.state, "failed");
+    }
+
+    #[test]
+    fn successful_burn_retry_removes_old_cancelled_task() {
+        let mut session = recorded_session("done");
+        session.burn_state = "done".into();
+        session.burn_path = Some("/tmp/a.danmaku.mp4".into());
+        let mut draft = draft(vec![
+            task("manual:burn:session-1", "burn", "cancelled", None),
+            task("manual:burn:session-1:retry", "burn", "done", None),
+        ]);
+        draft.session = Some(session);
+        let run = finish_run(draft, 300);
+
+        assert_eq!(run.state, "done");
+        assert!(run.tasks.iter().all(|task| task.state != "cancelled"));
+    }
+
+    #[test]
+    fn active_burn_retry_beats_old_failure_stage() {
+        let mut session = recorded_session("done");
+        session.burn_state = "running".into();
+        let mut draft = draft(vec![
+            task("manual:burn:session-1", "burn", "failed", None),
+            task("manual:burn:session-1:retry", "burn", "running", None),
+        ]);
+        draft.session = Some(session);
+        let run = finish_run(draft, 300);
+
+        let burn = run
+            .stages
+            .iter()
+            .find(|stage| stage.key == "burn")
+            .expect("应有烧录阶段");
+        assert_eq!(burn.state, "active");
+        assert_eq!(run.state, "running");
+    }
+
+    #[test]
+    fn burn_task_extends_old_run_ended_at() {
+        let mut session = recorded_session("done");
+        session.ended_at = Some(100);
+        let mut burn = task("manual:burn:session-1", "burn", "failed", None);
+        burn.finished_at = Some(10_000);
+        let mut draft = draft(vec![burn]);
+        draft.session = Some(session);
+        draft.ended_at = Some(100);
+        let run = finish_run(draft, 20_000);
+
+        assert_eq!(run.ended_at, Some(10_000));
     }
 
     #[test]

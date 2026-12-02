@@ -66,6 +66,8 @@ struct Active {
     key: String,
     dir: PathBuf,
     child: Child,
+    /// 打开时的实际文件；转封装/二次烧录后路径可能变化，命中缓存前必须比对。
+    path: PathBuf,
     start_ms: i64,
     window_ms: i64,
 }
@@ -116,7 +118,8 @@ impl LocalPlayer {
         let slot = format!("{session_id}:{}", variant.slot());
         let path = match variant {
             PlaybackVariant::Main => session.file_path.clone(),
-            PlaybackVariant::Source => session.source_path.clone(),
+            PlaybackVariant::Source if !session.source_deleted => session.source_path.clone(),
+            PlaybackVariant::Source => None,
             PlaybackVariant::Burn => session.burn_path.clone(),
         }
         .filter(|p| Path::new(p).is_absolute() && Path::new(p).is_file())
@@ -146,8 +149,9 @@ impl LocalPlayer {
         // 已经在放同一条、且目标位置在窗口内：复用现成的 HLS，别重复转封装。
         let stale = {
             let mut guard = self.current.lock().expect("本地回放状态被污染");
+            let wanted_path = PathBuf::from(&path);
             match guard.get(&slot) {
-                Some(active) if active.contains(wanted) => {
+                Some(active) if active.path == wanted_path && active.contains(wanted) => {
                     tracing::debug!(
                         session_id,
                         variant = variant.slot(),
@@ -200,10 +204,14 @@ impl LocalPlayer {
             AppError::from_io(err, &dir)
         })?;
 
-        let mut child = spawn_window(Path::new(&path), &dir, start_ms, window_ms).map_err(|err| {
-            tracing::warn!(session_id, file = %path, error = %err, "本地回放：启动 ffmpeg 失败");
-            err
-        })?;
+        let mut child = match spawn_window(Path::new(&path), &dir, start_ms, window_ms) {
+            Ok(child) => child,
+            Err(err) => {
+                tracing::warn!(session_id, file = %path, error = %err, "本地回放：启动 ffmpeg 失败");
+                let _ = tokio::fs::remove_dir_all(&dir).await;
+                return Err(err);
+            }
+        };
 
         // 等第一个分片落盘再交给播放器，否则 hls.js 会拿到 404 的 m3u8。
         let deadline = Instant::now() + READY_TIMEOUT;
@@ -243,7 +251,7 @@ impl LocalPlayer {
             tokio::time::sleep(Duration::from_millis(120)).await;
         }
 
-        let key = format!("play-{}", now_ms());
+        let key = format!("play-{}-{}", session_id, now_ms());
         self.server.register(&key, dir.clone());
         tracing::info!(
             session_id,
@@ -261,6 +269,7 @@ impl LocalPlayer {
                     key: key.clone(),
                     dir,
                     child,
+                    path: PathBuf::from(&path),
                     start_ms,
                     window_ms,
                 },
@@ -276,6 +285,20 @@ impl LocalPlayer {
             window_ms,
             wanted - start_ms,
         ))
+    }
+
+    /// 只停指定版本（删源时只停 source，不牵连正在播的 main/burn）。
+    pub async fn stop_variant(&self, session_id: &str, variant: PlaybackVariant) {
+        let _gate = self.gate.lock().await;
+        let key = format!("{session_id}:{}", variant.slot());
+        let removed = {
+            let mut guard = self.current.lock().expect("本地回放状态被污染");
+            guard.remove(&key)
+        };
+        if let Some(active) = removed {
+            tracing::info!(session_id, variant = variant.slot(), "停止本地回放版本");
+            teardown(self.server.as_ref(), active).await;
+        }
     }
 
     /// 只停指定的一条（媒体库删某条录像时用，不能牵连其它正在放的）。

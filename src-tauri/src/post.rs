@@ -149,6 +149,15 @@ pub fn active_count() -> usize {
     tasks().lock().expect("后处理任务表被污染").len()
 }
 
+/// 这个场次是否有排队/执行中的后处理或烧录任务。
+pub fn session_active(session_id: &str) -> bool {
+    tasks()
+        .lock()
+        .expect("后处理任务表被污染")
+        .values()
+        .any(|slot| slot.session_id == session_id)
+}
+
 /// 退出前取消全部后处理，最多等 6 秒让执行方杀掉 ffmpeg、删掉临时文件。
 pub async fn shutdown() {
     let cancelled = cancel_all();
@@ -160,6 +169,9 @@ pub async fn shutdown() {
     while active_count() > 0 && Instant::now() < deadline {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
+    // run() 先移出 TASKS，调用方随后才写 burn_state=cancelled。
+    // 给命令层一个很短的收尾窗口，避免退出后下次启动误报“上次烧录被中断”。
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 }
 
 #[derive(Clone)]
@@ -169,6 +181,7 @@ struct Ctx {
     cancelled: Arc<AtomicBool>,
     app: Option<AppHandle>,
     jobs: Option<Arc<crate::jobs::Jobs>>,
+    db: Option<Arc<crate::db::Db>>,
 }
 
 impl Ctx {
@@ -221,35 +234,36 @@ pub async fn run(
 ) -> PostOutcome {
     let app_state = app.and_then(|handle| handle.try_state::<crate::state::AppState>());
     let jobs = app_state.as_ref().map(|state| state.jobs.clone());
-    if let Some(jobs) = jobs.as_ref() {
-        let title = src
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "后处理".to_string());
-        let room_id = app_state
-            .as_ref()
-            .and_then(|state| state.db.get_session(session_id).ok().flatten())
-            .map(|session| session.room_id);
-        let kind = if cfg.mode == settings::POST_MODE_BURN {
-            "burn"
-        } else {
-            task_kind(id)
-        };
-        let detail = if cfg.mode == settings::POST_MODE_BURN {
-            cfg.burn.sanitized().summary()
-        } else {
-            session_id.to_string()
-        };
-        jobs.start_external(
-            id,
-            kind,
-            title,
-            Some(detail),
-            Some(session_id.to_string()),
-            room_id,
-        );
-    }
+    let title = src
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "后处理".to_string());
+    let room_id = app_state
+        .as_ref()
+        .and_then(|state| state.db.get_session(session_id).ok().flatten())
+        .map(|session| session.room_id);
+    let kind = if cfg.mode == settings::POST_MODE_BURN {
+        "burn"
+    } else {
+        task_kind(id)
+    };
+    let detail = if cfg.mode == settings::POST_MODE_BURN {
+        cfg.burn.sanitized().summary()
+    } else {
+        session_id.to_string()
+    };
     if !src.is_file() {
+        if let Some(jobs) = jobs.as_ref() {
+            jobs.start_external(
+                id,
+                kind,
+                title,
+                Some(detail),
+                Some(session_id.to_string()),
+                room_id,
+            );
+            jobs.finish_external(id, STATE_FAILED, Some("源文件不存在"));
+        }
         emit_one(
             app,
             id,
@@ -259,9 +273,6 @@ pub async fn run(
             STATE_FAILED,
             Some("源文件不存在"),
         );
-        if let Some(jobs) = jobs.as_ref() {
-            jobs.finish_external(id, STATE_FAILED, Some("源文件不存在"));
-        }
         return PostOutcome::source_only(src, STATE_FAILED, Some("源文件不存在".into()));
     }
     let initially_cancelled = shutting_down().load(Ordering::SeqCst)
@@ -274,6 +285,15 @@ pub async fn run(
     let cancelled = Arc::new(AtomicBool::new(initially_cancelled));
     {
         let mut guard = tasks().lock().expect("后处理任务表被污染");
+        // 同一 task id 只能有一个执行者。之前直接 insert 会在并发调用时覆盖
+        // 先到者的取消标志，导致旧 ffmpeg 失联、退出守卫也看不到它。
+        if guard.contains_key(id) {
+            return PostOutcome::source_only(
+                src,
+                STATE_FAILED,
+                Some("同一后处理任务正在运行".into()),
+            );
+        }
         guard.insert(
             id.to_string(),
             TaskSlot {
@@ -282,12 +302,23 @@ pub async fn run(
             },
         );
     }
+    if let Some(jobs) = jobs.as_ref() {
+        jobs.start_external(
+            id,
+            kind,
+            title,
+            Some(detail),
+            Some(session_id.to_string()),
+            room_id,
+        );
+    }
     let ctx = Ctx {
         id: id.to_string(),
         session_id: session_id.to_string(),
         cancelled: cancelled.clone(),
         app: app.cloned(),
         jobs: jobs.clone(),
+        db: app_state.as_ref().map(|state| state.db.clone()),
     };
     ctx.emit(0, "queued", "queued", None);
 
@@ -605,15 +636,25 @@ fn is_stale_temp_name(name: &str) -> bool {
     if name.starts_with(".hivecast-burn-") && name.ends_with(".ass") {
         return true;
     }
-    if !name.starts_with('.') || !name.ends_with(".mp4") {
+    if name.starts_with(".hivecast-copy-") || name.starts_with(".hivecast-ass-") {
+        return true;
+    }
+    if !name.starts_with('.') {
         return false;
     }
-    // temp_path 的格式：.<原文件名>.post-<8 位十六进制>.mp4
+    // temp_path 的格式：.<原文件名>.post-<8 位十六进制>.<任意扩展名>
+    // 自定义后处理可能是 mkv/ts/mov，不能只清 .mp4。
     let Some(pos) = name.rfind(".post-") else {
         return false;
     };
-    let nonce = &name[pos + ".post-".len()..name.len() - ".mp4".len()];
-    nonce.len() == 8 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+    let tail = &name[pos + ".post-".len()..];
+    let Some(dot) = tail.rfind('.') else {
+        return false;
+    };
+    let nonce = &tail[..dot];
+    !tail[dot + 1..].is_empty()
+        && nonce.len() == 8
+        && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 pub(crate) fn cleanup_stale_temp_files(root: &Path) -> usize {
@@ -802,17 +843,6 @@ fn burn_resolution_factor(resolution: &str) -> f64 {
     }
 }
 
-/// 预估耗时；弹窗显示用，不夹最小值。分辨率越小，编码越快。
-pub(crate) fn burn_estimated_ms(duration_ms: u64, preset: &str, resolution: &str) -> u64 {
-    (duration_ms as f64 * burn_speed_factor(preset) as f64 * burn_resolution_factor(resolution))
-        .round() as u64
-}
-
-/// 预设越慢/分辨率越高，编码耗时越长；单位是源时长的倍数。
-fn burn_timeout_secs(duration_ms: u64, preset: &str, resolution: &str) -> u32 {
-    (burn_estimated_ms(duration_ms, preset, resolution) / 1000).clamp(600, 86_400) as u32
-}
-
 fn burn_resolution_size(resolution: &str) -> Option<(u32, u32)> {
     match resolution {
         "2160p" => Some((3840, 2160)),
@@ -824,13 +854,100 @@ fn burn_resolution_size(resolution: &str) -> Option<(u32, u32)> {
     }
 }
 
-fn burn_video_filter(resolution: &str, ass_name: &str) -> String {
-    if let Some((width, height)) = burn_resolution_size(resolution) {
+/// 按实际输出像素估算编码系数。只按分辨率名字会把 4K 跟随源、
+/// 720p 源选 1080p（不放大）都算错，最终表现为超时被强杀。
+fn burn_output_factor(resolution: &str, width: Option<u32>, height: Option<u32>) -> f64 {
+    let (Some(width), Some(height)) = (width, height) else {
+        return burn_resolution_factor(resolution);
+    };
+    if width == 0 || height == 0 {
+        return burn_resolution_factor(resolution);
+    }
+    let source_pixels = width as f64 * height as f64;
+    let output_pixels = match burn_resolution_size(resolution) {
+        Some((tw, th)) => {
+            // 竖屏按短边对齐：1080×1920 选 1080p 应得到 1080×1920，
+            // 而不是横屏框 1920×1080 压出来的 608×1080。
+            let (box_w, box_h) = if height > width {
+                (th as f64, tw as f64)
+            } else {
+                (tw as f64, th as f64)
+            };
+            let scale = (box_w / width as f64).min(box_h / height as f64).min(1.0);
+            source_pixels * scale * scale
+        }
+        None => source_pixels,
+    };
+    let ratio = output_pixels / (1920.0 * 1080.0);
+    if ratio >= 3.0 {
+        3.0
+    } else if ratio >= 1.5 {
+        1.8
+    } else if ratio >= 0.8 {
+        1.0
+    } else if ratio >= 0.35 {
+        0.5
+    } else {
+        0.3
+    }
+}
+
+/// 预估耗时（无源尺寸的兼容入口，测试与旧调用用）。
+#[cfg(test)]
+fn burn_estimated_ms(duration_ms: u64, preset: &str, resolution: &str) -> u64 {
+    burn_estimated_ms_for(duration_ms, preset, resolution, None, None)
+}
+
+/// 带源尺寸的估算：跟随源/不放大时按实际输出像素计算。
+pub(crate) fn burn_estimated_ms_for(
+    duration_ms: u64,
+    preset: &str,
+    resolution: &str,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> u64 {
+    (duration_ms as f64
+        * burn_speed_factor(preset) as f64
+        * burn_output_factor(resolution, width, height))
+    .round() as u64
+}
+
+/// 预设越慢/分辨率越高，编码耗时越长；单位是源时长的倍数。
+#[cfg(test)]
+fn burn_timeout_secs(duration_ms: u64, preset: &str, resolution: &str) -> u32 {
+    burn_timeout_secs_for(duration_ms, preset, resolution, None, None)
+}
+
+fn burn_timeout_secs_for(
+    duration_ms: u64,
+    preset: &str,
+    resolution: &str,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> u32 {
+    (burn_estimated_ms_for(duration_ms, preset, resolution, width, height) / 1000)
+        .clamp(600, 86_400) as u32
+}
+
+fn burn_video_filter(
+    resolution: &str,
+    ass_name: &str,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> String {
+    if let Some((target_w, target_h)) = burn_resolution_size(resolution) {
+        let (box_w, box_h) = if height.zip(width).is_some_and(|(h, w)| h > w) {
+            (target_h, target_w)
+        } else {
+            (target_w, target_h)
+        };
         format!(
-            "scale=w='min({width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,ass={ass_name}"
+            "scale=w='min({box_w},iw)':h='min({box_h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,ass={ass_name}"
         )
     } else {
-        format!("ass={ass_name}")
+        // 跟随源也要保证宽高为偶数：录屏/摄像头源可能是奇数尺寸，
+        // yuv420p 编码奇数宽高会直接失败。
+        format!("scale=trunc(iw/2)*2:trunc(ih/2)*2,ass={ass_name}")
     }
 }
 
@@ -871,14 +988,23 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
             ),
         );
     };
-    let jsonl = src.with_extension("jsonl");
-    if !jsonl.is_file() || file_size(&jsonl) <= 0 {
+    let jsonl = ctx
+        .db
+        .as_ref()
+        .and_then(|db| db.get_session(&ctx.session_id).ok().flatten())
+        .and_then(|session| session.danmaku_path.map(PathBuf::from))
+        .filter(|path| path.is_file() && file_size(path) > 0)
+        .or_else(|| {
+            let fallback = src.with_extension("jsonl");
+            (fallback.is_file() && file_size(&fallback) > 0).then_some(fallback)
+        });
+    let Some(jsonl) = jsonl else {
         return PostOutcome::source_only(
             src,
             STATE_FAILED,
             Some("这段录像没有弹幕文件，无法烧录".into()),
         );
-    }
+    };
     if let Err(reason) = ensure_burn_headroom(src) {
         return PostOutcome::source_only(src, STATE_FAILED, Some(reason));
     }
@@ -896,7 +1022,12 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
     if !info.has_video {
         return PostOutcome::source_only(src, STATE_FAILED, Some("源文件没有视频流".into()));
     }
-    if burn.audio == "copy" && info.audio_codec.as_deref() != Some("aac") {
+    if burn.audio == "copy"
+        && info
+            .audio_codec
+            .as_deref()
+            .is_some_and(|codec| codec != "aac")
+    {
         return PostOutcome::source_only(
             src,
             STATE_FAILED,
@@ -905,13 +1036,30 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
     }
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let ass = src.with_file_name(format!(".hivecast-burn-{}.ass", &nonce[..8]));
-    if let Err(err) = crate::postprocess::write_danmaku_ass_for_burn(&jsonl, &ass) {
-        let _ = std::fs::remove_file(&ass);
-        return PostOutcome::source_only(
-            src,
-            STATE_FAILED,
-            Some(format!("生成烧录字幕失败：{err}")),
-        );
+    let jsonl_for_ass = jsonl.clone();
+    let ass_for_write = ass.clone();
+    let rendered = tokio::task::spawn_blocking(move || {
+        crate::postprocess::write_danmaku_ass_for_burn(&jsonl_for_ass, &ass_for_write)
+    })
+    .await;
+    match rendered {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            let _ = std::fs::remove_file(&ass);
+            return PostOutcome::source_only(
+                src,
+                STATE_FAILED,
+                Some(format!("生成烧录字幕失败：{err}")),
+            );
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&ass);
+            return PostOutcome::source_only(
+                src,
+                STATE_FAILED,
+                Some(format!("生成烧录字幕任务失败：{err}")),
+            );
+        }
     }
     let ass_name = ass
         .file_name()
@@ -921,8 +1069,14 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
     let temp = temp_path(src, "mp4");
     let duration = info.duration_ms;
     let mut burn_cfg = cfg.clone();
-    burn_cfg.custom_timeout_sec = burn_timeout_secs(duration, &burn.preset, &burn.resolution);
-    let filter = burn_video_filter(&burn.resolution, &ass_name);
+    burn_cfg.custom_timeout_sec = burn_timeout_secs_for(
+        duration,
+        &burn.preset,
+        &burn.resolution,
+        info.width,
+        info.height,
+    );
+    let filter = burn_video_filter(&burn.resolution, &ass_name, info.width, info.height);
     let mut args = vec![
         OsString::from("-hide_banner"),
         OsString::from("-nostdin"),
@@ -936,7 +1090,8 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
     ];
     if burn.audio != "none" {
         args.push(OsString::from("-map"));
-        args.push(OsString::from("0:a?"));
+        // 只取首条音轨：多音轨里后续轨道不是 AAC 时，copy 会在封装期失败。
+        args.push(OsString::from("0:a:0?"));
     }
     args.extend([
         OsString::from("-sn"),
@@ -1093,6 +1248,7 @@ async fn finish_command(
         return PostOutcome::source_only(src, STATE_CANCELLED, Some("后处理已取消".into()));
     }
     if !temp.is_file() || file_size(temp) <= 0 {
+        let _ = tokio::fs::remove_file(temp).await;
         return PostOutcome::source_only(
             src,
             STATE_FAILED,
@@ -1157,7 +1313,7 @@ fn spawn_progress_reader(
         let mut lines = BufReader::new(stderr).lines();
         let mut last: Option<Instant> = None;
         while let Ok(Some(line)) = lines.next_line().await {
-            if !line.trim().is_empty() {
+            if !line.trim().is_empty() && !is_progress_line(&line) {
                 let mut guard = tail.lock().expect("后处理 stderr 缓存被污染");
                 guard.push_back(line.clone());
                 while guard.len() > 8 {
@@ -1177,6 +1333,28 @@ fn spawn_progress_reader(
             }
         }
     })
+}
+
+/// `-progress pipe:2` 的元数据行不是错误。把它们一起塞进 8 行 tail，
+/// 真正失败时错误行会被几十条 progress=continue 挤出缓冲区。
+fn is_progress_line(line: &str) -> bool {
+    const KEYS: &[&str] = &[
+        "out_time_us=",
+        "out_time_ms=",
+        "out_time=",
+        "frame=",
+        "fps=",
+        "stream_0_0_q=",
+        "bitrate=",
+        "total_size=",
+        "dup_frames=",
+        "drop_frames=",
+        "speed=",
+        "progress=",
+        "packet=",
+        "size=",
+    ];
+    KEYS.iter().any(|key| line.starts_with(key))
 }
 
 fn parse_progress(line: &str, duration_ms: Option<u64>) -> Option<i64> {
@@ -1961,12 +2139,32 @@ mod tests {
                 ..BurnOptions::default()
             }
         );
-        assert_eq!(burn_video_filter("source", "a.ass"), "ass=a.ass");
-        assert!(burn_video_filter("2160p", "a.ass").contains("min(3840,iw)"));
-        assert!(burn_video_filter("1440p", "a.ass").contains("min(2560,iw)"));
-        assert!(burn_video_filter("1080p", "a.ass").contains("min(1920,iw)"));
-        assert!(burn_video_filter("720p", "a.ass").contains("min(1280,iw)"));
-        assert!(burn_video_filter("480p", "a.ass").contains("min(854,iw)"));
+        assert_eq!(
+            burn_video_filter("source", "a.ass", None, None),
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2,ass=a.ass"
+        );
+        assert!(burn_video_filter("2160p", "a.ass", None, None).contains("min(3840,iw)"));
+        assert!(burn_video_filter("1440p", "a.ass", None, None).contains("min(2560,iw)"));
+        assert!(burn_video_filter("1080p", "a.ass", None, None).contains("min(1920,iw)"));
+        assert!(burn_video_filter("720p", "a.ass", None, None).contains("min(1280,iw)"));
+        assert!(burn_video_filter("480p", "a.ass", None, None).contains("min(854,iw)"));
+        // 1080×1920 竖屏选 1080p：目标框要交换成 1080×1920。
+        let portrait = burn_video_filter("1080p", "a.ass", Some(1080), Some(1920));
+        assert!(portrait.contains("min(1080,iw)"));
+        assert!(portrait.contains("min(1920,ih)"));
+        // 4K 跟随源不能被当成 1080p 的 1× 超时。
+        assert_eq!(
+            burn_estimated_ms_for(1_000, "medium", "source", Some(3840), Some(2160)),
+            18_000
+        );
+        assert_eq!(
+            burn_estimated_ms_for(1_000, "medium", "source", Some(1080), Some(1920)),
+            6_000
+        );
+        assert_eq!(
+            burn_estimated_ms_for(1_000, "medium", "1080p", Some(3840), Some(2160)),
+            6_000
+        );
         assert_eq!(burn_estimated_ms(1_000, "slow", "1080p"), 10_000);
         assert_eq!(burn_estimated_ms(1_000, "veryfast", "1080p"), 3_000);
         assert_eq!(burn_estimated_ms(1_000, "medium", "480p"), 1_800);
@@ -2424,5 +2622,14 @@ mod tests {
         assert!(dir.join(".hivecast-burn-new.ass").exists());
         assert!(dir.join("normal.mp4").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn ffmpeg_progress_metadata_is_not_kept_as_error() {
+        assert!(is_progress_line("out_time_us=1200000"));
+        assert!(is_progress_line("progress=continue"));
+        assert!(is_progress_line("speed=1.25x"));
+        assert!(!is_progress_line(
+            "[libx264 @ 0x1] Error while opening encoder"
+        ));
     }
 }

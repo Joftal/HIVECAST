@@ -143,6 +143,8 @@ type Store = DanmakuPrefs & {
 };
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
+// loadGlobal 是异步的；如果用户在它返回前已经改过全局值，不能被旧快照覆盖。
+let globalEditedBeforeLoad = false;
 
 function scheduleGlobalSave(profile: DanmakuPrefs) {
   if (!isTauri()) return;
@@ -169,12 +171,14 @@ export const useDanmakuPrefs = create<Store>()(
           return derive(state.global, override);
         }),
       setGlobal: (patch) => {
+        globalEditedBeforeLoad = true;
         const global = fullPrefs({ ...get().global, ...sanitizePrefs(patch) });
         set((state) => ({ ...derive(global, {}), ready: state.ready }));
         scheduleGlobalSave(global);
       },
       resetOverride: () => set((state) => derive(state.global, {})),
       resetGlobal: () => {
+        globalEditedBeforeLoad = true;
         const global = { ...DEFAULT_PREFS };
         set((state) => ({ ...derive(global, {}), ready: state.ready }));
         scheduleGlobalSave(global);
@@ -191,6 +195,10 @@ export const useDanmakuPrefs = create<Store>()(
         }
         try {
           const stored = await danmakuProfileGet();
+          if (globalEditedBeforeLoad) {
+            set({ ready: true });
+            return;
+          }
           if (stored) {
             const global = fullPrefs(stored as Partial<DanmakuPrefs>);
             set((state) => ({ ...derive(global, state.override), ready: true }));

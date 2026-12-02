@@ -446,7 +446,7 @@ function Thumb({
   fluid?: boolean;
 }) {
   const src = room.coverUrl ?? room.avatarUrl ?? null;
-  const footer = room.isLive ? compactNumber(room.online, locale) : lastAt ? recent(lastAt) : "";
+  const footer = room.isLive ? compactNumber(room.online ?? 0, locale) : lastAt ? recent(lastAt) : "";
   return (
     <div
       className={cx("relative shrink-0 overflow-hidden rounded-[5px] bg-raised", fluid ? "h-full w-full" : "")}

@@ -2,8 +2,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 #[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use hivecast_ipc::FfmpegStatus;
 
@@ -12,9 +14,14 @@ use hivecast_ipc::FfmpegStatus;
 static CONFIGURED: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
 /// 烧录 ffmpeg 的 `ass` 探测结果；设置变化时清空。探测会启动子进程，
 /// 不能在每次打开烧录弹窗/改参数时都重新扫描。
-static ASS_FFMPEG: OnceLock<RwLock<Option<Option<PathBuf>>>> = OnceLock::new();
+type ProbeCache<T> = Option<(T, Instant)>;
+static ASS_FFMPEG: OnceLock<RwLock<ProbeCache<Option<PathBuf>>>> = OnceLock::new();
 /// ffprobe 候选扫描也可能很慢（独立 ffmpeg、PATH 很长）；同样缓存。
-static PROBE_BINARY: OnceLock<RwLock<Option<Option<String>>>> = OnceLock::new();
+static PROBE_BINARY: OnceLock<RwLock<ProbeCache<Option<String>>>> = OnceLock::new();
+/// 配置代际：并发扫描期间路径被改掉时，旧探测结果不能回写缓存。
+static CONFIG_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// 负结果只缓存很短时间：用户运行期安装 ffmpeg-full 后，下一次预检应自动发现。
+const PROBE_CACHE_TTL: Duration = Duration::from_secs(10);
 #[cfg(test)]
 static ASS_FILTER_CALLS: AtomicUsize = AtomicUsize::new(0);
 
@@ -22,11 +29,11 @@ fn configured_slot() -> &'static RwLock<Option<PathBuf>> {
     CONFIGURED.get_or_init(|| RwLock::new(None))
 }
 
-fn ass_ffmpeg_slot() -> &'static RwLock<Option<Option<PathBuf>>> {
+fn ass_ffmpeg_slot() -> &'static RwLock<ProbeCache<Option<PathBuf>>> {
     ASS_FFMPEG.get_or_init(|| RwLock::new(None))
 }
 
-fn probe_binary_slot() -> &'static RwLock<Option<Option<String>>> {
+fn probe_binary_slot() -> &'static RwLock<ProbeCache<Option<String>>> {
     PROBE_BINARY.get_or_init(|| RwLock::new(None))
 }
 
@@ -35,6 +42,7 @@ fn probe_binary_slot() -> &'static RwLock<Option<Option<String>>> {
 /// 这里不因为配置失效就清空它：设置页仍要显示用户填了什么，
 /// 运行时由 `resolve` 回退到 PATH / 常见安装位置。
 pub fn set_configured_path(path: Option<PathBuf>) {
+    CONFIG_GENERATION.fetch_add(1, Ordering::SeqCst);
     let normalized = path.map(|path| selection_candidate(&path));
     if let Some(candidate) = normalized.as_ref() {
         if is_runnable(candidate) {
@@ -105,19 +113,21 @@ pub fn resolve_with_source() -> Option<(PathBuf, &'static str)> {
 /// 自带的单文件 ffmpeg）经常不带 ffprobe。此时必须继续扫描 PATH 与常见目录，
 /// 否则用户按文档“指定带 libass 的 ffmpeg”后反而完全无法烧录。
 pub fn probe_binary() -> Option<String> {
-    if let Some(cached) = probe_binary_slot()
+    if let Some((cached, at)) = probe_binary_slot()
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
     {
-        return cached;
+        if at.elapsed() < PROBE_CACHE_TTL {
+            return cached;
+        }
     }
     let ffmpeg = resolve();
     let found =
         first_runnable(probe_candidates(ffmpeg.as_deref())).map(|path| path.display().to_string());
     *probe_binary_slot()
         .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(found.clone());
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((found.clone(), Instant::now()));
     found
 }
 
@@ -174,17 +184,19 @@ pub fn supports_ass_filter() -> bool {
 /// 扫描 PATH 和常见安装位置。普通转封装仍然使用 `resolve()`，不会因为
 /// 这里多探测一次就改变用户已经验证过的 ffmpeg。
 pub fn resolve_for_ass() -> Option<PathBuf> {
-    if let Some(cached) = ass_ffmpeg_slot()
+    if let Some((cached, at)) = ass_ffmpeg_slot()
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
     {
-        return cached;
+        if at.elapsed() < PROBE_CACHE_TTL {
+            return cached;
+        }
     }
     let found = resolve_for_ass_uncached();
     *ass_ffmpeg_slot()
         .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(found.clone());
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((found.clone(), Instant::now()));
     found
 }
 
@@ -248,9 +260,11 @@ fn filter_supported(path: &Path) -> bool {
         return false;
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
-        .lines()
-        .any(|line| line.split_whitespace().any(|token| token == "ass"))
+    stdout.lines().any(|line| {
+        let mut parts = line.split_whitespace();
+        let _flags = parts.next();
+        parts.next() == Some("ass")
+    })
 }
 
 /// 供前端展示的绝对路径。

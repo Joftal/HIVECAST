@@ -580,6 +580,14 @@ export async function mediaStop(sessionId: string): Promise<void> {
   return invoke("media_stop", { sessionId });
 }
 
+/** 只停一个播放版本，切换版本时保留刚打开的新版本。 */
+export async function mediaStopVariant(
+  sessionId: string,
+  variant: PlaybackVariant,
+): Promise<void> {
+  return invoke("media_stop_variant", { sessionId, variant });
+}
+
 export async function mediaReveal(sessionId: string): Promise<void> {
   return invoke("media_reveal", { sessionId });
 }

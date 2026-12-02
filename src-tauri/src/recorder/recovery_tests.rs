@@ -54,7 +54,7 @@ async fn foreign_ts_is_not_a_completed_clip() {
     std::fs::write(&foreign, b"unrelated-file").unwrap();
     std::fs::write(&part, [7; 752]).unwrap();
     assert_eq!(
-        recover_split_manifest(&db, &file, "s1").await,
+        recover_split_manifest(&db, &file, "s1", true).await,
         Some((1, 752))
     );
     let row = db.get_session("s1").unwrap().unwrap();
@@ -111,6 +111,7 @@ async fn registration_error_reuses_exact_output_and_recovers_chat() {
     let source = dir.path().join("live.flv");
     let dbfile = dir.path().join("test.db");
     let db = Db::open(&dbfile).unwrap();
+    db.set_setting("record.danmaku_auto_ass", "true").unwrap();
     seed_recovery_session(&db, &source);
     let chat = source.with_extension("jsonl");
     std::fs::write(
@@ -272,6 +273,7 @@ async fn old_completed_crash_record_repairs_only_the_owned_track_once() {
     let chat = source.with_extension("jsonl");
     let dbfile = dir.path().join("test.db");
     let db = Db::open(&dbfile).unwrap();
+    db.set_setting("record.danmaku_auto_ass", "true").unwrap();
     seed_recovery_session(&db, &source);
     std::fs::write(&source, b"already registered").unwrap();
     std::fs::write(&chat, b"{truncated").unwrap();

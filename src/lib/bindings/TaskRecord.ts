@@ -27,4 +27,4 @@ queuedAt: number | null,
 /**
  * 真正开始执行（离开 queued）的时刻；排队中被取消时为空。
  */
-startedRunningAt: number | null, finishedAt: number, };
+startedRunningAt: number | null, finishedAt: number | null, };

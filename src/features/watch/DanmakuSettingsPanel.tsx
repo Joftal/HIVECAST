@@ -89,9 +89,11 @@ const SC_SIDE_OPTIONS: { key: DanmakuScSide; labelKey: string }[] = [
 type Props = {
   /** session：播放器临时覆盖；global：设置页全局默认。 */
   scope?: "session" | "global";
+  /** 嵌在设置页里时不要伪装成 modal dialog。 */
+  embedded?: boolean;
 };
 
-export default function DanmakuSettingsPanel({ scope = "session" }: Props) {
+export default function DanmakuSettingsPanel({ scope = "session", embedded = false }: Props) {
   const { t } = useTranslation();
   const prefs = useDanmakuPrefs();
   const [advanced, setAdvanced] = useState(false);
@@ -103,7 +105,11 @@ export default function DanmakuSettingsPanel({ scope = "session" }: Props) {
 
   if (advanced) {
     return (
-      <section className="dm-settings" role="dialog" aria-label={t("watch.danmakuAdvancedTitle")}>
+      <section
+        className={cx("dm-settings", embedded && "dm-settings--embedded")}
+        role={embedded ? "group" : "dialog"}
+        aria-label={t("watch.danmakuAdvancedTitle")}
+      >
         <button
           type="button"
           className="dm-settings__header"
@@ -168,7 +174,11 @@ export default function DanmakuSettingsPanel({ scope = "session" }: Props) {
   }
 
   return (
-    <section className="dm-settings" role="dialog" aria-label={t("watch.danmakuSettings")}>
+    <section
+      className={cx("dm-settings", embedded && "dm-settings--embedded")}
+      role={embedded ? "group" : "dialog"}
+      aria-label={t("watch.danmakuSettings")}
+    >
       <div className="dm-settings__body">
         {scope === "session" && prefs.hasOverride ? (
           <div className="dm-settings__scope">

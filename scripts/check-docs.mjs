@@ -23,6 +23,13 @@ for (const file of files) {
   const text = readFileSync(file, "utf8");
   const lines = text.split("\n");
 
+  // 字面控制字符会静默破坏路径/命令（例如 Windows 的 \f、\b 被写成 FF/BS）。
+  lines.forEach((line, index) => {
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(line)) {
+      report(file, index + 1, "包含字面控制字符");
+    }
+  });
+
   let fence = false;
   lines.forEach((line) => {
     if (line.trimStart().startsWith("```")) fence = !fence;
@@ -64,6 +71,27 @@ for (const file of files) {
       const line = text.slice(0, match.index).split("\n").length;
       report(file, line, "内链文件不存在: " + target);
     }
+  }
+
+  // 反引号里写 docs/xxx.md 时也要求文件存在，避免文档名漂移。
+  const codeRefRe = /`(docs\/[^`\s]+\.md)`/g;
+  while ((match = codeRefRe.exec(text)) !== null) {
+    const path = resolve(root, match[1]);
+    if (!existsSync(path) || !statSync(path).isFile()) {
+      const line = text.slice(0, match.index).split("\n").length;
+      report(file, line, "反引号文档引用不存在: " + match[1]);
+    }
+  }
+}
+
+// README 必须索引 docs/ 下每一篇 Markdown。
+{
+  const readme = readFileSync(join(root, "README.md"), "utf8");
+  const linked = new Set(
+    [...readme.matchAll(/\(docs\/([^)#]+\.md)\)/g)].map((item) => item[1]),
+  );
+  for (const name of readdirSync(docsDir).filter((name) => name.endsWith(".md"))) {
+    if (!linked.has(name)) report(join(root, "README.md"), 1, "README 未索引 docs/" + name);
   }
 }
 

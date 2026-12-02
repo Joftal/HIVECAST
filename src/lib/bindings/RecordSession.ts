@@ -4,7 +4,7 @@ import type { QualitySegment } from "./QualitySegment";
 /**
  * 一次录制记录（历史页数据源）。
  */
-export type RecordSession = { id: string, roomId: string, startedAt: number, endedAt: number,
+export type RecordSession = { id: string, roomId: string, startedAt: number, endedAt: number | null,
 /**
  * recording | finished | failed | aborted
  */

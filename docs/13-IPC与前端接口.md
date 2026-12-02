@@ -1,6 +1,6 @@
 # 13 · IPC 与前端接口
 
-> 参考实现：`bililive-go/src/servers/server.go`（396 行，gorilla/mux 路由表）、`handler.go`（4392 行）、`docs/API.md`、`src/webapp/src/utils/{api,sse}.ts`。
+> 参考实现：`bililive-go/src/servers/server.go`（396 行，gorilla/mux 路由表）、`handler.go`（4392 行）、`bililive-go/docs/API.md`、`src/webapp/src/utils/{api,sse}.ts`。
 > 参考项目是"浏览器 ↔ HTTP 服务"，桌面端是"WebView ↔ Rust 核心"。协议不同，但**语义可以一一对应**。
 
 ## 1. 两种通信形态

@@ -107,8 +107,21 @@ pub(crate) fn read_profile_sidecar(jsonl: &Path) -> DanmakuProfile {
 
 fn copy_profile_sidecar(source: &Path, out: &Path) {
     let from = danmaku_profile_path(source);
+    let to = danmaku_profile_path(out);
+    // 分段收尾时 source 可能是 `foo.split-src`，out 是 `foo.jsonl`：
+    // 两者的旁挂路径都会解析成同一个 `foo.danmaku.profile.json`。
+    // 不判断同路径会让 macOS/Linux 的 fs::copy 以 O_TRUNC 打开源，
+    // 直接把录制开始时写好的 Profile 截断为 0 字节。
+    if from == to {
+        return;
+    }
     if from.is_file() {
-        let _ = std::fs::copy(from, danmaku_profile_path(out));
+        // 不覆盖已经存在且非空的快照（可能是用户手动编辑/上次成功产物）；
+        // 0 字节文件是旧版同路径截断的残留，允许重建。
+        let empty_target = std::fs::metadata(&to).is_ok_and(|meta| meta.len() == 0);
+        if !to.exists() || empty_target {
+            let _ = std::fs::copy(from, to);
+        }
     }
 }
 
@@ -761,10 +774,17 @@ fn wrap_sc_text(text: &str, size: f64, max_width: f64) -> Vec<String> {
         }
         let next = format!("{current}{ch}");
         if !current.is_empty() && max_chars_width(&next) > max_width {
-            // 行首禁则：标点悬挂在上一行，不留到下一行开头。
+            // 行首禁则：最多悬挂 2 个标点；连续 12 个“！”不能无限撑出卡片。
             if SC_CLOSING_PUNCT.contains(&ch) {
-                current.push(ch);
-                continue;
+                let trailing = current
+                    .chars()
+                    .rev()
+                    .take_while(|one| SC_CLOSING_PUNCT.contains(one))
+                    .count();
+                if trailing < 2 {
+                    current.push(ch);
+                    continue;
+                }
             }
             // 行尾禁则：左括号/左引号不能留在行末。
             if let Some(last) = current.chars().last() {
@@ -796,7 +816,8 @@ fn wrap_sc_text(text: &str, size: f64, max_width: f64) -> Vec<String> {
     let consumed: usize = lines.iter().map(|l| l.chars().count()).sum();
     if consumed < text.chars().filter(|c| *c != '\n' && *c != '\r').count() {
         if let Some(last) = lines.last_mut() {
-            last.push('…');
+            let with_ellipsis = format!("{last}…");
+            *last = fit_ass_text(&with_ellipsis, size, max_width);
         }
     }
     lines
@@ -1072,6 +1093,9 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
     let scroll_speed = SCROLL_SPEED * profile.speed.clamp(0.5, 2.0);
     let alpha = ((1.0 - profile.opacity.clamp(0.3, 1.0)) * 255.0).round() as u8;
     let alpha_tag = format!("\\alpha&H{alpha:02X}&");
+    // 普通文字只改主色 alpha，让 Style 里的 Shadow（\\4a）保留自己的透明度；
+    // 直接写 \\alpha 会把阴影也一起变成不透明实黑。
+    let text_alpha_tag = format!("\\1a&H{alpha:02X}&");
     // 卡片用户名在 Canvas 是 globalAlpha * 0.78；ASS 必须乘同一个系数，
     // 不能像旧实现那样写死 \alpha&H40&，否则低不透明度时用户名会突然变亮。
     let name_alpha = ((1.0 - profile.opacity.clamp(0.3, 1.0) * 0.78) * 255.0)
@@ -1116,6 +1140,9 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
     let mut top_free = vec![0i64; fixed_lane_count];
     let mut bottom_free = vec![0i64; fixed_lane_count];
     let mut sc_free = vec![0i64; sc_layout.slots];
+    // SC 卡片延迟渲染：槽位被复用时要能回写上一张卡的结束时间，
+    // 否则旧卡仍画满 10 秒，Layer 2/3 会与下一张卡直接叠字。
+    let mut sc_cards: Vec<(usize, i64, i64, i64, AssLine)> = Vec::new();
     for line in lines {
         let at = line.at;
         let mut body = escape_text(&line.text);
@@ -1130,7 +1157,12 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
                 } else {
                     line.user.trim()
                 };
-                let text = format!("[¥{}] {}：{}", card.price, user, card.message);
+                let body_text = if card.message.trim().is_empty() {
+                    line.text.as_str()
+                } else {
+                    card.message.trim()
+                };
+                let text = format!("[¥{}] {}：{}", card.price, user, body_text);
                 width = estimate_width(&text, font_size);
                 body = escape_text(&text);
                 colour = ass_css_colour(tier.scroll_fg);
@@ -1148,6 +1180,10 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
                     });
                 // 与 Canvas 一致：SC 卡片固定 10 秒生命周期。
                 let hold = 10_000;
+                // 复用槽位时把上一张卡截断到新卡开始，避免旧内容继续叠 8+ 秒。
+                if let Some(previous) = sc_cards.iter_mut().rev().find(|card| card.0 == slot) {
+                    previous.2 = previous.2.min(at);
+                }
                 let slot_bottom = PLAY_RES_Y - SC_MARGIN - slot as i64 * sc_layout.slot_step;
                 let card_text = if card.message.trim().is_empty() {
                     line.text.as_str()
@@ -1164,26 +1200,8 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
                         - 1)
                         * sc_layout.line_h;
                 let y = slot_bottom - (sc_layout.top_h + bottom_h);
-                let x = if profile.sc_side == "right" {
-                    PLAY_RES_X - SC_MARGIN - sc_layout.card_w
-                } else {
-                    SC_MARGIN
-                };
                 sc_free[slot] = at + hold;
-                ass.push_str(&render_sc_card(
-                    at,
-                    at + hold,
-                    y,
-                    &line,
-                    card,
-                    &ScPaint {
-                        x,
-                        layout: sc_layout,
-                        alpha: &alpha_tag,
-                        name_alpha: &name_alpha_tag,
-                        bold: profile.bold,
-                    },
-                ));
+                sc_cards.push((slot, at, at + hold, y, line));
                 continue;
             }
         }
@@ -1206,23 +1224,56 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
             };
             lanes[lane] = at + FIXED_HOLD_MS;
             ass.push_str(&format!(
-                "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\an8\\pos({},{y}){alpha_tag}\\c{colour}}}{body}\n",
+                "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\an8\\pos({},{y}){text_alpha_tag}\\c{colour}}}{body}\n",
                 ass_time(at),
                 ass_time(at + FIXED_HOLD_MS),
                 PLAY_RES_X / 2
             ));
             continue;
         }
-        let lane = pick_lane(&lane_free, at);
+        // ASS 不能延迟事件；overlap=false 时轨道满只能丢弃这一条，
+        // 不能复用仍在显示的轨道叠字。
+        let lane = if let Some(lane) = lane_free.iter().position(|until| *until <= at) {
+            lane
+        } else if profile.overlap {
+            pick_lane(&lane_free, at)
+        } else {
+            continue;
+        };
         let y = LANE_TOP + lane as i64 * lane_height;
         let duration = ((PLAY_RES_X as f64 + width as f64) / scroll_speed * 1000.0) as i64;
         // 下一条要等上一条的尾巴完全进入画面（再留 24px 间隙）才能复用轨道。
         let lane_ms = ((width as f64 + 24.0) / scroll_speed * 1000.0) as i64;
         lane_free[lane] = at + lane_ms.max(1);
         ass.push_str(&format!(
-            "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\move({PLAY_RES_X},{y},-{width},{y}){alpha_tag}\\c{colour}}}{body}\n",
+            "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\move({PLAY_RES_X},{y},-{width},{y}){text_alpha_tag}\\c{colour}}}{body}\n",
             ass_time(at),
             ass_time(at + duration)
+        ));
+    }
+    sc_cards.sort_by_key(|card| card.1);
+    for (_, at, end, y, line) in sc_cards {
+        let Some(card) = line.sc.as_ref() else {
+            continue;
+        };
+        let x = if profile.sc_side == "right" {
+            PLAY_RES_X - SC_MARGIN - sc_layout.card_w
+        } else {
+            SC_MARGIN
+        };
+        ass.push_str(&render_sc_card(
+            at,
+            end,
+            y,
+            &line,
+            card,
+            &ScPaint {
+                x,
+                layout: sc_layout,
+                alpha: &alpha_tag,
+                name_alpha: &name_alpha_tag,
+                bold: profile.bold,
+            },
         ));
     }
 
@@ -1237,9 +1288,14 @@ const ATOMIC_EXPORT_COMMENT: &[u8] = b"; HIVECAST subtitle export\n";
 
 pub fn write_danmaku_ass(jsonl: &Path, exclusive: bool) -> Result<PostResult, AppError> {
     use std::io::Write;
-    let ass = render_danmaku_ass(jsonl)?;
     let out = sibling(jsonl, "", "ass");
-    let mut file = tempfile::NamedTempFile::new_in(jsonl.parent().unwrap_or(Path::new(".")))?;
+    if exclusive && out.exists() {
+        return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+    }
+    let ass = render_danmaku_ass(jsonl)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(".hivecast-ass-")
+        .tempfile_in(jsonl.parent().unwrap_or(Path::new(".")))?;
     file.write_all(ASS_INFO)?;
     file.write_all(ATOMIC_EXPORT_COMMENT)?;
     file.write_all(&ass.as_bytes()[ASS_INFO.len()..])?;
@@ -1250,13 +1306,16 @@ pub fn write_danmaku_ass(jsonl: &Path, exclusive: bool) -> Result<PostResult, Ap
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
                 return Err(e.error.into());
             }
-            Err(e) => {
-                // 跨卷时在目标卷重新暂存并排他发布。
-                crate::post::copy_no_clobber(e.file.path(), &out)?;
-            }
+            Err(e) => return Err(e.error.into()),
         }
     } else {
         file.persist(&out).map_err(|e| e.error)?;
+    }
+    // NamedTempFile 在 Unix 默认 0600；字幕是用户要打开/拖进播放器的普通文件。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644));
     }
     tracing::info!(
         target: "hivecast_lib::postprocess",
@@ -1432,7 +1491,7 @@ fn escape_text(text: &str) -> String {
     text.replace('\\', "＼")
         .replace('{', "｛")
         .replace('}', "｝")
-        .replace(['\n', '\r'], " ")
+        .replace(['\n', '\r', '\0'], " ")
 }
 
 #[cfg(test)]
@@ -2218,6 +2277,38 @@ mod tests {
                 "缺少槽位 y={y}，三张 SC 会重叠"
             );
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn slice_danmaku_same_profile_path_keeps_sidecar() {
+        let dir =
+            std::env::temp_dir().join(format!("hivecast-slice-profile-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("clip.split-src");
+        let out = dir.join("clip.jsonl");
+        std::fs::write(
+            &source,
+            "{\"t\":1000,\"k\":\"chat\",\"c\":\"保留外观\",\"col\":16777215}\n",
+        )
+        .unwrap();
+        let profile = DanmakuProfile {
+            opacity: 0.66,
+            ..DanmakuProfile::default()
+        };
+        write_profile_sidecar(&source, &profile).unwrap();
+        let before = std::fs::metadata(danmaku_profile_path(&source))
+            .unwrap()
+            .len();
+        assert!(before > 0);
+
+        let count = slice_danmaku(&source, &out, 0, None).unwrap();
+        assert_eq!(count, 1);
+        // source 与 out 的 profile 路径相同；旧实现会在这里把文件 copy 到自身清零。
+        let after = std::fs::metadata(danmaku_profile_path(&out)).unwrap();
+        assert_eq!(after.len(), before, "同路径切片不能截断 Profile");
+        let parsed = read_profile_sidecar(&out);
+        assert!((parsed.opacity - 0.66).abs() < f64::EPSILON);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

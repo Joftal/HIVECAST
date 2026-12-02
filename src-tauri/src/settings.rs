@@ -945,7 +945,7 @@ mod tests {
         assert!(!loaded.burn_confirm);
         assert_eq!(
             burn_options(&loaded).summary(),
-            "跟随源 · CRF28 · medium · AAC192k"
+            "跟随源 · CRF28 · 均衡 · AAC192k"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -703,6 +703,9 @@ export default function Player({
           setPlaying(false);
           onPlayingChange?.(false);
         }}
+        onWaiting={() => onPlayingChange?.(false)}
+        onStalled={() => onPlayingChange?.(false)}
+        onError={() => onPlayingChange?.(false)}
         onTimeUpdate={(event) => {
           const next = startMs + event.currentTarget.currentTime * 1000;
           setPositionMs(next);

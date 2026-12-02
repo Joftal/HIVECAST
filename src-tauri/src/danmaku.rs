@@ -1738,6 +1738,10 @@ fn parse_message(body: &[u8]) -> Option<DanmakuMessage> {
                 .unwrap_or_default()
                 .to_string();
             let price = u64_at(&data, "/price");
+            // 空 SC `{}` 不应落成 `[0 元] ` 的假事件。
+            if price == 0 && text.trim().is_empty() {
+                return None;
+            }
             let user = {
                 let name = string_at(&data, "/uinfo/base/name");
                 if name.is_empty() {

@@ -19,4 +19,4 @@ state: string,
 /**
  * 此刻磁盘上是否还能找到
  */
-exists: boolean, createdAt: number, deletedAt: number, };
+exists: boolean, createdAt: number, deletedAt: number | null, };

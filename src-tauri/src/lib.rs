@@ -240,7 +240,9 @@ pub fn run() {
                         == Some("true");
                     let busy = state.recorder.active_count() > 0
                         || state.recorder.starting_count() > 0
-                        || !state.view.snapshot().is_empty();
+                        || !state.view.snapshot().is_empty()
+                        || crate::post::active_count() > 0
+                        || !state.jobs.list().is_empty();
                     if let Err(err) = crate::power::apply(wanted && busy) {
                         tracing::warn!(error = %err, "设置防休眠失败");
                     }
@@ -452,6 +454,7 @@ pub fn run() {
             commands::media_delete_source,
             commands::media_play,
             commands::media_stop,
+            commands::media_stop_variant,
             commands::active_tasks,
             commands::task_board,
             commands::task_center,

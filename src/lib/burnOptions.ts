@@ -70,9 +70,3 @@ export function burnPresetLabel(t: (key: string) => string, value: string): stri
 export function burnAudioLabel(t: (key: string) => string, value: string): string {
   return t(BURN_AUDIO_OPTIONS.find((item) => item.value === value)?.labelKey ?? "burn.audioAac192");
 }
-
-export function burnSummary(t: (key: string, options?: Record<string, unknown>) => string, options: BurnOptions): string {
-  const size = burnResolutionLabel(t, options.resolution);
-  const audio = burnAudioLabel(t, options.audio);
-  return t("burn.summary", { resolution: size, crf: options.crf, preset: burnPresetLabel(t, options.preset), audio });
-}

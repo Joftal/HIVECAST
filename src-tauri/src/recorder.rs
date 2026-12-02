@@ -3009,6 +3009,16 @@ impl Recorder {
                     let _ = std::fs::remove_file(&source);
                     if first_sliced && Path::new(master) != first_jsonl {
                         let _ = std::fs::remove_file(master);
+                        // 第 0 段顺延成了别的 stem：原 JSONL 的 Profile 已经没有归属。
+                        let _ = std::fs::remove_file(crate::postprocess::danmaku_profile_path(
+                            Path::new(master),
+                        ));
+                    } else if clip_danmaku.first().is_some_and(Option::is_none) {
+                        // 第 0 段没有弹幕且输出就是原 JSONL：JSONL 已被 slice_danmaku 删除，
+                        // 不让 Profile 变成没有宿主的孤儿文件。
+                        let _ = std::fs::remove_file(crate::postprocess::danmaku_profile_path(
+                            Path::new(master),
+                        ));
                     }
                 }
             }
@@ -3192,10 +3202,11 @@ impl Recorder {
                 danmaku_count,
             );
             if !targets.is_empty() {
-                // 长录像的 ASS 可能很大：放到 blocking 线程，不拖住收尾与下一场开录。
-                drop(tokio::task::spawn_blocking(move || {
-                    Self::auto_export_ass_files(targets)
-                }));
+                // 放进 blocking 线程做解析/落盘，但等待它完成：退出守卫和紧随其后的
+                // 保留策略都还在 finalize 作用域内，不能让 ASS 任务脱管去和删文件竞态。
+                post_job.progress(97, "danmaku", Some("自动导出 ASS"));
+                let _ =
+                    tokio::task::spawn_blocking(move || Self::auto_export_ass_files(targets)).await;
             }
         }
         if final_status == "finished" && history_ok {
@@ -4095,7 +4106,8 @@ pub(crate) async fn retry_finalize_with_lease(
         manifest = %manifest_path.display(),
         "手动重试录制收尾"
     );
-    match recover_split_manifest(db, &manifest_path, session_id).await {
+    let auto_ass = crate::settings::load(db).record_danmaku_auto_ass;
+    match recover_split_manifest(db, &manifest_path, session_id, auto_ass).await {
         Some((recovered, bytes)) if !manifest_path.exists() => {
             tracing::info!(
                 session = %session_id,
@@ -4126,7 +4138,12 @@ pub(crate) async fn retry_finalize_with_lease(
 /// 按清单恢复一次分割收尾：已渲染的片段直接沿用，缺失的按分片范围重跑。
 ///
 /// 返回 None 表示清单不可读，应保留整组和登记等待重试。
-async fn recover_split_manifest(db: &Db, file: &Path, session_id: &str) -> Option<(usize, u64)> {
+async fn recover_split_manifest(
+    db: &Db,
+    file: &Path,
+    session_id: &str,
+    auto_ass: bool,
+) -> Option<(usize, u64)> {
     let mut manifest = match read_manifest(file) {
         Ok(manifest) => manifest,
         Err(err) => {
@@ -4292,7 +4309,7 @@ async fn recover_split_manifest(db: &Db, file: &Path, session_id: &str) -> Optio
                     match crate::postprocess::recovered_chat_count(track) {
                         Ok(n) => {
                             count = n;
-                            if n > 0 {
+                            if n > 0 && (auto_ass || track.with_extension("ass").is_file()) {
                                 if let Err(err) = crate::postprocess::recover_danmaku_ass(track, n)
                                 {
                                     tracing::warn!(%err, "恢复弹幕字幕失败，保留清单重试");
@@ -4433,7 +4450,9 @@ pub async fn recover_parts(db: &Db, deferred: &HashSet<String>) -> (usize, u64) 
     let mut recovered = 0usize;
     let mut bytes = 0u64;
     let mut handled = deferred.clone();
-    let post = crate::post::PostConfig::from_settings(&crate::settings::load(db));
+    let settings = crate::settings::load(db);
+    let post = crate::post::PostConfig::from_settings(&settings);
+    let auto_ass = settings.record_danmaku_auto_ass;
     let rows = match db.manifest_sessions() {
         Ok(rows) => rows,
         Err(err) => {
@@ -4455,7 +4474,9 @@ pub async fn recover_parts(db: &Db, deferred: &HashSet<String>) -> (usize, u64) 
         let Ok(_lease) = acquire_finalize_retry(&file) else {
             continue;
         };
-        if let Some((count, size)) = recover_split_manifest(db, Path::new(&file), &id).await {
+        if let Some((count, size)) =
+            recover_split_manifest(db, Path::new(&file), &id, auto_ass).await
+        {
             recovered += count;
             bytes += size;
         } else if let Err(err) = db.mark_manifest_unreadable(&id, &file) {
@@ -4481,7 +4502,7 @@ pub async fn recover_parts(db: &Db, deferred: &HashSet<String>) -> (usize, u64) 
             if handled.contains(&id) || !Path::new(&file).is_absolute() {
                 continue;
             }
-            match recover_terminal_session(db, &id, Path::new(&file), &post).await {
+            match recover_terminal_session(db, &id, Path::new(&file), &post, auto_ass).await {
                 Ok(Some((count, size))) => {
                     recovered += count;
                     bytes += size;
@@ -4500,6 +4521,7 @@ async fn recover_terminal_session(
     id: &str,
     path: &Path,
     post: &crate::post::PostConfig,
+    auto_ass: bool,
 ) -> Result<Option<(usize, u64)>, AppError> {
     let Some(session) = db.get_session(id)? else {
         return Ok(None);
@@ -4519,7 +4541,10 @@ async fn recover_terminal_session(
                 && session.reason.as_deref() == Some("app_exit")
                 && track.is_file()
                 && (session.danmaku_count == 0
-                    || crate::postprocess::ass_needs_recovery(track, session.danmaku_count)?) =>
+                    // 已有字幕不完整才修复；缺失字幕只在用户开启自动导出时补。
+                    || (track.with_extension("ass").is_file()
+                        && crate::postprocess::ass_needs_recovery(track, session.danmaku_count)?)
+                    || (auto_ass && !track.with_extension("ass").exists())) =>
         {
             db.session_group_ids(id)?.len() == 1
                 && crate::postprocess::recovered_chat_count(track)? > 0
@@ -4584,7 +4609,7 @@ async fn recover_terminal_session(
         write_manifest(&file, &manifest).map_err(AppError::Internal)?;
     }
     db.set_split_manifest(id, Some(&file_name))?;
-    Ok(recover_split_manifest(db, &file, id).await)
+    Ok(recover_split_manifest(db, &file, id, auto_ass).await)
 }
 
 fn emit_notice(
@@ -5927,7 +5952,7 @@ mod tests {
         db.set_split_manifest("s1", Some(&file.display().to_string()))
             .expect("登记清单");
 
-        let (count, bytes) = recover_split_manifest(&db, &file, "s1")
+        let (count, bytes) = recover_split_manifest(&db, &file, "s1", true)
             .await
             .expect("恢复");
         assert_eq!(count, 2);
@@ -6098,7 +6123,7 @@ mod tests {
         db.set_split_manifest("s1", Some(&file.display().to_string()))
             .expect("登记清单");
 
-        let (count, bytes) = recover_split_manifest(&db, &file, "s1")
+        let (count, bytes) = recover_split_manifest(&db, &file, "s1", true)
             .await
             .expect("恢复");
         assert_eq!(count, 2);
@@ -6179,7 +6204,7 @@ mod tests {
         db.set_split_manifest("s1", Some(&file.display().to_string()))
             .expect("登记清单");
 
-        let (count, bytes) = recover_split_manifest(&db, &file, "s1")
+        let (count, bytes) = recover_split_manifest(&db, &file, "s1", true)
             .await
             .expect("恢复");
         assert_eq!(count, 2);
@@ -6301,7 +6326,7 @@ mod tests {
         db.set_split_manifest("s1", Some(&file.display().to_string()))
             .expect("登记清单");
 
-        let (count, bytes) = recover_split_manifest(&db, &file, "s1")
+        let (count, bytes) = recover_split_manifest(&db, &file, "s1", true)
             .await
             .expect("恢复");
         assert_eq!(count, 2, "缺失的首段不能挡住后面两段");

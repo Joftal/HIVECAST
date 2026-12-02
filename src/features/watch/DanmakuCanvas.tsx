@@ -219,6 +219,11 @@ export default function DanmakuCanvas({
   // SC 卡片是持久堆叠：调字号/字体/描边时 effect 会重启，但卡片不能跟着清空。
   // 把卡片列表放在 ref 里跨 effect 存活；房间/录像/SC 模式变化时再显式清空。
   const scItemsRef = useRef<SuperChatItem[]>([]);
+  // 外观设置变化会重启绘制 effect；动画时钟必须跨 effect 保留，
+  // 否则暂停/后台切换设置后 SC 的 bornAt 与 now 会重新对表。
+  const animClockRef = useRef(0);
+  // 暂停/恢复时由 effect 外部触发一帧重绘；暂停时不再保留 60fps rAF。
+  const redrawRef = useRef<(() => void) | null>(null);
   const scSessionRef = useRef("");
   const scMessagesRef = useRef<DanmakuMessage[] | null>(null);
   const opacity = useDanmakuPrefs((state) => state.opacity);
@@ -234,6 +239,11 @@ export default function DanmakuCanvas({
   const scSide = useDanmakuPrefs((state) => state.scSide);
 
   useEffect(() => {
+    redrawRef.current?.();
+  }, [paused]);
+
+  useEffect(() => {
+    if (!enabled) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -259,7 +269,7 @@ export default function DanmakuCanvas({
     }
     // 回放暂停时 rAF 仍在跑，但动画时钟不能前进；否则 SC 会在暂停的
     // 静态画面上按墙钟 10 秒消失、滚动弹幕也会自己飞走。
-    let animClock = 0;
+    let animClock = animClockRef.current;
     let lastFrame: number | null = null;
     let width = 0;
     let height = 0;
@@ -272,6 +282,7 @@ export default function DanmakuCanvas({
     const failedEmotes = new Set<string>();
     const preloadEmote = (emote: Emote | null | undefined) => {
       if (!emote || images.has(emote.url) || failedEmotes.has(emote.url)) return;
+      if (images.size >= 200) images.clear();
       const image = new Image();
       image.decoding = "async";
       image.referrerPolicy = "no-referrer";
@@ -291,9 +302,12 @@ export default function DanmakuCanvas({
     // 这样不需要引入 GIF 解码器，也能完整支持 WebP 动图与透明通道。
     const animatedNodes = new Map<LaidSegment, HTMLImageElement>();
     const animatedFailed = new Set<string>();
+    // 暂停时把动图当前帧冻结为静态 canvas，隐藏会继续播放的 DOM <img>。
+    const animatedSnapshots = new Map<LaidSegment, HTMLCanvasElement>();
     const clearAnimated = () => {
       for (const node of animatedNodes.values()) node.remove();
       animatedNodes.clear();
+      animatedSnapshots.clear();
     };
     const animatedReady = (segment: LaidSegment): boolean => {
       if (segment.kind !== "emote") return false;
@@ -340,6 +354,28 @@ export default function DanmakuCanvas({
           node.style.visibility = "hidden";
           continue;
         }
+        if (pausedRef.current) {
+          let snapshot = animatedSnapshots.get(segment);
+          if (!snapshot && node.complete && node.naturalWidth > 0) {
+            snapshot = document.createElement("canvas");
+            snapshot.width = Math.max(1, Math.round(segment.width));
+            snapshot.height = Math.max(1, Math.round(segment.height));
+            snapshot
+              .getContext("2d")
+              ?.drawImage(node, 0, 0, snapshot.width, snapshot.height);
+            animatedSnapshots.set(segment, snapshot);
+          }
+          if (snapshot) {
+            ctx.drawImage(snapshot, segmentX, segmentY, segment.width, segment.height);
+            node.style.visibility = "hidden";
+          } else {
+            // 图片尚未解码完时先保持可见，避免暂停瞬间表情直接消失。
+            node.style.visibility = "visible";
+            node.style.transform = `translate3d(${segmentX}px, ${segmentY}px, 0)`;
+          }
+          continue;
+        }
+        animatedSnapshots.delete(segment);
         node.style.visibility = "visible";
         node.style.transform = `translate3d(${segmentX}px, ${segmentY}px, 0)`;
       }
@@ -349,6 +385,7 @@ export default function DanmakuCanvas({
         if (segment.kind !== "emote" || !segment.emote.animated) continue;
         animatedNodes.get(segment)?.remove();
         animatedNodes.delete(segment);
+        animatedSnapshots.delete(segment);
       }
     };
     // 回放游标：只按播放位置单调推进，seek 时重置。
@@ -586,12 +623,19 @@ export default function DanmakuCanvas({
         }
         if (!placed) {
           if (!overlap) {
-            // 不允许重叠：放回队首，等下一帧有空间；队列本身不丢消息。
-            queue.unshift(message);
-            break;
+            // 没有任何在飞项时强制落首行，避免高表情/小区域导致队列头永久卡死。
+            if (items.length === 0) {
+              placed = true;
+              top = AREA_TOP;
+            } else {
+              // 不允许重叠：放回队首，等下一帧有空间；队列本身不丢消息。
+              queue.unshift(message);
+              break;
+            }
+          } else {
+            // 允许重叠：没有完整空位时从首行开始叠，避免高弹幕量下持续排队。
+            top = AREA_TOP;
           }
-          // 允许重叠：没有完整空位时从首行开始叠，避免高弹幕量下持续排队。
-          top = AREA_TOP;
         }
 
         items.push({
@@ -621,10 +665,18 @@ export default function DanmakuCanvas({
         const candidate = line + char;
         if (line && ctx.measureText(candidate).width > maxWidth) {
           // 行首禁则：B 站是 DOM 排版，浏览器不会把逗号/句号甩到下一行；
-          // canvas 手动折行时让标点悬挂，避免出现“，继续加油”这种行首标点。
+          // canvas 手动折行时最多悬挂 2 个标点，连续 12 个“！”不能一路溢出卡片。
           if (SC_CLOSING_PUNCT.includes(char)) {
-            line = candidate;
-            continue;
+            const chars = Array.from(line);
+            let trailing = 0;
+            for (let index = chars.length - 1; index >= 0; index -= 1) {
+              if (!SC_CLOSING_PUNCT.includes(chars[index])) break;
+              trailing += 1;
+            }
+            if (trailing < 2) {
+              line = candidate;
+              continue;
+            }
           }
           // 行尾禁则：左引号/左括号不能留在上一行末尾。
           const last = Array.from(line).pop() ?? "";
@@ -781,6 +833,11 @@ export default function DanmakuCanvas({
       ctx.fillText(amount, x + cardW - padX, headerCenterY);
 
       // 正文：最多 3 行，超出省略；跟随字体族/粗体。
+      // 再夹一层 clip：极端标点/字体测量误差也不能画到卡片右边界外。
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x + padX, y + headerH, cardW - padX * 2, cardH - headerH);
+      ctx.clip();
       ctx.font = bodyFont;
       ctx.fillStyle = tier.contentFg;
       ctx.textAlign = "left";
@@ -791,6 +848,7 @@ export default function DanmakuCanvas({
           y + headerH + padY + lineH * (index + 0.5),
         );
       });
+      ctx.restore();
 
       ctx.restore();
     };
@@ -934,7 +992,6 @@ export default function DanmakuCanvas({
     };
 
     const draw = (_frameAt: number) => {
-      raf = requestAnimationFrame(draw);
       if (disposed) return;
       const frameNow = clock ? clock() : _frameAt;
       if (lastFrame === null) {
@@ -948,6 +1005,7 @@ export default function DanmakuCanvas({
         lastFrame = frameNow;
       }
       const now = animClock;
+      animClockRef.current = now;
 
       ctx.clearRect(0, 0, width, height);
       if (!enabledRef.current) {
@@ -964,9 +1022,12 @@ export default function DanmakuCanvas({
       const replay = replayRef.current;
       if (replay) {
         const pos = replay.positionMs;
-        const seeked = replay.messages !== replayMessages || pos < replayLastPos - 1500;
-        // 向前跳超过 2.5s 也按 seek 处理，避免把错过的几百条一次性倒进队列。
-        if (seeked || pos > replayLastPos + 2500) {
+        const messagesChanged = replay.messages !== replayMessages;
+        // 只有真正的时间跳变才清屏。滑窗每 ~90 秒换一批 messages 是常态，
+        // 若按数组引用清空，在飞弹幕和 SC 会在窗口边缘瞬间消失。
+        const jumped =
+          pos < replayLastPos - 1500 || pos > replayLastPos + 2500;
+        if (jumped) {
           queue.length = 0;
           items.length = 0;
           fixedQueue.length = 0;
@@ -976,6 +1037,10 @@ export default function DanmakuCanvas({
           if (animatedNodes.size > 0) clearAnimated();
           replayCursor = lowerBound(replay.messages, pos);
           rebuildSuperChatHistory(replay.messages, replayCursor, now, pos);
+          replayMessages = replay.messages;
+        } else if (messagesChanged) {
+          // 新窗口与旧窗口有重叠：保留在飞项，只把游标移到新数组的当前位置。
+          replayCursor = lowerBound(replay.messages, pos);
           replayMessages = replay.messages;
         }
         while (
@@ -1049,6 +1114,34 @@ export default function DanmakuCanvas({
         stackBottom = y - SC_GAP * layout.scale;
         if (stackBottom <= 0) break;
       }
+      if (!pausedRef.current) {
+        raf = requestAnimationFrame(draw);
+      }
+    };
+
+    redrawRef.current = () => {
+      if (disposed) return;
+      cancelAnimationFrame(raf);
+      raf = 0;
+      if (!pausedRef.current) {
+        animatedSnapshots.clear();
+      } else {
+        for (const [segment, node] of animatedNodes) {
+          if (segment.kind !== "emote") continue;
+          if (!node.complete || node.naturalWidth <= 0) continue;
+          if (!animatedSnapshots.has(segment)) {
+            const snapshot = document.createElement("canvas");
+            snapshot.width = Math.max(1, Math.round(segment.width));
+            snapshot.height = Math.max(1, Math.round(segment.height));
+            snapshot
+              .getContext("2d")
+              ?.drawImage(node, 0, 0, snapshot.width, snapshot.height);
+            animatedSnapshots.set(segment, snapshot);
+          }
+          node.style.visibility = "hidden";
+        }
+      }
+      draw(performance.now());
     };
 
     raf = requestAnimationFrame(draw);
@@ -1072,6 +1165,7 @@ export default function DanmakuCanvas({
 
     return () => {
       disposed = true;
+      redrawRef.current = null;
       cancelAnimationFrame(raf);
       observer.disconnect();
       off?.();
@@ -1085,6 +1179,7 @@ export default function DanmakuCanvas({
       failedEmotes.clear();
     };
   }, [
+    enabled,
     roomId,
     fontScale,
     speedScale,

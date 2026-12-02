@@ -954,7 +954,7 @@ function DetailDrawer({
             ) : null}
             {retryTask ? (
               <Button size="sm" variant="secondary" disabled={busy} onClick={() => onRetry(retryTask)}>
-                {t("tasks.retry")}
+                {retryTask.kind === "burn" ? t("tasks.retryBurn") : t("tasks.retry")}
               </Button>
             ) : null}
             {cancelTask ? (
@@ -1493,14 +1493,23 @@ export default function TasksPage({
 
   const retry = async (task: TaskView) => {
     if (!task.sessionId) return;
+    // 烧录重试会在后端跑整场 x264 编码，可能持续数分钟。不能一直持有
+    // 全局 busyId，否则任务页所有取消/重试按钮会被锁死；后台派发后立即
+    // 放开 UI，取消按钮仍能命中 post::TASKS 里的真实任务。
+    if (task.kind === "burn") {
+      void sessionBurnRetry(task.sessionId)
+        .then(() => {
+          notify.info(t("tasks.retryBurnRequested"));
+          return load();
+        })
+        .catch((err) => notify.error(err));
+      return;
+    }
     setBusyId(task.id);
     try {
       if (task.kind === "finalize") {
         await finalizeRetry(task.sessionId);
         notify.info(t("tasks.retryFinalizeRequested"));
-      } else if (task.kind === "burn") {
-        await sessionBurnRetry(task.sessionId);
-        notify.info(t("tasks.retryBurnRequested"));
       } else {
         await postRetry(task.sessionId);
         notify.info(t("tasks.retryRequested"));

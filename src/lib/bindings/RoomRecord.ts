@@ -6,7 +6,7 @@
  * 平台侧的展示信息会被轮询刷新；auto_record / record_qn / view_qn 是本地设置，
  * 轮询不会覆盖它们。
  */
-export type RoomRecord = { id: string, platform: string, roomKey: string, canonicalUrl: string, title: string, hostName: string, avatarUrl: string | null, coverUrl: string | null, areaName: string | null, isLive: boolean, startedAt: number, online: number,
+export type RoomRecord = { id: string, platform: string, roomKey: string, canonicalUrl: string, title: string, hostName: string, avatarUrl: string | null, coverUrl: string | null, areaName: string | null, isLive: boolean, startedAt: number | null, online: number | null,
 /**
  * 开播后是否自动录制
  */
@@ -26,11 +26,11 @@ viewQn: number,
 /**
  * 录制线路偏好（线路组名，None = 自动选最优）
  */
-recordLine: string | null, lastCheckedAt: number,
+recordLine: string | null, lastCheckedAt: number | null,
 /**
  * 最近一场录制的摘要；由 session 写入/收尾时刷新，监控列表不再单独查 sessions。
  */
-lastSessionId: string | null, lastSessionStartedAt: number, lastSessionDurationMs: number,
+lastSessionId: string | null, lastSessionStartedAt: number | null, lastSessionDurationMs: number,
 /**
  * 最近一场录制的最终状态、原因与文件大小；详情抽屉用来显示结果。
  */
@@ -50,7 +50,7 @@ titleInclude: string | null, titleExclude: string | null,
 /**
  * 单房间分片覆盖；None = 跟随全局设置，0 = 关闭该项。
  */
-splitMaxDurationSec: number, splitMaxSizeMb: number,
+splitMaxDurationSec: number | null, splitMaxSizeMb: number | null,
 /**
  * 单房间通知覆盖；None = 跟随全局设置。
  */

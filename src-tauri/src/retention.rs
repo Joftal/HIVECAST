@@ -131,7 +131,12 @@ pub fn enforce_from_settings(db: &Db) -> Cleaned {
                 for path in session
                     .file_path
                     .iter()
-                    .chain(session.source_path.iter())
+                    .chain(
+                        session
+                            .source_path
+                            .iter()
+                            .filter(|_| !session.source_deleted),
+                    )
                     .chain(session.burn_path.iter())
                     .chain(session.danmaku_path.iter())
                 {
