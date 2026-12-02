@@ -1229,7 +1229,13 @@ export default function SettingsView({
                     max={BURN_CRF_MAX}
                     step={1}
                     value={settings.burnCrf}
-                    onChange={(event) => patch({ burnCrf: Math.round(Number(event.target.value)) })}
+                    onChange={(event) => {
+                      // 清空输入框时保留原值，避免 UI 瞬时显示 0 而保存时被夹到 18。
+                      if (event.target.value.trim() === "") return;
+                      const next = Number(event.target.value);
+                      if (!Number.isFinite(next)) return;
+                      patch({ burnCrf: Math.round(next) });
+                    }}
                     className={FIELD + " font-mono tabular-nums"}
                   />
                 </div>

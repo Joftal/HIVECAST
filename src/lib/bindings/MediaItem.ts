@@ -59,4 +59,20 @@ postError: string | null,
 /**
  * 磁盘上是否还有源封装母带
  */
-hasSource: boolean, };
+hasSource: boolean,
+/**
+ * 最近一次成功烧录的派生文件；不占用主文件 path
+ */
+burnPath: string | null,
+/**
+ * 烧录状态：none | running | done | failed | cancelled
+ */
+burnState: string,
+/**
+ * 最近一次烧录失败原因
+ */
+burnError: string | null,
+/**
+ * 磁盘上是否还有可播放的烧录版
+ */
+hasBurn: boolean, };

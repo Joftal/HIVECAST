@@ -1209,6 +1209,9 @@ impl Recorder {
             post_state: crate::post::STATE_RECORDING.to_string(),
             source_deleted: false,
             post_error: None,
+            burn_path: None,
+            burn_state: "none".into(),
+            burn_error: None,
             group_id: None,
             clip_index: 0,
         });
@@ -3038,6 +3041,9 @@ impl Recorder {
                     post_state: clip.post_state.clone(),
                     source_deleted: false,
                     post_error: clip.post_error.clone(),
+                    burn_path: None,
+                    burn_state: "none".into(),
+                    burn_error: None,
                     group_id: Some(group_id.clone()),
                     clip_index: index as i64,
                 };
@@ -3106,33 +3112,8 @@ impl Recorder {
             }
         }
 
-        // 弹幕存档（.jsonl）随录随写；收尾时顺手导出一份 .ass，媒体目录里直接可用。
-        // 分割录制要为每个片段各导一份，时间轴已随片段 JSONL 归零。
-        let ass_targets: Vec<(String, i64)> = if rendered.len() > 1 {
-            clip_danmaku
-                .iter()
-                .filter_map(|entry| entry.clone())
-                .collect()
-        } else {
-            db_danmaku_path
-                .clone()
-                .filter(|_| db_danmaku_count > 0)
-                .map(|path| (path, db_danmaku_count))
-                .into_iter()
-                .collect()
-        };
-        for (path, _) in ass_targets {
-            match crate::postprocess::danmaku_to_ass(std::path::Path::new(&path)) {
-                Ok(result) => tracing::info!(ass = %result.path, "已导出弹幕字幕"),
-                Err(err) => tracing::warn!(
-                    session_id = %active.recording.session_id,
-                    %err,
-                    file = %path,
-                    "导出弹幕字幕失败"
-                ),
-            }
-        }
-
+        // 弹幕存档（.jsonl）随录随写；ASS 只在用户点击「导出 ASS」或烧录时按需生成，
+        // 收尾不再自动写同名 .ass，避免覆盖用户手动编辑的字幕。
         if final_status == "finished" && history_ok {
             post_job.progress(98, "thumbnail", Some("生成封面缩略图"));
             self.queue_thumb(app, &active.recording.session_id);
@@ -4307,6 +4288,9 @@ async fn recover_split_manifest(db: &Db, file: &Path, session_id: &str) -> Optio
                 post_state: post_state.clone(),
                 source_deleted: false,
                 post_error: post_error.clone(),
+                burn_path: None,
+                burn_state: "none".into(),
+                burn_error: None,
                 group_id: None,
                 clip_index: 0,
             };
@@ -5798,6 +5782,9 @@ mod tests {
             post_state: "done".into(),
             source_deleted: false,
             post_error: None,
+            burn_path: None,
+            burn_state: "none".into(),
+            burn_error: None,
             group_id: None,
             clip_index: 0,
         };
@@ -5957,6 +5944,9 @@ mod tests {
             post_state: "done".into(),
             source_deleted: false,
             post_error: None,
+            burn_path: None,
+            burn_state: "none".into(),
+            burn_error: None,
             group_id: None,
             clip_index: 0,
         })

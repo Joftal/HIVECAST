@@ -474,6 +474,12 @@ pub struct RecordSession {
     pub source_deleted: bool,
     /// 后处理失败原因；失败时 file_path 仍指向可播放的源文件
     pub post_error: Option<String>,
+    /// 最近一次成功烧录的派生文件；不占用主文件 file_path
+    pub burn_path: Option<String>,
+    /// 烧录状态：none | running | done | failed | cancelled
+    pub burn_state: String,
+    /// 最近一次烧录失败原因
+    pub burn_error: Option<String>,
     /// 分割录制：同一场直播的片段共享 group_id（首片段 id）；普通录制为空
     pub group_id: Option<String>,
     /// 分割录制：片段序号，从 0 递增
@@ -1398,7 +1404,7 @@ pub struct Incident {
 pub struct MediaFile {
     pub session_id: String,
     pub path: String,
-    /// main | source | derived
+    /// main | source | burn | derived
     pub role: String,
     #[ts(type = "number")]
     pub size: i64,
@@ -1480,6 +1486,14 @@ pub struct MediaItem {
     pub post_error: Option<String>,
     /// 磁盘上是否还有源封装母带
     pub has_source: bool,
+    /// 最近一次成功烧录的派生文件；不占用主文件 path
+    pub burn_path: Option<String>,
+    /// 烧录状态：none | running | done | failed | cancelled
+    pub burn_state: String,
+    /// 最近一次烧录失败原因
+    pub burn_error: Option<String>,
+    /// 磁盘上是否还有可播放的烧录版
+    pub has_burn: bool,
 }
 
 /// 媒体库一页数据：items 是本页，total 是当前筛选条件下的总条数。

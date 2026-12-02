@@ -441,30 +441,33 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
         draft.sessions.clone()
     };
 
-    // 后处理重试成功后，session.post_state 会回到 done；同一 Run 里上一次失败或
-    // 被退出打断的 post/remux 任务不应继续把整条 Run 标成失败、也不应继续提供
-    // 重复的重试入口。
-    //
-    // 分组录制必须按片段判断，而不是等所有片段都 done：两个片段都失败时，重试
-    // 好第一段之后如果仍保留它的旧失败任务，异常卡会一直指向已经成功的片段，
-    // 再点「重试后处理」只会得到「只有失败或已取消的后处理才能重试」，真正失败
-    // 的第二段反而没有入口。这里逐个片段清掉已经 done 的旧失败。
+    // 后处理重试成功后，session.post_state 会回到 done；烧录是独立派生任务，
+    // 成功后只回到 burn_state=done。两类旧失败任务分别按各自状态清理，不能互相遮挡。
     let post_done: HashSet<&str> = group_members
         .iter()
         .filter(|session| session.post_state == "done")
         .map(|session| session.id.as_str())
         .collect();
+    let burn_done: HashSet<&str> = group_members
+        .iter()
+        .filter(|session| session.burn_state == "done")
+        .map(|session| session.id.as_str())
+        .collect();
     let all_members_post_done = !group_members.is_empty() && post_done.len() == group_members.len();
+    let all_members_burn_done = !group_members.is_empty() && burn_done.len() == group_members.len();
     draft.tasks.retain(|task| {
-        if !matches!(task.kind.as_str(), "post" | "remux" | "burn")
-            || !matches!(task.state.as_str(), "failed" | "interrupted")
-        {
+        if !matches!(task.state.as_str(), "failed" | "interrupted") {
             return true;
         }
+        let (kind_done, all_done) = match task.kind.as_str() {
+            "post" | "remux" => (&post_done, all_members_post_done),
+            "burn" => (&burn_done, all_members_burn_done),
+            _ => return true,
+        };
         match task.session_id.as_deref() {
-            Some(session_id) => !post_done.contains(session_id),
+            Some(session_id) => !kind_done.contains(session_id),
             // 没有场次归属的旧任务无法逐段判断，退回原来的保守行为。
-            None => !all_members_post_done,
+            None => !all_done,
         }
     });
 
@@ -481,7 +484,7 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
             continue;
         }
         let has_retryable_task = draft.tasks.iter().any(|task| {
-            matches!(task.kind.as_str(), "post" | "remux" | "burn")
+            matches!(task.kind.as_str(), "post" | "remux")
                 && matches!(task.state.as_str(), "failed" | "interrupted")
                 && task.session_id.as_deref() == Some(member.id.as_str())
         });
@@ -504,6 +507,40 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
             clip_index: (group_clip_count > 1).then_some(member.clip_index.max(0) as u32 + 1),
             clip_count: 0,
             queue: "auto".into(),
+            queued_at: None,
+        });
+    }
+
+    // 烧录是独立派生任务：进程在写库前退出时 burn_state 会由启动恢复标成 failed，
+    // 但任务历史可能没有对应行。补一条合成失败任务，保留异常卡与重试入口。
+    for member in &group_members {
+        if member.burn_state != "failed" {
+            continue;
+        }
+        let has_retryable_task = draft.tasks.iter().any(|task| {
+            task.kind == "burn"
+                && matches!(task.state.as_str(), "failed" | "interrupted")
+                && task.session_id.as_deref() == Some(member.id.as_str())
+        });
+        if has_retryable_task {
+            continue;
+        }
+        draft.tasks.push(TaskView {
+            id: format!("burn:{}", member.id),
+            kind: "burn".into(),
+            title: "烧录弹幕".into(),
+            detail: None,
+            state: "failed".into(),
+            stage: Some("burn".into()),
+            percent: 0,
+            message: member.burn_error.clone(),
+            session_id: Some(member.id.clone()),
+            room_id: Some(member.room_id.clone()),
+            started_at: member.ended_at.unwrap_or(member.started_at),
+            finished_at: member.ended_at,
+            clip_index: (group_clip_count > 1).then_some(member.clip_index.max(0) as u32 + 1),
+            clip_count: 0,
+            queue: "manual".into(),
             queued_at: None,
         });
     }
@@ -872,7 +909,12 @@ fn build_stages(
     let post_tasks: Vec<&TaskView> = draft
         .tasks
         .iter()
-        .filter(|task| task.kind == "post" || task.kind == "remux" || task.kind == "burn")
+        .filter(|task| task.kind == "post" || task.kind == "remux")
+        .collect();
+    let burn_tasks: Vec<&TaskView> = draft
+        .tasks
+        .iter()
+        .filter(|task| task.kind == "burn")
         .collect();
     let member_post_failed = members.iter().any(|session| session.post_state == "failed");
     let member_post_done =
@@ -953,8 +995,37 @@ fn build_stages(
         });
     let post_detail = session.map(|session| session.post_mode.clone());
     let commit_detail = session.and_then(|session| session.file_path.clone());
+    let burn_active = burn_tasks.iter().any(|task| is_active(task))
+        || members
+            .iter()
+            .any(|session| session.burn_state == "running");
+    let burn_failed = burn_tasks.iter().any(|task| task.state == "failed")
+        || members.iter().any(|session| session.burn_state == "failed");
+    let burn_cancelled = burn_tasks.iter().any(|task| task.state == "cancelled")
+        || members
+            .iter()
+            .any(|session| session.burn_state == "cancelled");
+    let burn_done = burn_tasks.iter().any(|task| task.state == "done")
+        || members.iter().any(|session| session.burn_state == "done");
+    let burn_state = if burn_failed {
+        "failed"
+    } else if burn_active {
+        "active"
+    } else if burn_cancelled {
+        "cancelled"
+    } else if burn_done {
+        "done"
+    } else {
+        "skipped"
+    };
+    let burn_detail = session.and_then(|session| {
+        session
+            .burn_error
+            .clone()
+            .or_else(|| session.burn_path.clone())
+    });
 
-    vec![
+    let mut stages = vec![
         StageView {
             key: "record".into(),
             state: record_state.into(),
@@ -979,7 +1050,20 @@ fn build_stages(
             detail: commit_detail,
             percent: None,
         },
-    ]
+    ];
+    // 烧录是可选派生任务，只在确实发生过烧录时单独展示，避免每条录像都多一个「跳过」阶段。
+    if burn_state != "skipped" {
+        stages.insert(
+            3,
+            StageView {
+                key: "burn".into(),
+                state: burn_state.into(),
+                detail: burn_detail,
+                percent: None,
+            },
+        );
+    }
+    stages
 }
 
 fn build_platforms(
@@ -1161,6 +1245,8 @@ fn build_incidents(
                 } else if task.kind == "finalize" {
                     // 清单已消费，没有可重试的收尾工作，只看详情即可。
                     "open_task".into()
+                } else if task.kind == "burn" && task.session_id.is_some() {
+                    "retry_burn".into()
                 } else if task.session_id.is_some() {
                     "retry_post".into()
                 } else {
@@ -1962,9 +2048,60 @@ mod tests {
             post_state: post_state.into(),
             source_deleted: false,
             post_error: None,
+            burn_path: None,
+            burn_state: "none".into(),
+            burn_error: None,
             group_id: None,
             clip_index: 0,
         }
+    }
+
+    #[test]
+    fn burn_failure_is_reported_without_marking_post_stage_failed() {
+        let mut draft = draft(vec![task("manual:burn:session-1", "burn", "failed", None)]);
+        draft.session = Some(recorded_session("done"));
+        let run = finish_run(draft, 300);
+
+        // Run 仍能看到失败的烧录任务，但「后处理」阶段保持 done。
+        assert_eq!(run.state, "failed");
+        assert!(run.tasks.iter().any(|task| task.kind == "burn"));
+        assert_eq!(run.stages[2].key, "post");
+        assert_eq!(run.stages[2].state, "done");
+    }
+
+    #[test]
+    fn successful_burn_retry_hides_the_previous_burn_failure() {
+        let mut session = recorded_session("done");
+        session.burn_state = "done".into();
+        session.burn_path = Some("/tmp/a.danmaku.mp4".into());
+        let mut draft = draft(vec![
+            task("manual:burn:session-1", "burn", "failed", None),
+            task("manual:burn:session-1:retry", "burn", "done", None),
+        ]);
+        draft.session = Some(session);
+        let run = finish_run(draft, 300);
+
+        assert_eq!(run.state, "done");
+        assert!(run.tasks.iter().all(|task| task.state != "failed"));
+    }
+
+    #[test]
+    fn failed_burn_without_task_history_is_still_actionable() {
+        let mut session = recorded_session("done");
+        session.burn_state = "failed".into();
+        session.burn_error = Some("上次烧录被中断".into());
+        let mut draft = draft(Vec::new());
+        draft.session = Some(session);
+        let run = finish_run(draft, 300);
+
+        let burn = run
+            .tasks
+            .iter()
+            .find(|task| task.kind == "burn")
+            .expect("应补一条烧录失败任务");
+        assert_eq!(burn.session_id.as_deref(), Some("session-1"));
+        assert_eq!(burn.message.as_deref(), Some("上次烧录被中断"));
+        assert_eq!(run.state, "failed");
     }
 
     #[test]

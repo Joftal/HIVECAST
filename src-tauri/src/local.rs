@@ -33,6 +33,35 @@ pub const WINDOW_MS: i64 = 180_000;
 /// 窗口起点相对播放点的提前量：往回拖一点不必重开窗口。
 pub const LEAD_MS: i64 = 45_000;
 
+/// 本地回放的三个独立版本：主文件、源封装、烧录派生版。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackVariant {
+    Main,
+    Source,
+    Burn,
+}
+
+impl PlaybackVariant {
+    pub fn parse(variant: Option<&str>, source: Option<bool>) -> Self {
+        match variant.unwrap_or_default() {
+            "source" => Self::Source,
+            "burn" => Self::Burn,
+            "main" => Self::Main,
+            // 兼容只传 source 的旧调用；新前端始终显式传 variant。
+            _ if source.unwrap_or(false) => Self::Source,
+            _ => Self::Main,
+        }
+    }
+
+    fn slot(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Source => "source",
+            Self::Burn => "burn",
+        }
+    }
+}
+
 struct Active {
     key: String,
     dir: PathBuf,
@@ -70,7 +99,7 @@ impl LocalPlayer {
         db: &Db,
         session_id: &str,
         position_ms: Option<i64>,
-        source: bool,
+        variant: PlaybackVariant,
     ) -> Result<Playback, AppError> {
         let _gate = self.gate.lock().await;
 
@@ -82,22 +111,29 @@ impl LocalPlayer {
             tracing::info!(session_id, "本地回放被拒绝：录像仍在录制");
             return Err(AppError::User("这段还在录制，先停下再回放".into()));
         }
-        // 主文件和源封装是两个独立变体：各自一个 HLS 会话，互不覆盖。
-        // 同一会话里切换「看主文件 / 看源封装」时前端会先停旧变体。
-        let slot = format!("{session_id}:{}", if source { "source" } else { "main" });
-        let path = if source {
-            session.source_path.clone()
-        } else {
-            session.file_path.clone()
+        // 主文件、源封装、烧录版是三个独立变体：各自一个 HLS 会话，互不覆盖。
+        // 同一会话里切换版本时前端会先停旧变体。
+        let slot = format!("{session_id}:{}", variant.slot());
+        let path = match variant {
+            PlaybackVariant::Main => session.file_path.clone(),
+            PlaybackVariant::Source => session.source_path.clone(),
+            PlaybackVariant::Burn => session.burn_path.clone(),
         }
         .filter(|p| Path::new(p).is_absolute() && Path::new(p).is_file())
         .ok_or_else(|| {
-            tracing::warn!(session_id, source, "本地回放：录像文件已丢失");
-            AppError::User(if source {
-                "源封装文件已不存在".into()
-            } else {
-                "录像文件已不存在".into()
-            })
+            tracing::warn!(
+                session_id,
+                variant = variant.slot(),
+                "本地回放：录像文件已丢失"
+            );
+            AppError::User(
+                match variant {
+                    PlaybackVariant::Main => "录像文件已不存在",
+                    PlaybackVariant::Source => "源封装文件已不存在",
+                    PlaybackVariant::Burn => "烧录版已不存在",
+                }
+                .into(),
+            )
         })?;
 
         let duration_ms = session.duration_ms.max(0);
@@ -114,7 +150,7 @@ impl LocalPlayer {
                 Some(active) if active.contains(wanted) => {
                     tracing::debug!(
                         session_id,
-                        source,
+                        variant = variant.slot(),
                         position_ms = wanted,
                         window_start_ms = active.start_ms,
                         "本地回放命中当前窗口，复用现有转封装"
@@ -522,7 +558,10 @@ mod tests {
         drop(recorder);
         let db = Db::open(&root.join("local.sqlite")).unwrap();
         let player = LocalPlayer::new(root.join("cache"), StreamServer::start().await.unwrap());
-        let opened = player.open(&db, "s", None, false).await.unwrap();
+        let opened = player
+            .open(&db, "s", None, PlaybackVariant::Main)
+            .await
+            .unwrap();
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let playlist = http
             .get(&opened.url)
@@ -551,7 +590,11 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(
-            player.open(&db, "s", Some(500), false).await.unwrap().url,
+            player
+                .open(&db, "s", Some(500), PlaybackVariant::Main)
+                .await
+                .unwrap()
+                .url,
             opened.url
         );
         player.stop("s").await;

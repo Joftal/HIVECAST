@@ -132,6 +132,7 @@ pub fn enforce_from_settings(db: &Db) -> Cleaned {
                     .file_path
                     .iter()
                     .chain(session.source_path.iter())
+                    .chain(session.burn_path.iter())
                     .chain(session.danmaku_path.iter())
                 {
                     targets.extend(artifacts(Path::new(path)));

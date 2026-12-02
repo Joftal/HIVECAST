@@ -207,7 +207,13 @@ export default function BurnDialog({
                     step={1}
                     value={options.crf}
                     aria-label={t("burn.crf")}
-                    onChange={(event) => setOptions((current) => ({ ...current, crf: Number(event.target.value) }))}
+                    onChange={(event) => {
+                      // 清空输入框时不要立刻变成 0；保留原值，等用户输入合法数字。
+                      if (event.target.value.trim() === "") return;
+                      const next = Number(event.target.value);
+                      if (!Number.isFinite(next)) return;
+                      setOptions((current) => ({ ...current, crf: Math.round(next) }));
+                    }}
                     className="focus-ring h-9 w-[92px] rounded-[7px] border border-line bg-surface px-3 font-mono text-[12.5px] tabular-nums text-ink"
                   />
                   <span className="text-[10.5px] text-faint">{BURN_CRF_MIN}–{BURN_CRF_MAX}</span>

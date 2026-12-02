@@ -1602,12 +1602,19 @@ fn string_at(value: &Value, path: &str) -> String {
 }
 
 fn u64_at(value: &Value, path: &str) -> u64 {
-    value
-        .pointer(path)
-        .and_then(|item| {
-            item.as_u64()
-                .or_else(|| item.as_str().and_then(|text| text.parse().ok()))
-        })
+    let Some(item) = value.pointer(path) else {
+        return 0;
+    };
+    if let Some(number) = item.as_u64() {
+        return number;
+    }
+    // 平台偶尔把价格下发成 30.0 / "30.0"；按元取整，避免 SC 金额落到 0 元档。
+    let number = item
+        .as_f64()
+        .or_else(|| item.as_str().and_then(|text| text.trim().parse().ok()));
+    number
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| value.round() as u64)
         .unwrap_or(0)
 }
 
@@ -2184,6 +2191,14 @@ mod tests {
         assert_eq!(card.face, "https://i0.hdslb.com/bfs/face/avatar.jpg");
         assert_eq!(card.face_frame, "https://i0.hdslb.com/bfs/live/frame.png");
         assert_eq!(card.name_color, "#FFD700");
+    }
+
+    #[test]
+    fn u64_at_accepts_decimal_sc_price() {
+        assert_eq!(u64_at(&json!({"price": 30}), "/price"), 30);
+        assert_eq!(u64_at(&json!({"price": 30.0}), "/price"), 30);
+        assert_eq!(u64_at(&json!({"price": "30.0"}), "/price"), 30);
+        assert_eq!(u64_at(&json!({"price": -1}), "/price"), 0);
     }
 
     #[test]

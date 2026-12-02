@@ -21,6 +21,8 @@ type Props = {
   positionMs?: number;
   /** 开发预览用：用外部虚拟时钟驱动布局与动画；正式播放不传。 */
   clock?: () => number;
+  /** 回放暂停：冻结滚动/固定/SC 的动画与生命周期。 */
+  paused?: boolean;
 };
 
 type Emote = DanmakuMessage["emotes"][number];
@@ -203,12 +205,15 @@ export default function DanmakuCanvas({
   messages,
   positionMs = 0,
   clock,
+  paused = false,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const { t } = useTranslation();
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
   const replayRef = useRef<{ messages: DanmakuMessage[]; positionMs: number } | null>(null);
   replayRef.current = messages ? { messages, positionMs } : null;
   // SC 卡片是持久堆叠：调字号/字体/描边时 effect 会重启，但卡片不能跟着清空。
@@ -252,6 +257,10 @@ export default function DanmakuCanvas({
       scSessionRef.current = scSession;
       scMessagesRef.current = messages ?? null;
     }
+    // 回放暂停时 rAF 仍在跑，但动画时钟不能前进；否则 SC 会在暂停的
+    // 静态画面上按墙钟 10 秒消失、滚动弹幕也会自己飞走。
+    let animClock = 0;
+    let lastFrame: number | null = null;
     let width = 0;
     let height = 0;
     let fontSize = 25;
@@ -927,7 +936,18 @@ export default function DanmakuCanvas({
     const draw = (_frameAt: number) => {
       raf = requestAnimationFrame(draw);
       if (disposed) return;
-      const now = clock ? clock() : _frameAt;
+      const frameNow = clock ? clock() : _frameAt;
+      if (lastFrame === null) {
+        lastFrame = frameNow;
+        animClock = frameNow;
+      } else {
+        const delta = pausedRef.current
+          ? 0
+          : Math.min(100, Math.max(0, frameNow - lastFrame));
+        animClock += delta;
+        lastFrame = frameNow;
+      }
+      const now = animClock;
 
       ctx.clearRect(0, 0, width, height);
       if (!enabledRef.current) {

@@ -405,6 +405,7 @@ pub fn run() {
             commands::session_remux,
             commands::session_burn_preflight,
             commands::session_burn_danmaku,
+            commands::session_burn_retry,
             commands::post_retry,
             commands::post_cancel,
             commands::finalize_retry,

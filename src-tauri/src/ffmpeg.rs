@@ -1,5 +1,8 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use hivecast_ipc::FfmpegStatus;
@@ -7,9 +10,24 @@ use hivecast_ipc::FfmpegStatus;
 /// 用户在设置里显式指定的 ffmpeg。启动时先于后处理恢复写入，
 /// 保存设置时也会立刻更新，所有既有调用点无需感知。
 static CONFIGURED: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+/// 烧录 ffmpeg 的 `ass` 探测结果；设置变化时清空。探测会启动子进程，
+/// 不能在每次打开烧录弹窗/改参数时都重新扫描。
+static ASS_FFMPEG: OnceLock<RwLock<Option<Option<PathBuf>>>> = OnceLock::new();
+/// ffprobe 候选扫描也可能很慢（独立 ffmpeg、PATH 很长）；同样缓存。
+static PROBE_BINARY: OnceLock<RwLock<Option<Option<String>>>> = OnceLock::new();
+#[cfg(test)]
+static ASS_FILTER_CALLS: AtomicUsize = AtomicUsize::new(0);
 
 fn configured_slot() -> &'static RwLock<Option<PathBuf>> {
     CONFIGURED.get_or_init(|| RwLock::new(None))
+}
+
+fn ass_ffmpeg_slot() -> &'static RwLock<Option<Option<PathBuf>>> {
+    ASS_FFMPEG.get_or_init(|| RwLock::new(None))
+}
+
+fn probe_binary_slot() -> &'static RwLock<Option<Option<String>>> {
+    PROBE_BINARY.get_or_init(|| RwLock::new(None))
 }
 
 /// 设置页保存的手动路径；传 None 恢复自动检测。
@@ -32,6 +50,12 @@ pub fn set_configured_path(path: Option<PathBuf>) {
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     *slot = normalized;
+    *ass_ffmpeg_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    *probe_binary_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
 /// 手动配置的路径（已归一化为可执行文件，不是目录）。
@@ -77,16 +101,63 @@ pub fn resolve_with_source() -> Option<(PathBuf, &'static str)> {
     None
 }
 
-/// ffprobe 通常与 ffmpeg 同目录；找不到时后处理会退回 ffmpeg 校验。
+/// ffprobe 通常与 ffmpeg 同目录；但独立分发的 libass ffmpeg（例如 B 站客户端
+/// 自带的单文件 ffmpeg）经常不带 ffprobe。此时必须继续扫描 PATH 与常见目录，
+/// 否则用户按文档“指定带 libass 的 ffmpeg”后反而完全无法烧录。
 pub fn probe_binary() -> Option<String> {
-    let ffmpeg = resolve()?;
-    let name = if cfg!(windows) {
+    if let Some(cached) = probe_binary_slot()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+    {
+        return cached;
+    }
+    let ffmpeg = resolve();
+    let found =
+        first_runnable(probe_candidates(ffmpeg.as_deref())).map(|path| path.display().to_string());
+    *probe_binary_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(found.clone());
+    found
+}
+
+fn probe_exe_name() -> &'static str {
+    if cfg!(windows) {
         "ffprobe.exe"
     } else {
         "ffprobe"
+    }
+}
+
+/// 按优先级列出 ffprobe 候选：ffmpeg 同目录 → PATH → 常见安装目录。
+/// 只负责生成顺序，真正可执行性由 `first_runnable` 判断。
+fn probe_candidates(ffmpeg: Option<&Path>) -> Vec<PathBuf> {
+    let name = probe_exe_name();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut push = |candidate: PathBuf| {
+        if seen.insert(candidate.clone()) {
+            out.push(candidate);
+        }
     };
-    let probe = ffmpeg.with_file_name(name);
-    is_runnable(&probe).then(|| probe.display().to_string())
+    if let Some(ffmpeg) = ffmpeg {
+        push(ffmpeg.with_file_name(name));
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            push(dir.join(name));
+        }
+    }
+    for dir in extra_dirs() {
+        push(dir.join(name));
+    }
+    out
+}
+
+fn first_runnable(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    candidates
+        .into_iter()
+        .find(|candidate| is_runnable(candidate))
 }
 
 /// 当前环境是否有可用的 libass `ass` 滤镜。
@@ -103,6 +174,21 @@ pub fn supports_ass_filter() -> bool {
 /// 扫描 PATH 和常见安装位置。普通转封装仍然使用 `resolve()`，不会因为
 /// 这里多探测一次就改变用户已经验证过的 ffmpeg。
 pub fn resolve_for_ass() -> Option<PathBuf> {
+    if let Some(cached) = ass_ffmpeg_slot()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+    {
+        return cached;
+    }
+    let found = resolve_for_ass_uncached();
+    *ass_ffmpeg_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(found.clone());
+    found
+}
+
+fn resolve_for_ass_uncached() -> Option<PathBuf> {
     let mut seen = Vec::new();
     if let Some(path) = configured_path() {
         seen.push(path.clone());
@@ -146,6 +232,8 @@ pub fn resolve_for_ass() -> Option<PathBuf> {
 }
 
 fn filter_supported(path: &Path) -> bool {
+    #[cfg(test)]
+    ASS_FILTER_CALLS.fetch_add(1, Ordering::Relaxed);
     if !path.is_file() {
         return false;
     }
@@ -175,20 +263,22 @@ pub fn status() -> FfmpegStatus {
     let configured = configured_path()
         .map(|path| path.display().to_string())
         .unwrap_or_default();
+    // 只探测一次；缓存由 resolve_for_ass 负责。
+    let ass = supports_ass_filter();
     match resolve_with_source() {
         Some((path, source)) => FfmpegStatus {
             configured,
             version: version_of(&path),
             path: Some(path.display().to_string()),
             source: source.into(),
-            ass: supports_ass_filter(),
+            ass,
         },
         None => FfmpegStatus {
             configured,
             path: None,
             source: "missing".into(),
             version: None,
-            ass: supports_ass_filter(),
+            ass,
         },
     }
 }
@@ -346,5 +436,52 @@ mod tests {
     fn relative_paths_are_rejected() {
         assert!(validate_selection("ffmpeg").is_err());
         assert!(validate_selection("").is_err());
+    }
+
+    #[test]
+    fn ass_filter_resolution_is_cached() {
+        set_configured_path(None);
+        ASS_FILTER_CALLS.store(0, Ordering::Relaxed);
+        let first = resolve_for_ass();
+        let first_calls = ASS_FILTER_CALLS.load(Ordering::Relaxed);
+        let second = resolve_for_ass();
+        let second_calls = ASS_FILTER_CALLS.load(Ordering::Relaxed);
+        assert_eq!(first, second);
+        assert_eq!(
+            first_calls, second_calls,
+            "第二次 resolve_for_ass 必须命中缓存，不能重新探测"
+        );
+    }
+
+    #[test]
+    fn probe_candidates_put_ffmpeg_sibling_first() {
+        let candidates = probe_candidates(Some(Path::new("/opt/ffmpeg/bin/ffmpeg")));
+        let expected = if cfg!(windows) {
+            "ffprobe.exe"
+        } else {
+            "ffprobe"
+        };
+        assert_eq!(
+            candidates.first().and_then(|path| path.file_name()),
+            Some(std::ffi::OsStr::new(expected))
+        );
+        // PATH/常见目录至少会补一些候选；不能只剩同目录一个。
+        assert!(!candidates.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_falls_back_to_a_later_candidate() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hivecast-probe-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let probe = dir.join("ffprobe");
+        std::fs::write(&probe, "#!/bin/sh\nexit 0\n").unwrap();
+        let mut perms = std::fs::metadata(&probe).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&probe, perms).unwrap();
+        let candidates = vec![dir.join("missing").join("ffprobe"), probe.clone()];
+        assert_eq!(first_runnable(candidates), Some(probe));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -28,9 +28,8 @@ const SCROLL_SPEED: f64 = 190.0;
 const PLAY_RES_X: i64 = 1280;
 const PLAY_RES_Y: i64 = 720;
 const LANE_TOP: i64 = 20;
-/// 公告（礼物/上舰）停留 5 秒，同一泳道至少隔 0.8 秒。
-const ANNOUNCE_HOLD_MS: i64 = 5000;
-const ANNOUNCE_GAP_MS: i64 = 800;
+/// 顶部/底部固定弹幕停留 5 秒；轨道在这段时间内不能被复用。
+const FIXED_HOLD_MS: i64 = 5000;
 /// ASS 导出的 SC 卡片：1280×720 画布下的尺寸，按 B 站 276px 卡片等比放大。
 const SC_CARD_W: i64 = 432;
 const SC_TOP_H: i64 = 53;
@@ -876,6 +875,8 @@ struct ScPaint<'a> {
     x: i64,
     layout: ScLayout,
     alpha: &'a str,
+    /// 用户名比正文淡 22%，但必须在全局不透明度之上再乘，不能写死。
+    name_alpha: &'a str,
     bold: bool,
 }
 
@@ -891,6 +892,7 @@ fn render_sc_card(
         x,
         layout,
         alpha,
+        name_alpha,
         bold,
     } = *paint;
     let text = if card.message.trim().is_empty() {
@@ -936,7 +938,7 @@ fn render_sc_card(
     // 顶栏左侧用户名、右侧金额；头像已按需求移除。
     let name = fit_ass_text(user, 22.0 * scale, 250.0 * scale);
     out.push_str(&format!(
-        "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an4\\pos({},{})\\fs{header_fs}{alpha}\\c{}\\alpha&H40&{bold_tag}\\bord0\\shad0}}{}\n",
+        "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an4\\pos({},{})\\fs{header_fs}{name_alpha}\\c{}{bold_tag}\\bord0\\shad0}}{}\n",
         ass_time(at),
         ass_time(end),
         x + pad,
@@ -1070,6 +1072,12 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
     let scroll_speed = SCROLL_SPEED * profile.speed.clamp(0.5, 2.0);
     let alpha = ((1.0 - profile.opacity.clamp(0.3, 1.0)) * 255.0).round() as u8;
     let alpha_tag = format!("\\alpha&H{alpha:02X}&");
+    // 卡片用户名在 Canvas 是 globalAlpha * 0.78；ASS 必须乘同一个系数，
+    // 不能像旧实现那样写死 \alpha&H40&，否则低不透明度时用户名会突然变亮。
+    let name_alpha = ((1.0 - profile.opacity.clamp(0.3, 1.0) * 0.78) * 255.0)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let name_alpha_tag = format!("\\alpha&H{name_alpha:02X}&");
     let font_name = ass_font_family(&profile.font_family);
     let bold = if profile.bold { 1 } else { 0 };
     let (outline, shadow) = match profile.outline.as_str() {
@@ -1100,8 +1108,11 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
     );
 
     let mut lane_free = vec![0i64; lane_count];
-    // 顶部/底部固定弹幕各占显示区域的一半，与 B 站 area=50 一致。
-    let fixed_lane_count = (lane_count / 2).max(1);
+    // 顶部/底部固定弹幕各占半屏，和 Canvas / B 站的 area=50 一致；
+    // 不能乘 profile.area，显示区域只限制滚动弹幕。
+    let fixed_lane_count = (((PLAY_RES_Y - 2 * LANE_TOP) as f64 * 0.5) / lane_height as f64)
+        .floor()
+        .max(1.0) as usize;
     let mut top_free = vec![0i64; fixed_lane_count];
     let mut bottom_free = vec![0i64; fixed_lane_count];
     let mut sc_free = vec![0i64; sc_layout.slots];
@@ -1169,6 +1180,7 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
                         x,
                         layout: sc_layout,
                         alpha: &alpha_tag,
+                        name_alpha: &name_alpha_tag,
                         bold: profile.bold,
                     },
                 ));
@@ -1182,17 +1194,21 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
             } else {
                 &mut top_free
             };
-            let lane = pick_lane(lanes, at);
+            // B 站固定弹幕没有排队语义：半屏轨道全满时直接丢弃，不能复用
+            // 仍在显示期的轨道，否则 ASS/烧录会把两条固定弹幕叠在同一行。
+            let Some(lane) = lanes.iter().position(|until| *until <= at) else {
+                continue;
+            };
             let y = if bottom {
                 PLAY_RES_Y - LANE_TOP - (lane as i64 + 1) * lane_height
             } else {
                 LANE_TOP + lane as i64 * lane_height
             };
-            lanes[lane] = at + ANNOUNCE_GAP_MS;
+            lanes[lane] = at + FIXED_HOLD_MS;
             ass.push_str(&format!(
                 "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\an8\\pos({},{y}){alpha_tag}\\c{colour}}}{body}\n",
                 ass_time(at),
-                ass_time(at + ANNOUNCE_HOLD_MS),
+                ass_time(at + FIXED_HOLD_MS),
                 PLAY_RES_X / 2
             ));
             continue;
@@ -1511,8 +1527,10 @@ mod tests {
         let text = std::fs::read_to_string(&out).unwrap();
         assert!(text.starts_with("[Script Info]\n"));
         assert!(text.contains("PlayResX: 1280"));
-        // 0.8 不透明度 → alpha 0x33；不能退回默认的 alpha 0。
+        // 0.8 不透明度 → 背景 alpha 0x33；用户名再乘 0.78 → 0x60。
         assert!(text.contains("\\alpha&H33&"));
+        assert!(text.contains("\\alpha&H60&"), "用户名必须跟随全局不透明度");
+        assert!(!text.contains("\\alpha&H40&"), "不能写死用户名透明度");
         assert!(text.contains("SuperChat"));
         // scSide=right：1280 - 32 - 432。
         assert!(text.contains("\\pos(816,"));
@@ -1914,6 +1932,73 @@ mod tests {
         assert!(text.contains("[30 元] 加油"), "SC 不能丢");
         assert!(text.contains("开通了 舰长 × 1"), "舰长不能丢");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn fixed_positions(text: &str) -> Vec<i64> {
+        text.lines()
+            .filter_map(|line| line.split("\\an8\\pos(640,").nth(1))
+            .filter_map(|rest| rest.split(')').next())
+            .filter_map(|y| y.parse().ok())
+            .collect()
+    }
+
+    #[test]
+    fn ass_fixed_danmaku_keep_a_lane_for_the_full_hold() {
+        let dir =
+            std::env::temp_dir().join(format!("hivecast-fixed-lane-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jsonl = dir.join("fixed.jsonl");
+        std::fs::write(
+            &jsonl,
+            concat!(
+                "{\"t\":1000,\"c\":\"TOP-A\",\"col\":16777215,\"k\":\"chat\",\"p\":\"top\"}\n",
+                "{\"t\":1800,\"c\":\"TOP-B\",\"col\":16777215,\"k\":\"chat\",\"p\":\"top\"}\n",
+                "{\"t\":2000,\"c\":\"TOP-C\",\"col\":16777215,\"k\":\"chat\",\"p\":\"top\"}\n"
+            ),
+        )
+        .unwrap();
+        let out = dir.join("fixed.ass");
+        write_profile_sidecar(
+            &jsonl,
+            &DanmakuProfile {
+                area: 0.25,
+                ..DanmakuProfile::default()
+            },
+        )
+        .unwrap();
+        write_danmaku_ass_for_burn(&jsonl, &out).unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        let positions = fixed_positions(&text);
+        // 三条固定弹幕必须各自占一条轨道；area=25% 只限制滚动区，不能把固定弹幕压成一行。
+        assert_eq!(positions.len(), 3, "固定弹幕数量不能丢：{text}");
+        assert_eq!(positions, vec![20, 74, 128], "固定弹幕轨道：{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ass_fixed_danmaku_drop_when_half_screen_is_full() {
+        let dir =
+            std::env::temp_dir().join(format!("hivecast-fixed-full-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jsonl = dir.join("full.jsonl");
+        let mut lines = String::new();
+        for index in 0..8 {
+            lines.push_str(&format!(
+                "{{\"t\":{},\"c\":\"TOP-{index}\",\"col\":16777215,\"k\":\"chat\",\"p\":\"top\"}}\n",
+                100 + index * 100
+            ));
+        }
+        std::fs::write(&jsonl, lines).unwrap();
+        let out = dir.join("full.ass");
+        write_profile_sidecar(&jsonl, &DanmakuProfile::default()).unwrap();
+        write_danmaku_ass_for_burn(&jsonl, &out).unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        let positions = fixed_positions(&text);
+        // 720p 半屏默认 6 条轨道；第 7、8 条在 5 秒显示期内无空位，直接丢弃。
+        assert_eq!(positions.len(), 6, "固定弹幕满轨后应丢弃：{text}");
+        let unique: std::collections::HashSet<_> = positions.iter().collect();
+        assert_eq!(unique.len(), 6, "每条固定弹幕应使用不同轨道：{positions:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

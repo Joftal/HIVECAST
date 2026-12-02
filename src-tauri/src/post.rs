@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use hivecast_ipc::{BurnOptions, PostProgress, Settings, TrashInfo};
 use serde::{Deserialize, Serialize};
@@ -597,6 +597,78 @@ fn inject_progress_args(args: &mut Vec<OsString>, output: &Path) {
     args.insert(at, OsString::from("-progress"));
 }
 
+/// 启动时清理崩溃/强杀留下的临时文件：烧录临时 ASS 与后处理临时 MP4。
+/// 只删除超过 1 小时的隐藏文件，避免误删另一个实例正在写的产物。
+const STALE_TEMP_AGE: Duration = Duration::from_secs(60 * 60);
+
+fn is_stale_temp_name(name: &str) -> bool {
+    if name.starts_with(".hivecast-burn-") && name.ends_with(".ass") {
+        return true;
+    }
+    if !name.starts_with('.') || !name.ends_with(".mp4") {
+        return false;
+    }
+    // temp_path 的格式：.<原文件名>.post-<8 位十六进制>.mp4
+    let Some(pos) = name.rfind(".post-") else {
+        return false;
+    };
+    let nonce = &name[pos + ".post-".len()..name.len() - ".mp4".len()];
+    nonce.len() == 8 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+pub(crate) fn cleanup_stale_temp_files(root: &Path) -> usize {
+    let now = SystemTime::now();
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    let mut removed = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                if depth < 4 {
+                    stack.push((path, depth + 1));
+                }
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if !is_stale_temp_name(name) {
+                continue;
+            }
+            let stale = entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .is_none_or(|modified| {
+                    now.duration_since(modified)
+                        .unwrap_or_default()
+                        .ge(&STALE_TEMP_AGE)
+                });
+            if stale && std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    if removed > 0 {
+        tracing::info!(
+            target: "hivecast_lib::post",
+            removed,
+            root = %root.display(),
+            "启动清理：已删除上次退出遗留的临时后处理文件"
+        );
+    }
+    removed
+}
+
 /// 烧录输出：`foo.danmaku.mp4`；已存在则顺延 `.danmaku.1.mp4`，绝不覆盖。
 pub(crate) fn burn_target(src: &Path) -> PathBuf {
     let stem = src
@@ -718,14 +790,27 @@ fn burn_speed_factor(preset: &str) -> u64 {
     }
 }
 
-/// 预估耗时；弹窗显示用，不夹最小值。
-pub(crate) fn burn_estimated_ms(duration_ms: u64, preset: &str) -> u64 {
-    duration_ms.saturating_mul(burn_speed_factor(preset))
+fn burn_resolution_factor(resolution: &str) -> f64 {
+    match resolution {
+        "2160p" => 3.0,
+        "1440p" => 1.8,
+        "1080p" => 1.0,
+        "720p" => 0.5,
+        "480p" => 0.3,
+        // 跟随源：没有探测高度时按 1080p 基准，不夸大也不低估太多。
+        _ => 1.0,
+    }
 }
 
-/// 预设越慢，编码耗时越长；单位是源时长的倍数。
-fn burn_timeout_secs(duration_ms: u64, preset: &str) -> u32 {
-    (burn_estimated_ms(duration_ms, preset) / 1000).clamp(600, 86_400) as u32
+/// 预估耗时；弹窗显示用，不夹最小值。分辨率越小，编码越快。
+pub(crate) fn burn_estimated_ms(duration_ms: u64, preset: &str, resolution: &str) -> u64 {
+    (duration_ms as f64 * burn_speed_factor(preset) as f64 * burn_resolution_factor(resolution))
+        .round() as u64
+}
+
+/// 预设越慢/分辨率越高，编码耗时越长；单位是源时长的倍数。
+fn burn_timeout_secs(duration_ms: u64, preset: &str, resolution: &str) -> u32 {
+    (burn_estimated_ms(duration_ms, preset, resolution) / 1000).clamp(600, 86_400) as u32
 }
 
 fn burn_resolution_size(resolution: &str) -> Option<(u32, u32)> {
@@ -836,7 +921,7 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
     let temp = temp_path(src, "mp4");
     let duration = info.duration_ms;
     let mut burn_cfg = cfg.clone();
-    burn_cfg.custom_timeout_sec = burn_timeout_secs(duration, &burn.preset);
+    burn_cfg.custom_timeout_sec = burn_timeout_secs(duration, &burn.preset, &burn.resolution);
     let filter = burn_video_filter(&burn.resolution, &ass_name);
     let mut args = vec![
         OsString::from("-hide_banner"),
@@ -1882,10 +1967,12 @@ mod tests {
         assert!(burn_video_filter("1080p", "a.ass").contains("min(1920,iw)"));
         assert!(burn_video_filter("720p", "a.ass").contains("min(1280,iw)"));
         assert!(burn_video_filter("480p", "a.ass").contains("min(854,iw)"));
-        assert_eq!(burn_estimated_ms(1_000, "slow"), 10_000);
-        assert_eq!(burn_estimated_ms(1_000, "veryfast"), 3_000);
-        assert_eq!(burn_timeout_secs(10_000, "veryfast"), 600);
-        assert_eq!(burn_timeout_secs(10 * 3600 * 1000, "slow"), 86_400);
+        assert_eq!(burn_estimated_ms(1_000, "slow", "1080p"), 10_000);
+        assert_eq!(burn_estimated_ms(1_000, "veryfast", "1080p"), 3_000);
+        assert_eq!(burn_estimated_ms(1_000, "medium", "480p"), 1_800);
+        assert_eq!(burn_estimated_ms(1_000, "medium", "2160p"), 18_000);
+        assert_eq!(burn_timeout_secs(10_000, "veryfast", "1080p"), 600);
+        assert_eq!(burn_timeout_secs(10 * 3600 * 1000, "slow", "1080p"), 86_400);
     }
 
     #[test]
@@ -2306,6 +2393,36 @@ mod tests {
             "失败/超时后不能留下临时文件"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_temp_cleanup_only_removes_old_hidden_products() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let dir = std::env::temp_dir().join(format!("hivecast-temp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let files = [
+            (".hivecast-burn-1234abcd.ass", true),
+            (".live.mp4.post-1234abcd.mp4", true),
+            (".hivecast-burn-new.ass", false),
+            (".live.mp4.post-1234abcd.txt", false),
+            ("normal.mp4", false),
+        ];
+        for (name, stale) in files {
+            let path = dir.join(name);
+            std::fs::write(&path, b"x").unwrap();
+            if stale {
+                let file = std::fs::File::options().write(true).open(&path).unwrap();
+                file.set_modified(old).unwrap();
+            }
+        }
+        let removed = cleanup_stale_temp_files(&dir);
+        assert_eq!(removed, 2, "只应删除超龄的临时 ASS/MP4");
+        assert!(!dir.join(".hivecast-burn-1234abcd.ass").exists());
+        assert!(!dir.join(".live.mp4.post-1234abcd.mp4").exists());
+        assert!(dir.join(".hivecast-burn-new.ass").exists());
+        assert!(dir.join("normal.mp4").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -42,6 +42,8 @@ type Props = {
   onSeek?: (positionMs: number) => void;
   /** 播放位置（相对整段开头）变化，录像回放用它驱动弹幕轨。 */
   onPositionChange?: (positionMs: number) => void;
+  /** 播放/暂停状态变化，录像回放用它冻结弹幕动画。 */
+  onPlayingChange?: (playing: boolean) => void;
   /** 状态角标位置。观看页顶部有槽位信息条，角标要挪到左下角，否则会叠字。 */
   statsCorner?: "top-right" | "bottom-left";
   /** 观看页把播放统计放进格子标题栏，不再覆盖在视频左下角。 */
@@ -209,6 +211,7 @@ export default function Player({
   startAtSec,
   onSeek,
   onPositionChange,
+  onPlayingChange,
   statsCorner = "top-right",
   showStats = true,
   onStatsChange,
@@ -692,14 +695,21 @@ export default function Player({
         muted={muted}
         playsInline
         className={fit === "cover" ? "h-full w-full object-cover" : "h-full w-full object-contain"}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
+        onPlay={() => {
+          setPlaying(true);
+          onPlayingChange?.(true);
+        }}
+        onPause={() => {
+          setPlaying(false);
+          onPlayingChange?.(false);
+        }}
         onTimeUpdate={(event) => {
           const next = startMs + event.currentTarget.currentTime * 1000;
           setPositionMs(next);
           onPositionChange?.(next);
         }}
         onEnded={() => {
+          onPlayingChange?.(false);
           if (!vod || !onSeek || durationMs === undefined) return;
           const video = videoRef.current;
           const end = startMs + (video?.duration ?? 0) * 1000;

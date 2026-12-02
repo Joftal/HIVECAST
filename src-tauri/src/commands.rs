@@ -1538,19 +1538,21 @@ pub async fn session_remux(
     })
 }
 
-/// 烧录源选择：优先原始源封装；已烧录且源不存在时拒绝重复烧录。
+/// 烧录源选择：优先原始源封装；源被删后回落到当前主文件。
+/// 烧录产物是派生版本，不会改写 file_path/source_path，因此这里不再判断 already_burned。
 fn burn_source_path(session: &RecordSession) -> Result<PathBuf, &'static str> {
-    let original = session
+    session
         .source_path
         .as_deref()
         .map(PathBuf::from)
-        .filter(|path| path.is_absolute() && path.is_file());
-    if session.post_mode == crate::settings::POST_MODE_BURN && original.is_none() {
-        return Err("already_burned");
-    }
-    original
-        .or_else(|| session.file_path.as_ref().map(PathBuf::from))
         .filter(|path| path.is_absolute() && path.is_file())
+        .or_else(|| {
+            session
+                .file_path
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute() && path.is_file())
+        })
         .ok_or("no_source")
 }
 
@@ -1566,6 +1568,10 @@ pub async fn session_burn_preflight(
     let defaults = crate::settings::burn_options(&settings);
     let selected = options.unwrap_or_else(|| defaults.clone()).sanitized();
     let last_options = state.db.session_burn_options(&session_id)?;
+    // libass 探测要启动 ffmpeg 子进程；放 blocking 线程，不能卡住 Tauri runtime。
+    let libass_ready = tokio::task::spawn_blocking(crate::ffmpeg::supports_ass_filter)
+        .await
+        .unwrap_or(false);
     let mut preflight = BurnPreflight {
         source_path: String::new(),
         target_path: String::new(),
@@ -1576,7 +1582,7 @@ pub async fn session_burn_preflight(
         free_bytes: None,
         required_bytes: 0,
         estimated_ms: 0,
-        libass_ready: crate::ffmpeg::supports_ass_filter(),
+        libass_ready,
         has_video: false,
         audio_codec: None,
         audio_copy_ok: false,
@@ -1624,7 +1630,8 @@ pub async fn session_burn_preflight(
     preflight.has_video = info.has_video;
     preflight.audio_codec = info.audio_codec.clone();
     preflight.audio_copy_ok = info.audio_codec.as_deref() == Some("aac");
-    preflight.estimated_ms = crate::post::burn_estimated_ms(info.duration_ms, &selected.preset);
+    preflight.estimated_ms =
+        crate::post::burn_estimated_ms(info.duration_ms, &selected.preset, &selected.resolution);
     if !info.has_video {
         preflight.blocked_code = Some("no_video".into());
     } else if !preflight.libass_ready {
@@ -1640,8 +1647,75 @@ pub async fn session_burn_preflight(
     Ok(preflight)
 }
 
-/// 手动烧录弹幕：从原始源封装重新编码，输出 `*.danmaku.mp4` 并切换为当前主文件，
-/// 原视频保留为 source_path。失败/取消不会破坏当前可播放文件。
+/// 手动烧录弹幕：从源封装重新编码，生成独立的 `*.danmaku.mp4` 派生版本。
+/// 主文件、源封装与后处理状态保持不变；失败/取消只写 burn_state。
+#[allow(clippy::too_many_arguments)]
+async fn run_burn_session(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    session: &RecordSession,
+    source: &Path,
+    selected: BurnOptions,
+    task_id: &str,
+) -> Result<PostResult, AppError> {
+    let settings = crate::settings::load(&state.db);
+    let mut cfg = crate::post::PostConfig::from_settings(&settings);
+    cfg.mode = crate::settings::POST_MODE_BURN.to_string();
+    cfg.convert_format = "mp4".into();
+    cfg.delete_source = false;
+    cfg.burn = selected.clone();
+    state.db.set_session_burn_options(&session.id, &selected)?;
+    state
+        .db
+        .set_session_burn_state(&session.id, "running", None)?;
+    tracing::info!(
+        target: "hivecast_lib::commands",
+        session_id = %session.id,
+        source = %source.display(),
+        options = %selected.summary(),
+        task = task_id,
+        "开始弹幕烧录"
+    );
+    let outcome = crate::post::run(task_id, &session.id, source, &cfg, Some(app)).await;
+    if outcome.state != crate::post::STATE_DONE {
+        let reason = outcome.error.unwrap_or_else(|| "弹幕烧录失败".to_string());
+        // 烧录失败/取消不污染主文件与 post_state，只更新独立烧录状态。
+        let _ = state
+            .db
+            .set_session_burn_state(&session.id, &outcome.state, Some(&reason));
+        let _ = app.emit(EVENT_ROOMS_CHANGED, ());
+        return Err(if outcome.state == crate::post::STATE_CANCELLED {
+            AppError::User(reason)
+        } else {
+            AppError::Ffmpeg(reason)
+        });
+    }
+    let burned = outcome.path;
+    state
+        .db
+        .finish_session_burn(&session.id, &burned.display().to_string())?;
+    tracing::info!(
+        target: "hivecast_lib::commands",
+        session_id = %session.id,
+        out = %burned.display(),
+        source = %source.display(),
+        "弹幕烧录完成，已生成派生版本"
+    );
+    let _ = app.emit(EVENT_ROOMS_CHANGED, ());
+    Ok(PostResult {
+        kind: "burn".into(),
+        path: burned.display().to_string(),
+        size: outcome.size,
+        duration_ms: None,
+        shortfall_ms: None,
+        message: Some(format!(
+            "已按 {} 生成烧录版，主文件保持不变",
+            selected.summary()
+        )),
+    })
+}
+
+/// 手动烧录弹幕：生成独立派生版本，用户手动切到「烧录版」才播放。
 #[tauri::command]
 pub async fn session_burn_danmaku(
     app: tauri::AppHandle,
@@ -1653,15 +1727,8 @@ pub async fn session_burn_danmaku(
     if session.status == "recording" {
         return Err(AppError::User("这段还在录制，先停下再烧录".into()));
     }
-    let source = match burn_source_path(&session) {
-        Ok(path) => path,
-        Err("already_burned") => {
-            return Err(AppError::User(
-                "这段已经烧录且没有原始源文件，不能重复烧录".into(),
-            ))
-        }
-        Err(_) => return Err(AppError::User("这段录像没有可烧录的源文件".into())),
-    };
+    let source = burn_source_path(&session)
+        .map_err(|_| AppError::User("这段录像没有可烧录的源文件".into()))?;
     if !source.with_extension("jsonl").is_file() {
         return Err(AppError::User("这段录像没有弹幕文件，无法烧录".into()));
     }
@@ -1669,71 +1736,40 @@ pub async fn session_burn_danmaku(
     let selected = options
         .unwrap_or_else(|| crate::settings::burn_options(&settings))
         .sanitized();
-    let mut cfg = crate::post::PostConfig::from_settings(&settings);
-    cfg.mode = crate::settings::POST_MODE_BURN.to_string();
-    cfg.convert_format = "mp4".into();
-    cfg.delete_source = false;
-    cfg.burn = selected.clone();
-    state.db.set_session_burn_options(&session_id, &selected)?;
-    tracing::info!(
-        target: "hivecast_lib::commands",
-        session_id = %session_id,
-        source = %source.display(),
-        options = %selected.summary(),
-        "开始弹幕烧录"
-    );
     let task_id = format!("manual:burn:{session_id}");
-    let outcome = crate::post::run(&task_id, &session_id, &source, &cfg, Some(&app)).await;
-    if outcome.state != crate::post::STATE_DONE {
-        let reason = outcome.error.unwrap_or_else(|| "弹幕烧录失败".to_string());
-        // 失败/取消保留当前主文件；把 post_state 写回，媒体库能给重试入口。
-        let fallback_main = source.to_string_lossy().to_string();
-        let main_path = session.file_path.as_deref().unwrap_or(&fallback_main);
-        let _ = state.db.update_session_post_file(
-            &session_id,
-            main_path,
-            session.file_size,
-            session.source_path.as_deref(),
-            crate::settings::POST_MODE_BURN,
-            &outcome.state,
-            session.source_deleted,
-            Some(&reason),
-        );
-        let _ = app.emit(EVENT_ROOMS_CHANGED, ());
-        return Err(if outcome.state == crate::post::STATE_CANCELLED {
-            AppError::User(reason)
-        } else {
-            AppError::Ffmpeg(reason)
-        });
+    run_burn_session(&app, state.inner(), &session, &source, selected, &task_id).await
+}
+
+/// 重试失败/取消的弹幕烧录；沿用上次参数，仍只生成派生版本。
+#[tauri::command]
+pub async fn session_burn_retry(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<PostResult, AppError> {
+    let session = session_file(&state, &session_id)?;
+    if session.status == "recording" {
+        return Err(AppError::User("这段还在录制，先停下再烧录".into()));
     }
-    let burned = outcome.path;
-    let source_path = Some(source.to_string_lossy().to_string());
-    state.db.update_session_post_file(
-        &session_id,
-        &burned.display().to_string(),
-        outcome.size,
-        source_path.as_deref(),
-        crate::settings::POST_MODE_BURN,
-        crate::post::STATE_DONE,
-        false,
-        None,
-    )?;
-    tracing::info!(
-        target: "hivecast_lib::commands",
-        session_id = %session_id,
-        out = %burned.display(),
-        source = %source.display(),
-        "弹幕烧录完成并切换主文件"
-    );
-    let _ = app.emit(EVENT_ROOMS_CHANGED, ());
-    Ok(PostResult {
-        kind: "burn".into(),
-        path: burned.display().to_string(),
-        size: outcome.size,
-        duration_ms: None,
-        shortfall_ms: None,
-        message: Some(format!("已按 {} 烧录，原始文件保留", selected.summary())),
-    })
+    if !matches!(
+        session.burn_state.as_str(),
+        crate::post::STATE_FAILED | crate::post::STATE_CANCELLED
+    ) {
+        return Err(AppError::User("只有失败或已取消的烧录才能重试".into()));
+    }
+    let source = burn_source_path(&session)
+        .map_err(|_| AppError::User("这段录像没有可烧录的源文件".into()))?;
+    if !source.with_extension("jsonl").is_file() {
+        return Err(AppError::User("这段录像没有弹幕文件，无法烧录".into()));
+    }
+    let settings = crate::settings::load(&state.db);
+    let selected = state
+        .db
+        .session_burn_options(&session_id)?
+        .unwrap_or_else(|| crate::settings::burn_options(&settings))
+        .sanitized();
+    let task_id = format!("manual:burn:{session_id}:retry");
+    run_burn_session(&app, state.inner(), &session, &source, selected, &task_id).await
 }
 
 /// 手动重试一次失败的录制收尾；只处理该场次留下的分割清单。
@@ -1823,14 +1859,8 @@ pub async fn post_retry(
         crate::settings::POST_MODE_SOURCE
             | crate::settings::POST_MODE_CONVERT
             | crate::settings::POST_MODE_CUSTOM
-            | crate::settings::POST_MODE_BURN
     ) {
         cfg.mode = session.post_mode.clone();
-    }
-    if cfg.mode == crate::settings::POST_MODE_BURN {
-        if let Some(options) = state.db.session_burn_options(&session_id)? {
-            cfg.burn = options;
-        }
     }
     let task_id = format!("manual:{session_id}:retry");
     let outcome = crate::post::run(&task_id, &session_id, &source_path, &cfg, Some(&app)).await;
@@ -2263,6 +2293,9 @@ fn merged_session(
         post_state: "done".into(),
         source_deleted: false,
         post_error: None,
+        burn_path: None,
+        burn_state: "none".into(),
+        burn_error: None,
         group_id: None,
         clip_index: 0,
     }
@@ -2464,6 +2497,9 @@ mod tests {
             post_state: "done".into(),
             source_deleted: false,
             post_error: None,
+            burn_path: None,
+            burn_state: "none".into(),
+            burn_error: None,
             group_id: None,
             clip_index: 0,
         }
@@ -4041,6 +4077,8 @@ async fn delete_recording_files(
     if !session.source_deleted {
         files.extend(session.source_path.iter().map(PathBuf::from));
     }
+    // 烧录版是独立派生文件，不占 file_path；即使 media_file 还没登记也要删。
+    files.extend(session.burn_path.iter().map(PathBuf::from));
     for file in db.media_files(&session.id)? {
         if file.state != "deleted" {
             files.push(PathBuf::from(file.path));
@@ -4217,13 +4255,14 @@ pub async fn media_play(
     state: State<'_, AppState>,
     session_id: String,
     position_ms: Option<i64>,
+    variant: Option<String>,
     source: Option<bool>,
 ) -> Result<Playback, AppError> {
-    let source = source.unwrap_or(false);
-    tracing::info!(target: "hivecast_lib::commands", session_id = %session_id, position_ms = ?position_ms, source, "本地回放");
+    let variant = crate::local::PlaybackVariant::parse(variant.as_deref(), source);
+    tracing::info!(target: "hivecast_lib::commands", session_id = %session_id, position_ms = ?position_ms, variant = ?variant, "本地回放");
     state
         .local
-        .open(&state.db, &session_id, position_ms, source)
+        .open(&state.db, &session_id, position_ms, variant)
         .await
 }
 

@@ -15,8 +15,6 @@ export type SuperChatTier = {
   contentBg: string;
   /** 顶栏用户名/金额颜色。 */
   headerFg: string;
-  /** 顶栏用户名颜色（通常比金额淡）。 */
-  authorFg: string;
   /** 正文颜色。 */
   contentFg: string;
   /** 滚动弹幕正文颜色；比正文背景更亮，保证叠在视频上可读。 */
@@ -40,7 +38,6 @@ export const SUPER_CHAT_TIERS: readonly SuperChatTier[] = [
     headerBg: "#99ECFF",
     contentBg: "#99ECFF",
     headerFg: "#000000",
-    authorFg: "rgba(0,0,0,.70)",
     contentFg: "#000000",
     scrollFg: "#B3F4FF",
     badgeBg: "#99ECFF",
@@ -51,7 +48,6 @@ export const SUPER_CHAT_TIERS: readonly SuperChatTier[] = [
     headerBg: "#1565C0",
     contentBg: "#1E88E5",
     headerFg: "#FFFFFF",
-    authorFg: "rgba(255,255,255,.70)",
     contentFg: "#FFFFFF",
     scrollFg: "#64B5F6",
     badgeBg: "#1565C0",
@@ -62,7 +58,6 @@ export const SUPER_CHAT_TIERS: readonly SuperChatTier[] = [
     headerBg: "#00B8D4",
     contentBg: "#00E5FF",
     headerFg: "#000000",
-    authorFg: "rgba(0,0,0,.70)",
     contentFg: "#000000",
     scrollFg: "#18FFFF",
     badgeBg: "#00B8D4",
@@ -73,7 +68,6 @@ export const SUPER_CHAT_TIERS: readonly SuperChatTier[] = [
     headerBg: "#00BFA5",
     contentBg: "#1DE9B6",
     headerFg: "#000000",
-    authorFg: "rgba(0,0,0,.54)",
     contentFg: "#000000",
     scrollFg: "#64FFDA",
     badgeBg: "#00BFA5",
@@ -84,7 +78,6 @@ export const SUPER_CHAT_TIERS: readonly SuperChatTier[] = [
     headerBg: "#FFB300",
     contentBg: "#FFCA28",
     headerFg: "rgba(0,0,0,.87)",
-    authorFg: "rgba(0,0,0,.54)",
     contentFg: "rgba(0,0,0,.87)",
     scrollFg: "#FFD54F",
     badgeBg: "#FFB300",
@@ -95,7 +88,6 @@ export const SUPER_CHAT_TIERS: readonly SuperChatTier[] = [
     headerBg: "#E65100",
     contentBg: "#F57C00",
     headerFg: "rgba(255,255,255,.87)",
-    authorFg: "rgba(255,255,255,.70)",
     contentFg: "rgba(255,255,255,.87)",
     scrollFg: "#FFB74D",
     badgeBg: "#E65100",
@@ -106,7 +98,6 @@ export const SUPER_CHAT_TIERS: readonly SuperChatTier[] = [
     headerBg: "#C2185B",
     contentBg: "#E91E63",
     headerFg: "#FFFFFF",
-    authorFg: "rgba(255,255,255,.70)",
     contentFg: "#FFFFFF",
     scrollFg: "#F06292",
     badgeBg: "#C2185B",
@@ -117,7 +108,6 @@ export const SUPER_CHAT_TIERS: readonly SuperChatTier[] = [
     headerBg: "#D00000",
     contentBg: "#E62117",
     headerFg: "#FFFFFF",
-    authorFg: "rgba(255,255,255,.70)",
     contentFg: "#FFFFFF",
     scrollFg: "#EF5350",
     badgeBg: "#D00000",

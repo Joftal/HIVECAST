@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS douyin_follow (
 CREATE INDEX IF NOT EXISTS idx_douyin_follow_pending
     ON douyin_follow (promoted_room_id, last_checked_at);
 
-CREATE TABLE IF NOT EXISTS record_session (\n    id TEXT PRIMARY KEY,\n    room_id TEXT NOT NULL REFERENCES room(id) ON DELETE CASCADE,\n    started_at INTEGER NOT NULL,\n    ended_at INTEGER,\n    status TEXT NOT NULL,\n    reason TEXT,\n    file_path TEXT,\n    file_size INTEGER NOT NULL DEFAULT 0,\n    duration_ms INTEGER NOT NULL DEFAULT 0,\n    quality TEXT,\n    line TEXT,\n    error TEXT,\n    danmaku_path TEXT,\n    danmaku_count INTEGER NOT NULL DEFAULT 0,\n    -- 分割录制：同一场直播的片段共享 group_id，clip_index 从 0 递增\n    group_id TEXT,\n    clip_index INTEGER NOT NULL DEFAULT 0,\n    split_reason TEXT,\n    split_manifest TEXT,\n    -- 后处理：源封装母带 + 派生文件。source_deleted 只表示源已进回收站。\n    source_path TEXT,\n    post_mode TEXT NOT NULL DEFAULT 'source',\n    post_state TEXT NOT NULL DEFAULT 'done',\n    source_deleted INTEGER NOT NULL DEFAULT 0,\n    post_error TEXT,\n    burn_options TEXT,\n    quality_history TEXT\n);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_room\n    ON record_session (room_id, started_at DESC);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_status\n    ON record_session (status, started_at DESC);\n\n-- 任务中心按开始时间倒序扫全表；没有这个索引时每次轮询都会临时排序。\nCREATE INDEX IF NOT EXISTS idx_record_session_started\n    ON record_session (started_at DESC);\n";
+CREATE TABLE IF NOT EXISTS record_session (\n    id TEXT PRIMARY KEY,\n    room_id TEXT NOT NULL REFERENCES room(id) ON DELETE CASCADE,\n    started_at INTEGER NOT NULL,\n    ended_at INTEGER,\n    status TEXT NOT NULL,\n    reason TEXT,\n    file_path TEXT,\n    file_size INTEGER NOT NULL DEFAULT 0,\n    duration_ms INTEGER NOT NULL DEFAULT 0,\n    quality TEXT,\n    line TEXT,\n    error TEXT,\n    danmaku_path TEXT,\n    danmaku_count INTEGER NOT NULL DEFAULT 0,\n    -- 分割录制：同一场直播的片段共享 group_id，clip_index 从 0 递增\n    group_id TEXT,\n    clip_index INTEGER NOT NULL DEFAULT 0,\n    split_reason TEXT,\n    split_manifest TEXT,\n    -- 后处理：源封装母带 + 派生文件。source_deleted 只表示源已进回收站。\n    source_path TEXT,\n    post_mode TEXT NOT NULL DEFAULT 'source',\n    post_state TEXT NOT NULL DEFAULT 'done',\n    source_deleted INTEGER NOT NULL DEFAULT 0,\n    post_error TEXT,\n    burn_options TEXT,\n    burn_path TEXT,\n    burn_state TEXT NOT NULL DEFAULT 'none',\n    burn_error TEXT,\n    quality_history TEXT\n);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_room\n    ON record_session (room_id, started_at DESC);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_status\n    ON record_session (status, started_at DESC);\n\n-- 任务中心按开始时间倒序扫全表；没有这个索引时每次轮询都会临时排序。\nCREATE INDEX IF NOT EXISTS idx_record_session_started\n    ON record_session (started_at DESC);\n";
 
 /// 后续里程碑追加的表：与初始 SCHEMA 分开，避免每次都要改那一行超长字符串。
 const EXTRA_SCHEMA: &str = "
@@ -1021,9 +1021,10 @@ impl Db {
                     id, room_id, started_at, ended_at, status, reason, file_path,
                     file_size, duration_ms, quality, line, error,
                     danmaku_path, danmaku_count, group_id, clip_index, source_path,
-                    post_mode, post_state, source_deleted, post_error, quality_history
+                    post_mode, post_state, source_deleted, post_error,
+                    burn_path, burn_state, burn_error, quality_history
                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                          ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                          ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
             params![
                 session.id,
                 session.room_id,
@@ -1046,6 +1047,9 @@ impl Db {
                 session.post_state,
                 session.source_deleted as i64,
                 session.post_error,
+                session.burn_path,
+                session.burn_state,
+                session.burn_error,
                 serde_json::to_string(&session.quality_history).unwrap_or_else(|_| "[]".into()),
             ],
         )
@@ -1101,9 +1105,9 @@ impl Db {
                     file_size, duration_ms, quality, line, error,
                     danmaku_path, danmaku_count, group_id, clip_index, split_reason,
                     source_path, post_mode, post_state, source_deleted, post_error,
-                    quality_history
+                    burn_path, burn_state, burn_error, quality_history
                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                          ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                          ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             params![
                 session.id,
                 session.room_id,
@@ -1127,6 +1131,9 @@ impl Db {
                 session.post_state,
                 session.source_deleted as i64,
                 session.post_error,
+                session.burn_path,
+                session.burn_state,
+                session.burn_error,
                 serde_json::to_string(&session.quality_history).unwrap_or_else(|_| "[]".into()),
             ],
         )
@@ -1271,6 +1278,48 @@ impl Db {
         Ok(raw
             .and_then(|value| serde_json::from_str::<BurnOptions>(&value).ok())
             .map(|options| options.sanitized()))
+    }
+
+    /// 烧录开始/失败/取消：只改独立烧录状态，不碰主文件与 post_state。
+    pub fn set_session_burn_state(
+        &self,
+        id: &str,
+        state: &str,
+        error: Option<&str>,
+    ) -> Result<(), AppError> {
+        self.lock()
+            .execute(
+                "UPDATE record_session SET burn_state = ?2, burn_error = ?3 WHERE id = ?1",
+                params![id, state, error],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// 烧录成功：登记派生文件，主文件 file_path/source_path/post_* 保持不变。
+    pub fn finish_session_burn(&self, id: &str, burn_path: &str) -> Result<(), AppError> {
+        let mut guard = self.lock();
+        let conn = guard.transaction().map_err(db_err)?;
+        conn.execute(
+            "UPDATE record_session SET burn_path = ?2, burn_state = 'done', burn_error = NULL
+              WHERE id = ?1",
+            params![id, burn_path],
+        )
+        .map_err(db_err)?;
+        upsert_media_file(&conn, id, burn_path, "burn", "present", now_ts()).map_err(db_err)?;
+        conn.commit().map_err(db_err)
+    }
+
+    /// 启动时把上次进程中断的烧录标成失败；主文件不受影响。
+    pub fn recover_interrupted_burns(&self) -> Result<usize, AppError> {
+        self.lock()
+            .execute(
+                "UPDATE record_session
+                    SET burn_state = 'failed', burn_error = '上次烧录被中断'
+                  WHERE burn_state = 'running'",
+                [],
+            )
+            .map_err(db_err)
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<RecordSession>, AppError> {
@@ -1495,6 +1544,10 @@ impl Db {
             && source_path.as_deref().is_some_and(|source| {
                 source != path && Path::new(source).is_absolute() && Path::new(source).is_file()
             });
+        let burn_path: Option<String> = row.get(21)?;
+        let has_burn = burn_path.as_deref().is_some_and(|burn| {
+            burn != path && Path::new(burn).is_absolute() && Path::new(burn).is_file()
+        });
         Ok(MediaItem {
             id: row.get(0)?,
             room_id: row.get(1)?,
@@ -1520,6 +1573,10 @@ impl Db {
             source_deleted,
             post_error: row.get(20)?,
             has_source,
+            burn_path,
+            burn_state: row.get(22)?,
+            burn_error: row.get(23)?,
+            has_burn,
         })
     }
 
@@ -1551,7 +1608,8 @@ impl Db {
                     COALESCE(s.group_id, s.id), s.clip_index, s.split_reason,
                     (SELECT COUNT(*) FROM record_session x
                       WHERE COALESCE(x.group_id, x.id) = COALESCE(s.group_id, s.id)),
-                    s.source_path, s.post_mode, s.post_state, s.source_deleted, s.post_error
+                    s.source_path, s.post_mode, s.post_state, s.source_deleted, s.post_error,
+                    s.burn_path, s.burn_state, s.burn_error
                FROM record_session s
                JOIN room r ON r.id = s.room_id{where_sql}
               ORDER BY {}
@@ -1581,7 +1639,8 @@ impl Db {
                         COALESCE(s.group_id, s.id), s.clip_index, s.split_reason,
                         (SELECT COUNT(*) FROM record_session x
                           WHERE COALESCE(x.group_id, x.id) = COALESCE(s.group_id, s.id)),
-                        s.source_path, s.post_mode, s.post_state, s.source_deleted, s.post_error
+                        s.source_path, s.post_mode, s.post_state, s.source_deleted, s.post_error,
+                        s.burn_path, s.burn_state, s.burn_error
                    FROM record_session s
                    JOIN room r ON r.id = s.room_id
                   WHERE COALESCE(s.group_id, s.id) = ?1
@@ -2360,7 +2419,7 @@ impl Db {
             .prepare(
                 "SELECT session_id, path, role, size, format, state, created_at, deleted_at
                    FROM media_file WHERE session_id = ?1
-                  ORDER BY CASE role WHEN 'main' THEN 0 WHEN 'source' THEN 1 ELSE 2 END,
+                  ORDER BY CASE role WHEN 'main' THEN 0 WHEN 'source' THEN 1 WHEN 'burn' THEN 2 ELSE 3 END,
                            created_at ASC, path ASC",
             )
             .map_err(db_err)?;
@@ -3158,6 +3217,18 @@ fn migrate(conn: &Connection) -> Result<(), AppError> {
             "burn_options",
             "ALTER TABLE record_session ADD COLUMN burn_options TEXT",
         ),
+        (
+            "burn_path",
+            "ALTER TABLE record_session ADD COLUMN burn_path TEXT",
+        ),
+        (
+            "burn_state",
+            "ALTER TABLE record_session ADD COLUMN burn_state TEXT NOT NULL DEFAULT 'none'",
+        ),
+        (
+            "burn_error",
+            "ALTER TABLE record_session ADD COLUMN burn_error TEXT",
+        ),
     ] {
         if !columns.iter().any(|column| column == name) {
             conn.execute(ddl, []).map_err(db_err)?;
@@ -3457,7 +3528,7 @@ const SESSION_SELECT: &str = "SELECT
     id, room_id, started_at, ended_at, status, reason, file_path, file_size,
     duration_ms, quality, line, error, danmaku_path, danmaku_count,
     source_path, post_mode, post_state, source_deleted, post_error,
-    quality_history, group_id, clip_index
+    quality_history, group_id, clip_index, burn_path, burn_state, burn_error
   FROM record_session";
 
 /// 平台内部房间号：抖音 follow/feed 只认 19 位 room_id，不认页面上的 web_rid。
@@ -3586,6 +3657,9 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<RecordSession> {
             .unwrap_or_default(),
         group_id: row.get(20)?,
         clip_index: row.get(21)?,
+        burn_path: row.get(22)?,
+        burn_state: row.get(23)?,
+        burn_error: row.get(24)?,
     })
 }
 
@@ -5172,6 +5246,85 @@ mod tests {
             "失败后不能留下后续键"
         );
     }
+    #[test]
+    fn burn_result_is_a_derived_file_and_keeps_main_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("live.mp4");
+        let source = dir.path().join("live.flv");
+        let burn = dir.path().join("live.danmaku.mp4");
+        for path in [&main, &source, &burn] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        let db = Db::open(&dir.path().join("test.db")).unwrap();
+        db.exec_batch_for_test(&format!(
+            "INSERT INTO room (id, platform, room_key, canonical_url, host_name, title, created_at, updated_at)
+             VALUES ('r', 'bilibili', '1', 'https://live.bilibili.com/1', '主播', '房间', 0, 0);
+             INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size, duration_ms, source_path, post_mode, post_state)
+             VALUES ('s', 'r', 1, 'finished', '{}', 1, 1000, '{}', 'source', 'done');",
+            main.display(),
+            source.display()
+        ))
+        .unwrap();
+
+        db.finish_session_burn("s", &burn.display().to_string())
+            .unwrap();
+
+        let session = db.get_session("s").unwrap().unwrap();
+        assert_eq!(session.file_path.as_deref(), Some(main.to_str().unwrap()));
+        assert_eq!(
+            session.source_path.as_deref(),
+            Some(source.to_str().unwrap())
+        );
+        assert_eq!(session.post_mode, "source");
+        assert_eq!(session.post_state, "done");
+        assert_eq!(session.burn_path.as_deref(), Some(burn.to_str().unwrap()));
+        assert_eq!(session.burn_state, "done");
+        assert!(session.burn_error.is_none());
+        let files = db.media_files("s").unwrap();
+        assert!(files
+            .iter()
+            .any(|file| file.role == "burn" && file.path == burn.to_string_lossy()));
+    }
+
+    #[test]
+    fn failed_burn_keeps_previous_burn_and_post_state() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        db.exec_batch_for_test(
+            "INSERT INTO room (id, platform, room_key, canonical_url, host_name, title, created_at, updated_at)
+             VALUES ('r', 'bilibili', '1', 'https://live.bilibili.com/1', '主播', '房间', 0, 0);
+             INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size, duration_ms, source_path, post_mode, post_state, burn_path, burn_state)
+             VALUES ('s', 'r', 1, 'finished', '/tmp/main.mp4', 1, 1000, '/tmp/source.flv', 'convert', 'done', '/tmp/old.danmaku.mp4', 'done');",
+        )
+        .unwrap();
+
+        db.set_session_burn_state("s", "failed", Some("ffmpeg 失败"))
+            .unwrap();
+
+        let session = db.get_session("s").unwrap().unwrap();
+        assert_eq!(session.post_mode, "convert");
+        assert_eq!(session.post_state, "done");
+        assert_eq!(session.burn_path.as_deref(), Some("/tmp/old.danmaku.mp4"));
+        assert_eq!(session.burn_state, "failed");
+        assert_eq!(session.burn_error.as_deref(), Some("ffmpeg 失败"));
+    }
+
+    #[test]
+    fn interrupted_burn_is_marked_failed_on_restart() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        db.exec_batch_for_test(
+            "INSERT INTO room (id, platform, room_key, canonical_url, host_name, title, created_at, updated_at)
+             VALUES ('r', 'bilibili', '1', 'https://live.bilibili.com/1', '主播', '房间', 0, 0);
+             INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size, duration_ms, burn_state)
+             VALUES ('s', 'r', 1, 'finished', '/tmp/main.mp4', 1, 1000, 'running');",
+        )
+        .unwrap();
+
+        assert_eq!(db.recover_interrupted_burns().unwrap(), 1);
+        let session = db.get_session("s").unwrap().unwrap();
+        assert_eq!(session.burn_state, "failed");
+        assert_eq!(session.burn_error.as_deref(), Some("上次烧录被中断"));
+    }
+
     #[test]
     fn portable_move_rebases_install_paths_and_keeps_external_media() {
         let dir = tempfile::tempdir().unwrap();

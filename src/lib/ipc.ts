@@ -325,12 +325,17 @@ export async function sessionBurnPreflight(
   return invoke<BurnPreflight>("session_burn_preflight", { sessionId, options });
 }
 
-/** 手动烧录弹幕：按传入参数生成烧录版并切换为当前主文件，原始源保留。 */
+/** 手动烧录弹幕：生成独立派生版本，用户手动切到「烧录版」才播放。 */
 export async function sessionBurnDanmaku(
   sessionId: string,
   options?: BurnOptions,
 ): Promise<PostResult> {
   return invoke<PostResult>("session_burn_danmaku", { sessionId, options });
+}
+
+/** 重试失败/取消的弹幕烧录；沿用上次参数。 */
+export async function sessionBurnRetry(sessionId: string): Promise<PostResult> {
+  return invoke<PostResult>("session_burn_retry", { sessionId });
 }
 
 /** 重试一条失败/已取消的后处理。 */
@@ -561,12 +566,14 @@ export async function mediaDanmaku(
   return invoke<DanmakuMessage[]>("media_danmaku", { sessionId, fromMs, toMs });
 }
 
+export type PlaybackVariant = "main" | "source" | "burn";
+
 export async function mediaPlay(
   sessionId: string,
   positionMs?: number | null,
-  source = false,
+  variant: PlaybackVariant = "main",
 ): Promise<Playback> {
-  return invoke<Playback>("media_play", { sessionId, positionMs: positionMs ?? null, source });
+  return invoke<Playback>("media_play", { sessionId, positionMs: positionMs ?? null, variant });
 }
 
 export async function mediaStop(sessionId: string): Promise<void> {

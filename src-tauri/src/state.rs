@@ -145,6 +145,14 @@ impl AppState {
         let jobs = crate::jobs::Jobs::new();
         jobs.attach_db(db.clone());
         jobs.mark_interrupted();
+        // 烧录是独立派生任务：上次进程中断时只把 burn_state 收口，主文件保持可播。
+        match db.recover_interrupted_burns() {
+            Ok(count) if count > 0 => {
+                tracing::info!(count, "收尾上次异常退出的弹幕烧录记录")
+            }
+            Ok(_) => {}
+            Err(err) => tracing::warn!(error = %err, "恢复中断的弹幕烧录状态失败"),
+        }
         let recovery_jobs = jobs.clone();
         tauri::async_runtime::spawn(async move {
             let _recovery_job = recovery_jobs.begin_silent("finalize", "恢复上次录制", None);
@@ -237,6 +245,9 @@ impl AppState {
             }
             media_fallback = Some((configured, settings.media_root.clone()));
         }
+
+        // 崩溃/强杀可能留下烧录临时 ASS 或后处理临时 MP4；启动时清掉超龄隐藏文件。
+        crate::post::cleanup_stale_temp_files(std::path::Path::new(&settings.media_root));
 
         // 日志目录在设置加载后应用；不可用时保留用户设置、回落到平台默认目录，
         // 并把「设置里写的」与「实际写的」留给 lib.rs 通知。

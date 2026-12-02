@@ -12,6 +12,7 @@ import {
   postCancel,
   postRetry,
   finalizeRetry,
+  sessionBurnRetry,
   taskCenter,
   taskEventSearch,
   taskEventsExport,
@@ -61,6 +62,7 @@ const STAGE_KEYS: Record<string, string> = {
   record: "tasks.stageRecord",
   finalize: "tasks.stageFinalize",
   post: "tasks.stagePost",
+  burn: "tasks.stageBurn",
   commit: "tasks.stageCommit",
   merging: "tasks.stageMerging",
   splitting: "tasks.stageSplitting",
@@ -601,6 +603,8 @@ function IncidentRow({
       ? { label: t("tasks.retryFinalize"), run: () => onRetry(task) }
       : incident.action === "retry_post" && task?.sessionId
         ? { label: t("tasks.retry"), run: () => onRetry(task) }
+        : incident.action === "retry_burn" && task?.sessionId
+          ? { label: t("tasks.retryBurn"), run: () => onRetry(task) }
         : incident.action === "open_account"
         ? { label: t("tasks.actionOpenAccount"), run: () => onOpenSettings("account") }
         : incident.action === "open_storage"
@@ -1494,6 +1498,9 @@ export default function TasksPage({
       if (task.kind === "finalize") {
         await finalizeRetry(task.sessionId);
         notify.info(t("tasks.retryFinalizeRequested"));
+      } else if (task.kind === "burn") {
+        await sessionBurnRetry(task.sessionId);
+        notify.info(t("tasks.retryBurnRequested"));
       } else {
         await postRetry(task.sessionId);
         notify.info(t("tasks.retryRequested"));

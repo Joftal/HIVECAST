@@ -50,6 +50,18 @@ sourceDeleted: boolean,
  */
 postError: string | null,
 /**
+ * 最近一次成功烧录的派生文件；不占用主文件 file_path
+ */
+burnPath: string | null,
+/**
+ * 烧录状态：none | running | done | failed | cancelled
+ */
+burnState: string,
+/**
+ * 最近一次烧录失败原因
+ */
+burnError: string | null,
+/**
  * 分割录制：同一场直播的片段共享 group_id（首片段 id）；普通录制为空
  */
 groupId: string | null,
