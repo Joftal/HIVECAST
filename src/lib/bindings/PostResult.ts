@@ -17,6 +17,10 @@ durationMs: number | null,
  */
 shortfallMs: number | null,
 /**
+ * 已保存视频，但弹幕或附属文件出现可定位的错误。
+ */
+warning: string | null,
+/**
  * 额外说明（例如合并了几段）
  */
 message: string | null, };

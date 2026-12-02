@@ -62,6 +62,14 @@ pub fn active_tasks(state: &AppState) -> Vec<ActiveTask> {
         });
     }
     tasks.extend(state.jobs.list());
+    if tasks.is_empty() && state.media_commands.try_write().is_err() {
+        tasks.push(ActiveTask {
+            id: "media:command".into(),
+            kind: "post".into(),
+            title: crate::i18n::text("处理录像", "Processing a recording").into(),
+            detail: None,
+        });
+    }
     tasks
 }
 
@@ -104,17 +112,22 @@ fn emit_visibility<R: Runtime>(app: &AppHandle<R>, visible: bool) {
     }
 }
 
-/// 窗口的关闭按钮：按设置决定隐藏还是走退出流程。
-pub fn on_close_requested<R: Runtime>(app: &AppHandle<R>, tray_ready: bool) {
+/// Hide or warn as appropriate; return true when the caller should finish quitting.
+pub fn should_quit_on_close<R: Runtime>(app: &AppHandle<R>, tray_ready: bool) -> bool {
     crate::window_state::flush_now(app);
     let state = app.state::<AppState>();
     let action = settings::load(&state.db).close_action;
     if tray_ready && action == CLOSE_TRAY {
         tracing::info!(target: "hivecast_lib::lifecycle", "关闭窗口，继续后台运行");
         hide_main(app);
-        return;
+        return false;
     }
-    quit_or_warn(app);
+    let tasks = active_tasks(&state);
+    if tasks.is_empty() {
+        return true;
+    }
+    warn_before_quit(app, &tasks);
+    false
 }
 
 /// 托盘「退出」、Cmd+Q、Dock 退出：跳过托盘设置，直接按退出处理。
@@ -131,6 +144,10 @@ fn quit_or_warn<R: Runtime>(app: &AppHandle<R>) {
         quit_now(app);
         return;
     }
+    warn_before_quit(app, &tasks);
+}
+
+fn warn_before_quit<R: Runtime>(app: &AppHandle<R>, tasks: &[ActiveTask]) {
     tracing::info!(
         target: "hivecast_lib::lifecycle",
         tasks = tasks.len(),
@@ -138,7 +155,7 @@ fn quit_or_warn<R: Runtime>(app: &AppHandle<R>) {
     );
     // 窗口可能是藏起来的，先拿到前台再弹提示，否则用户看不到。
     show_main(app);
-    if let Err(err) = app.emit(EVENT_CLOSE_BLOCKED, &tasks) {
+    if let Err(err) = app.emit(EVENT_CLOSE_BLOCKED, tasks) {
         tracing::warn!(target: "hivecast_lib::lifecycle", error = %err, "推送退出拦截事件失败");
     }
     start_watch(app);

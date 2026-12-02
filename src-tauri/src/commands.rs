@@ -50,8 +50,10 @@ pub async fn app_check_update(state: State<'_, AppState>) -> Result<UpdateCheckR
 
 /// 当前实际使用的 ffmpeg：手动配置、PATH、候选目录或缺失。
 #[tauri::command]
-pub fn ffmpeg_status() -> FfmpegStatus {
-    crate::ffmpeg::status()
+pub async fn ffmpeg_status() -> Result<FfmpegStatus, AppError> {
+    tokio::task::spawn_blocking(crate::ffmpeg::status)
+        .await
+        .map_err(|err| AppError::Internal(err.to_string()))
 }
 
 /// 生成（或复用）演示流并注册到本地回环服务，返回可直接交给 hls.js 的地址。
@@ -1276,11 +1278,15 @@ pub async fn sessions_list(
     limit: Option<u32>,
     offset: Option<u32>,
 ) -> Result<Vec<RecordSession>, AppError> {
-    state.db.list_sessions(
+    let mut sessions = state.db.list_sessions(
         room_id.as_deref(),
         limit.unwrap_or(100) as usize,
         offset.unwrap_or(0) as usize,
-    )
+    )?;
+    for session in &mut sessions {
+        crate::i18n::localize_burn_message("burn", &mut session.burn_error);
+    }
+    Ok(sessions)
 }
 
 #[tauri::command]
@@ -1302,7 +1308,7 @@ pub async fn recording_usage(
         .get_session(&session_id)?
         .ok_or_else(|| AppError::User("录像不存在".into()))?;
     let path = session.file_path.map(std::path::PathBuf::from);
-    // 录制中 ffmpeg 用 segment 封装，落盘的是 .partNNNN.ts，主文件要等收尾合并后才出现；
+    // 录制中 ffmpeg 用 segment 封装，落盘的是 .partNNNN.hivecast-ts，主文件要等收尾合并后才出现；
     // 只 stat 主文件会让详情抽屉在整场录制期间一直显示「已写入 —」。两边取较大值，收尾后互不重复。
     let bytes = path
         .as_deref()
@@ -1483,6 +1489,8 @@ pub async fn session_remux(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<PostResult, AppError> {
+    let _command = state.admit_media_command().await?;
+    let _media = state.db.use_media(&session_id)?;
     let session = session_file(&state, &session_id)?;
     let path = session_video(&session, session.status == "recording")?;
     // 任务由 post::run 统一登记到任务中心，命令层不再重复登记。
@@ -1553,6 +1561,7 @@ pub async fn session_remux(
         size: outcome.size,
         duration_ms: None,
         shortfall_ms: None,
+        warning: None,
         message: Some("已转封装为 MP4，源封装已保留".into()),
     })
 }
@@ -1598,14 +1607,13 @@ pub async fn session_burn_preflight(
     session_id: String,
     options: Option<BurnOptions>,
 ) -> Result<BurnPreflight, AppError> {
+    let _command = state.admit_media_command().await?;
     let session = session_file(&state, &session_id)?;
     let settings = crate::settings::load(&state.db);
     let defaults = crate::settings::burn_options(&settings);
     let selected = options.unwrap_or_else(|| defaults.clone()).sanitized();
     // libass 探测要启动 ffmpeg 子进程；放 blocking 线程，不能卡住 Tauri runtime。
-    let libass_ready = tokio::task::spawn_blocking(crate::ffmpeg::supports_ass_filter)
-        .await
-        .unwrap_or(false);
+    let libass_ready = crate::ffmpeg::resolve_for_ass_async().await.is_some();
     let mut preflight = BurnPreflight {
         source_path: String::new(),
         target_path: String::new(),
@@ -1635,7 +1643,7 @@ pub async fn session_burn_preflight(
         }
     };
     preflight.source_path = source.display().to_string();
-    preflight.target_path = crate::post::burn_target(&source).display().to_string();
+    preflight.target_path = crate::post::burn_target(&source)?.display().to_string();
     let source_size = std::fs::metadata(&source)
         .map(|meta| meta.len())
         .unwrap_or(0);
@@ -1652,7 +1660,7 @@ pub async fn session_burn_preflight(
         Ok(info) => info,
         Err(err) => {
             preflight.blocked_code = Some("probe_failed".into());
-            preflight.blocked_detail = Some(err);
+            preflight.blocked_detail = Some(crate::i18n::translate(&err));
             return Ok(preflight);
         }
     };
@@ -1713,6 +1721,23 @@ fn try_begin_burn(session_id: &str) -> Option<BurnGuard> {
     Some(BurnGuard(session_id.to_string()))
 }
 
+fn prepare_burn(state: &AppState, id: &str) -> Result<(BurnGuard, Option<PostResult>), AppError> {
+    let guard = try_begin_burn(id)
+        .ok_or_else(|| AppError::User("这段正在烧录，请等当前任务结束或先取消".into()))?;
+    let recovered = state.db.recover_burn_output(id)?.map(|path| PostResult {
+        kind: "burn".into(),
+        size: std::fs::metadata(&path)
+            .map(|meta| meta.len() as i64)
+            .unwrap_or(0),
+        path: path.display().to_string(),
+        duration_ms: None,
+        shortfall_ms: None,
+        warning: None,
+        message: Some("已补登记上次生成的烧录版".into()),
+    });
+    Ok((guard, recovered))
+}
+
 /// 手动烧录弹幕：从源封装重新编码，生成独立的 `*.danmaku.mp4` 派生版本。
 /// 主文件、源封装与后处理状态保持不变；失败/取消只写 burn_state。
 #[allow(clippy::too_many_arguments)]
@@ -1722,13 +1747,10 @@ async fn run_burn_session(
     session: &RecordSession,
     source: &Path,
     selected: BurnOptions,
-    task_id: &str,
 ) -> Result<PostResult, AppError> {
-    let _burn_guard = try_begin_burn(&session.id)
-        .ok_or_else(|| AppError::User("这段正在烧录，请等当前任务结束或先取消".into()))?;
     // 后端入口再预检一次：即使绕过 UI（直接 IPC / burnConfirm=false 旧路径），
     // 也不要把纯音频、缺 libass、非 AAC copy、低磁盘写成永久 failed 卡。
-    if !crate::ffmpeg::supports_ass_filter() {
+    if crate::ffmpeg::resolve_for_ass_async().await.is_none() {
         return Err(AppError::User(
             "当前 ffmpeg 缺少 ass/libass 滤镜，无法烧录".into(),
         ));
@@ -1766,10 +1788,10 @@ async fn run_burn_session(
     cfg.convert_format = "mp4".into();
     cfg.delete_source = false;
     cfg.burn = selected.clone();
-    state.db.set_session_burn_options(&session.id, &selected)?;
+    let task_id = format!("manual:burn:{}:{}", session.id, uuid::Uuid::new_v4());
     state
         .db
-        .set_session_burn_state(&session.id, "running", None)?;
+        .begin_session_burn(&session.id, &selected, &task_id)?;
     tracing::info!(
         target: "hivecast_lib::commands",
         session_id = %session.id,
@@ -1778,7 +1800,7 @@ async fn run_burn_session(
         task = task_id,
         "开始弹幕烧录"
     );
-    let outcome = crate::post::run(task_id, &session.id, source, &cfg, Some(app)).await;
+    let outcome = crate::post::run(&task_id, &session.id, source, &cfg, Some(app)).await;
     if outcome.state != crate::post::STATE_DONE {
         let reason = outcome.error.unwrap_or_else(|| "弹幕烧录失败".to_string());
         // 烧录失败/取消不污染主文件与 post_state，只更新独立烧录状态。
@@ -1793,9 +1815,6 @@ async fn run_burn_session(
         });
     }
     let burned = outcome.path;
-    state
-        .db
-        .finish_session_burn(&session.id, &burned.display().to_string())?;
     tracing::info!(
         target: "hivecast_lib::commands",
         session_id = %session.id,
@@ -1810,6 +1829,7 @@ async fn run_burn_session(
         size: outcome.size,
         duration_ms: None,
         shortfall_ms: None,
+        warning: None,
         message: Some(format!(
             "已按 {} 生成烧录版，主文件保持不变",
             selected.summary()
@@ -1825,6 +1845,13 @@ pub async fn session_burn_danmaku(
     session_id: String,
     options: Option<BurnOptions>,
 ) -> Result<PostResult, AppError> {
+    let _command = state.admit_media_command().await?;
+    let _media = state.db.use_media(&session_id)?;
+    let (_burn, recovered) = prepare_burn(&state, &session_id)?;
+    if let Some(result) = recovered {
+        let _ = app.emit(EVENT_ROOMS_CHANGED, ());
+        return Ok(result);
+    }
     let session = session_file(&state, &session_id)?;
     if session.status == "recording" {
         return Err(AppError::User("这段还在录制，先停下再烧录".into()));
@@ -1843,8 +1870,7 @@ pub async fn session_burn_danmaku(
     let selected = options
         .unwrap_or_else(|| crate::settings::burn_options(&settings))
         .sanitized();
-    let task_id = format!("manual:burn:{session_id}");
-    run_burn_session(&app, state.inner(), &session, &source, selected, &task_id).await
+    run_burn_session(&app, state.inner(), &session, &source, selected).await
 }
 
 /// 重试失败/取消的弹幕烧录；沿用上次参数，仍只生成派生版本。
@@ -1854,6 +1880,13 @@ pub async fn session_burn_retry(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<PostResult, AppError> {
+    let _command = state.admit_media_command().await?;
+    let _media = state.db.use_media(&session_id)?;
+    let (_burn, recovered) = prepare_burn(&state, &session_id)?;
+    if let Some(result) = recovered {
+        let _ = app.emit(EVENT_ROOMS_CHANGED, ());
+        return Ok(result);
+    }
     let session = session_file(&state, &session_id)?;
     if session.status == "recording" {
         return Err(AppError::User("这段还在录制，先停下再烧录".into()));
@@ -1875,8 +1908,7 @@ pub async fn session_burn_retry(
         .session_burn_options(&session_id)?
         .unwrap_or_else(|| crate::settings::burn_options(&settings))
         .sanitized();
-    let task_id = format!("manual:burn:{session_id}:retry");
-    run_burn_session(&app, state.inner(), &session, &source, selected, &task_id).await
+    run_burn_session(&app, state.inner(), &session, &source, selected).await
 }
 
 /// 手动重试一次失败的录制收尾；只处理该场次留下的分割清单。
@@ -1886,6 +1918,7 @@ pub async fn finalize_retry(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), AppError> {
+    let _command = state.admit_media_command().await?;
     let session = state
         .db
         .get_session(&session_id)?
@@ -1940,6 +1973,8 @@ pub async fn post_retry(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<PostResult, AppError> {
+    let _command = state.admit_media_command().await?;
+    let _media = state.db.use_media(&session_id)?;
     let session = session_file(&state, &session_id)?;
     if session.status == "recording" {
         return Err(AppError::User("这段还在录制，先停下再处理".into()));
@@ -2018,6 +2053,7 @@ pub async fn post_retry(
         size: outcome.size,
         duration_ms: None,
         shortfall_ms: None,
+        warning: None,
         message: None,
     })
 }
@@ -2035,6 +2071,13 @@ pub async fn media_delete_source(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), AppError> {
+    let _command = state.admit_media_command().await?;
+    let _media = state
+        .db
+        .session_media_lock(&session_id)?
+        .try_write_owned()
+        .map_err(|_| AppError::User("这场录像还有媒体任务，先结束任务再删除".into()))?;
+    state.db.recover_burn_output(&session_id)?;
     let session = session_file(&state, &session_id)?;
     if session.status == "recording" {
         return Err(AppError::User("这段还在录制，先停下再删源".into()));
@@ -2115,6 +2158,7 @@ pub async fn room_merge_sessions(
     state: State<'_, AppState>,
     room_id: String,
 ) -> Result<PostResult, AppError> {
+    let _command = state.admit_media_command().await?;
     // 合并要覆盖整个房间的历史，分页读完（list_sessions 单页上限 500）。
     let mut all_sessions = Vec::new();
     let mut offset = 0;
@@ -2133,6 +2177,13 @@ pub async fn room_merge_sessions(
         .into_iter()
         .filter(room_merge_candidate)
         .collect();
+    let mut _media = Vec::with_capacity(sessions.len());
+    for session in &sessions {
+        _media.push(state.db.use_media(&session.id)?);
+        if state.db.get_session(&session.id)?.is_none() {
+            return Err(AppError::User("录像不存在".into()));
+        }
+    }
     run_merge(
         &state.db,
         &state.jobs,
@@ -2150,11 +2201,14 @@ pub async fn sessions_merge(
     state: State<'_, AppState>,
     session_ids: Vec<String>,
 ) -> Result<PostResult, AppError> {
+    let _command = state.admit_media_command().await?;
     if session_ids.len() < 2 {
         return Err(AppError::User("至少选两段录像才能合并".into()));
     }
     let mut sessions = Vec::new();
+    let mut _media = Vec::with_capacity(session_ids.len());
     for id in &session_ids {
+        _media.push(state.db.use_media(id)?);
         let session = session_file(&state, id)?;
         if session.status == "recording" {
             return Err(AppError::User("有录像还在录制，先停下再合并".into()));
@@ -2193,26 +2247,37 @@ fn ensure_merge_finalized(db: &crate::db::Db, sessions: &[RecordSession]) -> Res
     Ok(())
 }
 
+mod merge_publication;
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PendingMerge {
+    sidecars: Vec<merge_publication::Sidecar>,
     result: PostResult,
-    session: RecordSession,
+    session: MergeRegistration,
     modified: std::time::SystemTime,
+}
+
+// A merge receipt only needs the facts that cannot be recovered from its output.
+// Playback state, burn history and other UI fields belong to the database row.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MergeRegistration {
+    id: String,
+    room_id: String,
+    ended_at: i64,
+    duration_ms: i64,
+    danmaku_path: Option<String>,
+    danmaku_count: i64,
 }
 
 async fn finish_merge_registration(
     db: &crate::db::Db,
     receipt: &Path,
+    parent: &Path,
     mut pending: PendingMerge,
 ) -> Result<PostResult, AppError> {
+    merge_publication::publish(receipt, parent, &mut pending)?;
     let path = Path::new(&pending.result.path);
-    let meta = std::fs::metadata(path).map_err(|e| AppError::from_io(e, path))?;
-    if meta.len() != pending.result.size as u64 || meta.modified()? != pending.modified {
-        return Err(AppError::User(format!(
-            "待登记成品已改变，请核对文件：{}",
-            path.display()
-        )));
-    }
     // Receipts written before measured durations were stored used the input estimate.
     if pending.result.duration_ms.is_none() && pending.session.duration_ms > 0 {
         let measured = crate::post::media_duration_ms(path).await.ok_or_else(|| {
@@ -2231,16 +2296,14 @@ async fn finish_merge_registration(
         }
         pending.result.duration_ms = Some(measured);
         pending.session.duration_ms = duration;
-        if let Some(end) = pending.session.ended_at {
-            pending.session.started_at = end - duration / 1000;
-        }
     }
-    if let Some(existing) = db.get_session(&pending.session.id)? {
-        if existing.duration_ms != pending.session.duration_ms {
-            db.update_merged_duration(&pending.session)?;
+    let session = merged_session(pending.session, &pending.result);
+    if let Some(existing) = db.get_session(&session.id)? {
+        if existing.duration_ms != session.duration_ms {
+            db.update_merged_duration(&session)?;
         }
     } else {
-        db.create_session(&pending.session).map_err(|e| {
+        db.create_session(&session).map_err(|e| {
             AppError::User(format!(
                 "成品已保存在 {}，登记失败：{e}。重新合并同一组片段可重试登记。",
                 path.display()
@@ -2295,7 +2358,7 @@ async fn run_merge(
     let job = jobs.begin("merge", title, None);
     let result = execute_merge(db, &receipt, plan, app).await;
     match &result {
-        Ok(_) => job.finish("done", None),
+        Ok(merged) => job.finish("done", merged.warning.as_deref()),
         Err(e) => job.finish("failed", Some(&e.to_string())),
     }
     result
@@ -2307,27 +2370,33 @@ async fn execute_merge(
     plan: MergePlan,
     app: Option<&AppHandle>,
 ) -> Result<PostResult, AppError> {
-    use std::io::Write;
-
-    match std::fs::read(receipt) {
-        Ok(data) => {
-            let pending: PendingMerge = serde_json::from_slice(&data)
-                .map_err(|e| AppError::Internal(format!("读取合并登记单失败：{e}")))?;
-            // A deliberately removed output can be generated again on the next request.
-            let path = Path::new(&pending.result.path);
-            if matches!(path.metadata(),Err(ref e) if e.kind()==std::io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir))
-            {
-                std::fs::remove_file(receipt)?;
-            } else {
-                return finish_merge_registration(db, receipt, pending).await;
+    if !plan.missing.is_empty() && !receipt.try_exists()? {
+        return Err(missing_files_error(&plan.missing));
+    }
+    let parent = plan
+        .output_dir
+        .as_deref()
+        .ok_or_else(|| missing_files_error(&plan.missing))?;
+    let work_id = match merge_publication::load(receipt)? {
+        merge_publication::Journal::Ready(pending) => {
+            if !merge_publication::was_removed(parent, &pending)? {
+                return finish_merge_registration(db, receipt, parent, *pending).await;
             }
+            merge_publication::begin(receipt)?
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+        merge_publication::Journal::Encoding { work } => work,
+    };
+    let dir = merge_publication::work_dir(parent, &work_id)?;
+    if let Some(pending) = merge_publication::staged_checkpoint(&dir)? {
+        if pending.session.id != work_id || !dir.join("out.mp4").try_exists()? {
+            return Err(AppError::Path(dir.display().to_string()));
+        }
+        return finish_merge_registration(db, receipt, parent, pending).await;
     }
     if !plan.missing.is_empty() {
         return Err(missing_files_error(&plan.missing));
     }
+    let staged = merge_publication::prepare(&dir)?;
     let durations = probe_merge_durations(&plan.files).await?;
     let expected_ms = actual_total_ms(&durations);
     let expected = expected_ms.map(|total_ms| postprocess::MergeDurationExpectation {
@@ -2344,62 +2413,67 @@ async fn execute_merge(
         task: "merge",
         total_ms,
     });
-    let merged = postprocess::merge(&plan.files, expected, progress.as_ref()).await?;
+    let mut merged =
+        postprocess::merge_into(staged.clone(), &plan.files, expected, progress.as_ref()).await?;
     let auto_ass = crate::settings::load(db).record_danmaku_auto_ass;
-    let danmaku = merge_danmaku_files(&sources, &merged.path, auto_ass);
-    let session = merged_session(
+    let chat = merge_danmaku_files(&sources, &staged, auto_ass);
+    if !chat.warnings.is_empty() {
+        let warning = chat.warnings.join("\n");
+        tracing::warn!(%warning, "合并视频已完成，部分弹幕文件处理失败");
+        merged.warning = Some(warning);
+    }
+    let mut session = merge_registration(
+        work_id,
         plan.room_id.as_deref().unwrap_or_default(),
         &merged,
-        danmaku.as_deref(),
+        chat.path.as_deref(),
     );
-    let modified = std::fs::metadata(&merged.path)?.modified()?;
+    session.danmaku_path = chat.path.as_ref().map(|_| "out.jsonl".to_owned());
+    merged.path = "out.mp4".into();
     let pending = PendingMerge {
+        sidecars: merge_publication::sidecars(&staged)?,
         result: merged,
         session,
-        modified,
+        modified: staged.metadata()?.modified()?,
     };
-    let temp = receipt.with_file_name(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let persist = || -> std::io::Result<()> {
-        let mut file = std::fs::File::create_new(&temp)?;
-        file.write_all(&serde_json::to_vec(&pending)?)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temp, receipt)
-    };
-    if let Err(e) = persist() {
-        let _ = std::fs::remove_file(&temp);
-        return Err(AppError::User(format!(
-            "成品已保存在 {}，保存登记单失败：{e}",
-            pending.result.path
-        )));
-    }
-    finish_merge_registration(db, receipt, pending).await
+    merge_publication::checkpoint(&dir, &pending)?;
+    finish_merge_registration(db, receipt, parent, pending).await
 }
 
 /// 把合并产物登记成一条普通录像，媒体库才能挂上弹幕轨、继续导出/删除。
-fn merged_session(
+fn merge_registration(
+    id: String,
     room_id: &str,
     merged: &PostResult,
     danmaku: Option<&std::path::Path>,
-) -> RecordSession {
-    let now = now_ts();
-    let duration_ms = i64::try_from(merged.duration_ms.unwrap_or(0)).unwrap_or(i64::MAX);
-    RecordSession {
-        id: uuid::Uuid::new_v4().to_string(),
+) -> MergeRegistration {
+    MergeRegistration {
+        id,
         room_id: room_id.to_string(),
-        started_at: now - duration_ms / 1000,
-        ended_at: Some(now),
+        ended_at: now_ts(),
+        duration_ms: i64::try_from(merged.duration_ms.unwrap_or(0)).unwrap_or(i64::MAX),
+        danmaku_path: danmaku.map(|path| path.to_string_lossy().into_owned()),
+        danmaku_count: danmaku.map(count_lines).unwrap_or(0),
+    }
+}
+
+fn merged_session(registration: MergeRegistration, merged: &PostResult) -> RecordSession {
+    RecordSession {
+        id: registration.id,
+        room_id: registration.room_id,
+        started_at: registration.ended_at - registration.duration_ms / 1000,
+        ended_at: Some(registration.ended_at),
         status: "finished".into(),
         reason: Some("merge".into()),
         file_path: Some(merged.path.clone()),
         file_size: merged.size,
-        duration_ms,
+        duration_ms: registration.duration_ms,
         quality: None,
         quality_history: Vec::new(),
         line: None,
         error: None,
-        danmaku_path: danmaku.map(|path| path.to_string_lossy().to_string()),
-        danmaku_count: danmaku.map(count_lines).unwrap_or(0),
+        danmaku_path: registration.danmaku_path,
+        danmaku_count: registration.danmaku_count,
         source_path: None,
         post_mode: "source".into(),
         post_state: "done".into(),
@@ -2424,40 +2498,29 @@ fn count_lines(path: &std::path::Path) -> i64 {
         .unwrap_or(0)
 }
 
-/// 合并成功后把各段 JSONL 拼成一条，并导出同名 ASS。
-/// 弹幕失败只记日志，不影响已经成功的视频合并。
+/// Preserve the validated video even if a recorded chat track is unavailable.
 fn merge_danmaku_files(
     sources: &[postprocess::DanmakuSource],
-    merged: &str,
+    video: &Path,
     export_ass: bool,
-) -> Option<PathBuf> {
-    let path = std::path::Path::new(merged);
-    match postprocess::merge_danmaku(sources, path) {
-        Ok(Some(jsonl)) => {
-            if export_ass {
-                match postprocess::write_danmaku_ass(&jsonl, true) {
-                    Ok(result) => {
-                        tracing::info!(target: "hivecast_lib::commands", ass = %result.path, "合并弹幕字幕完成")
-                    }
-                    Err(err) => {
-                        tracing::warn!(target: "hivecast_lib::commands", %err, "合并弹幕转 ASS 失败")
-                    }
-                }
+) -> postprocess::MergedChat {
+    let mut chat =
+        postprocess::merge_danmaku(sources, video).unwrap_or_else(|e| postprocess::MergedChat {
+            path: None,
+            warnings: vec![e.to_string()],
+        });
+    if export_ass {
+        if let Some(track) = &chat.path {
+            if let Err(e) = postprocess::write_danmaku_ass_if_missing(track) {
+                chat.warnings.push(e.to_string());
             }
-            Some(jsonl)
-        }
-        Ok(None) => {
-            tracing::info!(target: "hivecast_lib::commands", "合并的录像没有弹幕文件");
-            None
-        }
-        Err(err) => {
-            tracing::warn!(target: "hivecast_lib::commands", %err, "合并弹幕失败");
-            None
         }
     }
+    chat
 }
 
 struct MergePlan {
+    output_dir: Option<PathBuf>,
     files: Vec<PathBuf>,
     danmaku: Vec<postprocess::DanmakuSource>,
     total_ms: i64,
@@ -2490,6 +2553,13 @@ fn merge_plan(mut sessions: Vec<RecordSession>) -> MergePlan {
         ))
     });
     let room_id = sessions.first().map(|session| session.room_id.clone());
+    let output_dir = sessions
+        .first()
+        .and_then(|s| s.file_path.as_deref())
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .and_then(Path::parent)
+        .map(Path::to_owned);
     let total_ms: i64 = sessions
         .iter()
         .map(|session| session.duration_ms.max(0))
@@ -2497,11 +2567,7 @@ fn merge_plan(mut sessions: Vec<RecordSession>) -> MergePlan {
     let danmaku = sessions
         .iter()
         .map(|session| postprocess::DanmakuSource {
-            jsonl: session
-                .danmaku_path
-                .as_ref()
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute() && path.is_file()),
+            jsonl: session.danmaku_path.as_ref().map(PathBuf::from),
             duration_ms: session.duration_ms.max(0),
         })
         .collect();
@@ -2522,6 +2588,7 @@ fn merge_plan(mut sessions: Vec<RecordSession>) -> MergePlan {
         }
     }
     MergePlan {
+        output_dir,
         files,
         danmaku,
         total_ms,
@@ -2958,6 +3025,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
         assert_eq!(old["result"]["durationMs"], 205_000);
         assert_eq!(old["result"]["shortfallMs"], 3500);
+        assert!(old["session"].get("burnState").is_none());
         old["result"].as_object_mut().unwrap().remove("durationMs");
         old["result"].as_object_mut().unwrap().remove("shortfallMs");
         old["session"]["durationMs"] = 208_500.into();
@@ -2982,6 +3050,147 @@ mod tests {
         let rows = db.list_sessions(Some("room"), 10, 0).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].duration_ms, 205_000);
+    }
+
+    #[tokio::test]
+    async fn merge_receipt_reuses_staged_artifacts_after_write_failure_and_portable_move() {
+        use super::merge_publication;
+        let db = fixture_db();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("portable");
+        std::fs::create_dir(&root).unwrap();
+        let work_id = uuid::Uuid::new_v4().to_string();
+        let dir = merge_publication::work_dir(&root, &work_id).unwrap();
+        let staged = merge_publication::prepare(&dir).unwrap();
+        std::fs::write(&staged, b"already validated video").unwrap();
+        std::fs::write(staged.with_extension("jsonl"), b"{\"t\":1}\n").unwrap();
+        let receipt = root.join("pending.json");
+        let mut pending = PendingMerge {
+            result: PostResult {
+                kind: "merge".into(),
+                path: "out.mp4".into(),
+                size: staged.metadata().unwrap().len() as i64,
+                duration_ms: Some(1_000),
+                shortfall_ms: None,
+                message: None,
+                warning: None,
+            },
+            session: MergeRegistration {
+                id: work_id,
+                room_id: "room".into(),
+                ended_at: 1,
+                duration_ms: 1_000,
+                danmaku_path: Some("out.jsonl".into()),
+                danmaku_count: 1,
+            },
+            sidecars: merge_publication::sidecars(&staged).unwrap(),
+            modified: staged.metadata().unwrap().modified().unwrap(),
+        };
+        merge_publication::checkpoint(&dir, &pending).unwrap();
+        std::fs::create_dir(&receipt).unwrap(); // The journal's rename is refused.
+        assert!(merge_publication::publish(&receipt, &root, &mut pending).is_err());
+        assert!(staged.exists());
+        assert!(!root.join(&pending.result.path).exists());
+        std::fs::remove_dir(&receipt).unwrap();
+        db.exec_batch_for_test("CREATE TRIGGER fail BEFORE INSERT ON media_file BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        let recovered = merge_publication::staged_checkpoint(&dir).unwrap().unwrap();
+        assert!(finish_merge_registration(&db, &receipt, &root, recovered)
+            .await
+            .is_err());
+        let moved = tmp.path().join("new-portable-root");
+        std::fs::rename(&root, &moved).unwrap();
+        let receipt = moved.join("pending.json");
+        let merge_publication::Journal::Ready(recovered) =
+            merge_publication::load(&receipt).unwrap()
+        else {
+            panic!("expected ready receipt")
+        };
+        assert!(Path::new(&recovered.result.path).is_relative());
+        db.exec_batch_for_test("DROP TRIGGER fail").unwrap();
+        let out = finish_merge_registration(&db, &receipt, &moved, *recovered)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(&out.path).unwrap(),
+            b"already validated video"
+        );
+        let items = db.list_sessions(Some("room"), 10, 0).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].file_path.as_ref(), Some(&out.path));
+        assert_eq!(
+            Path::new(items[0].danmaku_path.as_ref().unwrap()),
+            Path::new(&out.path).with_extension("jsonl")
+        );
+        assert_eq!(items[0].danmaku_count, 1);
+        assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 2);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires FFmpeg and ffprobe"]
+    async fn merge_of_locked_chat_keeps_video_and_other_tracks_with_warning() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let db = fixture_db();
+        let temp = tempfile::tempdir().unwrap();
+        let jobs = crate::jobs::Jobs::new();
+        let mut clips = Vec::new();
+        for i in 0..2 {
+            let path = temp.path().join(format!("clip-{i}.flv"));
+            let status = crate::process::background_async(crate::ffmpeg::binary())
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=blue:s=96x64:r=10:d=1",
+                    "-c:v",
+                    "libx264",
+                    "-bf",
+                    "0",
+                ])
+                .arg(&path)
+                .status()
+                .await
+                .unwrap();
+            assert!(status.success());
+            let track = path.with_extension("jsonl");
+            std::fs::write(&track, format!("{{\"t\":100,\"c\":\"{i}\"}}\n")).unwrap();
+            let mut clip = session(&format!("clip{i}"), 100 + i, path);
+            clip.danmaku_path = Some(track.display().to_string());
+            clip.danmaku_count = 1;
+            db.create_session(&clip).unwrap();
+            clips.push(clip);
+        }
+        let exclusive = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(clips[0].danmaku_path.as_ref().unwrap())
+            .unwrap();
+        let merged = run_merge(&db, &jobs, temp.path(), clips.clone(), None)
+            .await
+            .unwrap();
+        assert!(merged.warning.as_ref().unwrap().contains("clip-0.jsonl"));
+        let result_track = Path::new(&merged.path).with_extension("jsonl");
+        let line: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(result_track).unwrap()).unwrap();
+        assert_eq!(line["c"], "1");
+        assert!(line["t"].as_i64().unwrap() >= 1_000);
+        assert!(
+            crate::post::media_duration_ms(Path::new(&merged.path))
+                .await
+                .unwrap()
+                >= 1_900
+        );
+        drop(exclusive);
+        let complete = run_merge(&db, &jobs, temp.path(), clips, None)
+            .await
+            .unwrap();
+        assert!(complete.warning.is_none());
+        assert_eq!(
+            count_lines(&Path::new(&complete.path).with_extension("jsonl")),
+            2
+        );
     }
 
     fn fixture_db() -> crate::db::Db {
@@ -3078,7 +3287,7 @@ mod tests {
             .unwrap();
         let marker = path.with_extension("ffmpeg.pid");
         std::fs::write(&marker, "unknown").unwrap();
-        let part = path.with_extension("part0000.ts");
+        let part = path.with_extension("part0000.hivecast-ts");
         std::fs::write(&part, b"still writing").unwrap();
         db.set_setting(crate::settings::KEY_RETENTION_DAYS, "1")
             .unwrap();
@@ -3257,35 +3466,300 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deleting_a_recording_clears_its_generated_sidecars() {
-        let dir = std::env::temp_dir().join(format!("hivecast-sidecars-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let main = dir.join("clip.mp4");
-        std::fs::write(&main, b"main").unwrap();
-        let sidecars = [
-            dir.join("clip.ass"),
-            dir.join("clip.jsonl"),
-            dir.join("clip.split.json"),
-            dir.join("clip.ffmpeg.pid"),
-            dir.join("clip.part0000.ts"),
-            dir.join("clip.part0001.ts"),
-        ];
-        for sidecar in &sidecars {
-            std::fs::write(sidecar, b"x").unwrap();
+    async fn recording_deletion_preserves_other_sessions_named_like_segments() {
+        for retention in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = fixture_db();
+            let first = crate::filename::reserve_unique_path(&dir.path().join("show.ts")).unwrap();
+            db.create_session(&session("first", 1, first.clone()))
+                .unwrap();
+            let part = PathBuf::from(crate::segment::part_name(&first, 2));
+            std::fs::write(&part, b"private segment").unwrap();
+            let next = dir.path().join("show.part0002.ts");
+            assert_eq!(crate::filename::reserve_unique_path(&next).unwrap(), next);
+            std::fs::write(&next, b"another recording").unwrap();
+            db.create_session(&session("next", now_ts(), next.clone()))
+                .unwrap();
+            if retention {
+                db.set_setting(crate::settings::KEY_RETENTION_DAYS, "1")
+                    .unwrap();
+                assert_eq!(crate::retention::enforce_from_settings(&db).deleted, 1);
+            } else {
+                delete_recording_files(&db, &db.get_session("first").unwrap().unwrap())
+                    .await
+                    .unwrap();
+                db.delete_session("first").unwrap();
+            }
+            assert!(!part.exists() && !first.exists());
+            assert_eq!(std::fs::read(&next).unwrap(), b"another recording");
+            assert_eq!(
+                db.get_session("next")
+                    .unwrap()
+                    .unwrap()
+                    .file_path
+                    .as_deref(),
+                next.to_str()
+            );
         }
-        let unrelated = dir.join("other.mp4");
-        std::fs::write(&unrelated, b"keep").unwrap();
-
-        remove_session_sidecars(&main).await;
-
-        assert!(main.is_file(), "主录像不能被伴随文件清理顺带删掉");
-        assert!(unrelated.is_file(), "同目录的其他录像不能被误删");
-        for sidecar in &sidecars {
-            assert!(!sidecar.exists(), "{} 应被清理", sidecar.display());
-        }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn locked_main_video_keeps_edited_sidecars_for_delete_and_retention_retry() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for retention in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = fixture_db();
+            let main = dir.path().join("show.ts");
+            let files = [
+                main.clone(),
+                main.with_extension("jsonl"),
+                main.with_extension("ass"),
+                main.with_extension("danmaku.profile.json"),
+            ];
+            for file in &files {
+                std::fs::write(file, file.as_os_str().as_encoded_bytes()).unwrap();
+            }
+            let row = session("show", 1, main.clone());
+            db.create_session(&row).unwrap();
+            db.set_setting(crate::settings::KEY_RETENTION_DAYS, "1")
+                .unwrap();
+            let handle = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&main)
+                .unwrap();
+            if retention {
+                assert_eq!(crate::retention::enforce_from_settings(&db).deleted, 0);
+            } else {
+                assert!(delete_recording_files(&db, &row).await.is_err());
+            }
+            assert!(db.get_session("show").unwrap().is_some());
+            for file in &files {
+                assert_eq!(
+                    std::fs::read(file).unwrap(),
+                    file.as_os_str().as_encoded_bytes()
+                );
+            }
+            drop(handle);
+            if retention {
+                assert_eq!(crate::retention::enforce_from_settings(&db).deleted, 1);
+            } else {
+                delete_recording_files(&db, &row).await.unwrap();
+                db.delete_session("show").unwrap();
+            }
+            assert!(files.iter().all(|p| !p.exists()));
+            assert!(db.get_session("show").unwrap().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_burned_session_preserves_other_recordings_with_the_derived_stem() {
+        for (retention, status) in [
+            (false, "recording"),
+            (false, "finished"),
+            (true, "recording"),
+            (true, "finished"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let database = dir.path().join("fixture.db");
+            let db = crate::db::Db::open(&database).unwrap();
+            db.exec_batch_for_test("INSERT INTO room (id,platform,room_key,canonical_url,host_name,title,created_at,updated_at)
+                 VALUES ('room','bilibili','1','https://live.bilibili.com/1','test','test',0,0)").unwrap();
+            let source = dir.path().join("show.flv");
+            std::fs::write(&source, b"source").unwrap();
+            let burn = crate::post::burn_target(&source).unwrap();
+            std::fs::write(&burn, b"burned").unwrap();
+            db.create_session(&session("a", 1, source)).unwrap();
+            db.finish_session_burn("a", burn.to_str().unwrap()).unwrap();
+
+            let other = dir.path().join("show.danmaku.flv");
+            // New recordings cannot reserve the ambiguous name. Existing libraries can contain it.
+            assert_ne!(crate::filename::reserve_unique_path(&other).unwrap(), other);
+            let mut recording = session("b", now_ts(), other.clone());
+            recording.status = status.into();
+            recording.danmaku_path = Some(other.with_extension("jsonl").display().to_string());
+            db.create_session(&recording).unwrap();
+            let owned_by_b = [
+                other.clone(),
+                other.with_extension("jsonl"),
+                other.with_extension("danmaku.profile.json"),
+                other.with_extension("ass"),
+                other.with_extension("split.json"),
+                PathBuf::from(crate::segment::part_name(&other, 0)),
+            ];
+            for file in &owned_by_b {
+                std::fs::write(file, b"belongs to B").unwrap();
+            }
+            if retention {
+                db.set_setting(crate::settings::KEY_RETENTION_DAYS, "1")
+                    .unwrap();
+                assert_eq!(crate::retention::enforce_from_settings(&db).deleted, 1);
+            } else {
+                let owner = db.get_session("a").unwrap().unwrap();
+                delete_recording_files(&db, &owner).await.unwrap();
+                db.delete_session("a").unwrap();
+            }
+            assert!(!burn.exists());
+            drop(db);
+            let db = crate::db::Db::open(&database).unwrap();
+            assert!(db.get_session("a").unwrap().is_none());
+            let other_row = db.get_session("b").unwrap().unwrap();
+            assert_eq!(other_row.status, status);
+            assert_eq!(other_row.danmaku_path, recording.danmaku_path);
+            for file in owned_by_b {
+                assert_eq!(std::fs::read(file).unwrap(), b"belongs to B");
+            }
+        }
+    }
+
+    #[test]
+    fn burn_publication_skips_dangling_links_and_releases_the_recording_name_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fixture_db();
+        let src = dir.path().join("show.ts");
+        let first = src.with_extension("danmaku.mp4");
+        let missing = dir.path().join("missing");
+        #[cfg(windows)]
+        if let Err(err) = std::os::windows::fs::symlink_file(&missing, &first) {
+            if err.raw_os_error() == Some(1314) {
+                return; // This host does not grant the required Windows privilege.
+            }
+            panic!("{err}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&missing, &first).unwrap();
+        std::fs::write(&src, b"source").unwrap();
+        db.create_session(&session("show", 1, src.clone())).unwrap();
+        db.begin_session_burn("show", &Default::default(), "attempt")
+            .unwrap();
+        let staged = dir.path().join("encoded");
+        std::fs::write(&staged, b"burned").unwrap();
+        let another_room = dir.path().join("another.flv");
+        let worker = std::thread::spawn(move || {
+            crate::filename::reserve_unique_path(&another_room).unwrap()
+        });
+        let target = db
+            .publish_burn_output("show", "attempt", &src, &staged)
+            .unwrap();
+        assert_eq!(target, dir.path().join("show.danmaku.1.mp4"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"burned");
+        assert_eq!(std::fs::read_link(first).unwrap(), missing);
+        assert!(worker.join().unwrap().is_file());
+    }
+
+    #[test]
+    fn published_burn_survives_failed_registration_and_restart_without_reencoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("fixture.db");
+        let db = crate::db::Db::open(&database).unwrap();
+        db.exec_batch_for_test("INSERT INTO room (id,platform,room_key,canonical_url,host_name,title,created_at,updated_at)
+                 VALUES ('room','bilibili','1','https://live.bilibili.com/1','test','test',0,0)").unwrap();
+        let source = dir.path().join("show.flv");
+        std::fs::write(&source, b"source").unwrap();
+        db.create_session(&session("burn-id", 1, source.clone()))
+            .unwrap();
+        let prior = dir.path().join("show.danmaku.mp4");
+        std::fs::write(&prior, b"prior").unwrap();
+        db.finish_session_burn("burn-id", prior.to_str().unwrap())
+            .unwrap();
+        let options = BurnOptions {
+            crf: 28,
+            ..Default::default()
+        };
+        db.begin_session_burn("burn-id", &options, "this-attempt")
+            .unwrap();
+        db.exec_batch_for_test(
+            "CREATE TRIGGER deny_burn BEFORE UPDATE OF burn_path ON record_session
+            BEGIN SELECT RAISE(ABORT,'injected registration failure'); END;",
+        )
+        .unwrap();
+        let staged = dir.path().join("staged.mp4");
+        std::fs::write(&staged, b"complete new version").unwrap();
+        let target = crate::post::burn_target(&source).unwrap();
+        assert!(db
+            .publish_burn_output("burn-id", "this-attempt", &source, &staged)
+            .unwrap_err()
+            .to_string()
+            .contains("injected registration failure"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"complete new version");
+        assert_eq!(
+            db.get_session("burn-id")
+                .unwrap()
+                .unwrap()
+                .burn_path
+                .as_deref(),
+            prior.to_str()
+        );
+        db.set_session_burn_state("burn-id", "failed", Some("injected"))
+            .unwrap();
+        db.set_setting(crate::settings::KEY_RETENTION_DAYS, "1")
+            .unwrap();
+        assert_eq!(crate::retention::enforce_from_settings(&db).deleted, 0);
+        assert!(db
+            .begin_session_burn("burn-id", &Default::default(), "another-attempt")
+            .is_err());
+        drop(db);
+        let db = crate::db::Db::open(&database).unwrap();
+        db.exec_batch_for_test("DROP TRIGGER deny_burn").unwrap();
+        db.recover_published_burns().unwrap();
+        db.recover_interrupted_burns().unwrap();
+        assert_eq!(
+            db.get_session("burn-id")
+                .unwrap()
+                .unwrap()
+                .burn_path
+                .as_deref(),
+            target.to_str()
+        );
+        assert_eq!(db.session_burn_options("burn-id").unwrap().unwrap().crf, 28);
+        let files = db.media_files("burn-id").unwrap();
+        assert!(files
+            .iter()
+            .any(|f| f.path == prior.to_string_lossy() && f.role == "derived"));
+        assert!(files
+            .iter()
+            .any(|f| f.path == target.to_string_lossy() && f.role == "burn"));
+        assert!(db.recover_burn_output("burn-id").unwrap().is_none());
+        assert_eq!(std::fs::read(prior).unwrap(), b"prior");
+    }
+
+    #[test]
+    fn deleting_and_using_a_split_group_exclude_one_another_in_both_orders() {
+        let db = crate::db::Db::open(Path::new(":memory:")).unwrap();
+        db.exec_batch_for_test("INSERT INTO room (id,platform,room_key,canonical_url,host_name,title,created_at,updated_at)
+              VALUES ('room','bilibili','1','https://live.bilibili.com/1','test','test',0,0)").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("show.flv");
+        std::fs::write(&path, b"source").unwrap();
+        db.create_session(&session("owner", 1, path.clone()))
+            .unwrap();
+        db.create_clip(
+            &session("child", 2, dir.path().join("clip.flv")),
+            "owner",
+            1,
+            None,
+        )
+        .unwrap();
+        db.set_setting(crate::settings::KEY_RETENTION_DAYS, "1")
+            .unwrap();
+        let usage = db.use_media("child").unwrap();
+        assert!(db.media_group_lock("owner").try_write_owned().is_err());
+        assert_eq!(crate::retention::enforce_from_settings(&db).deleted, 0);
+        assert!(path.exists());
+        drop(usage);
+        let deleting = db
+            .session_media_lock("child")
+            .unwrap()
+            .try_write_owned()
+            .unwrap();
+        assert!(db.use_media("owner").is_err());
+        assert!(db.use_media("child").is_err());
+        db.delete_session("child").unwrap();
+        drop(deleting);
+        assert!(db.use_media("child").is_err());
+        assert!(db.use_media("owner").is_ok());
+    }
     #[test]
     fn session_burn_options_roundtrip_and_sanitize() {
         let db = crate::db::Db::open(Path::new(":memory:")).unwrap();
@@ -3302,7 +3776,7 @@ mod tests {
             preset: "slow".into(),
             audio: "aac128".into(),
         };
-        db.set_session_burn_options("s-burn-opts", &options)
+        db.begin_session_burn("s-burn-opts", &options, "attempt")
             .unwrap();
         assert_eq!(
             db.session_burn_options("s-burn-opts").unwrap(),
@@ -3500,10 +3974,17 @@ mod tests {
             size: 12,
             duration_ms: Some(125_000),
             shortfall_ms: None,
+            warning: None,
             message: Some("合并 2 段".into()),
         };
 
-        db.create_session(&merged_session("room-merge", &merged, Some(&jsonl)))
+        let registration = merge_registration(
+            uuid::Uuid::new_v4().to_string(),
+            "room-merge",
+            &merged,
+            Some(&jsonl),
+        );
+        db.create_session(&merged_session(registration, &merged))
             .unwrap();
 
         let (items, total) = db
@@ -4059,6 +4540,7 @@ pub async fn media_list(
     let (mut items, total) = state.db.media_list(&filter)?;
     let mut pending = Vec::new();
     for item in &mut items {
+        crate::i18n::localize_burn_message("burn", &mut item.burn_error);
         item.thumbnail_url = state.thumbs.url_for(&item.id);
         // 还在录的文件不抽帧：ffmpeg 边写边读会拿到半张图。
         if item.thumbnail_url.is_none() && item.has_file && item.status != "recording" {
@@ -4085,6 +4567,7 @@ pub async fn media_group_clips(
     let mut items = state.db.media_group_items(&group_id)?;
     let mut pending = Vec::new();
     for item in &mut items {
+        crate::i18n::localize_burn_message("burn", &mut item.burn_error);
         item.thumbnail_url = state.thumbs.url_for(&item.id);
         if item.thumbnail_url.is_none() && item.has_file && item.status != "recording" {
             pending.push((item.id.clone(), item.path.clone(), item.duration_ms));
@@ -4101,6 +4584,8 @@ pub async fn session_export_danmaku(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<PostResult, AppError> {
+    let _command = state.admit_media_command().await?;
+    let _media = state.db.use_media(&session_id)?;
     let session = session_file(&state, &session_id)?;
     let path = session
         .danmaku_path
@@ -4120,7 +4605,8 @@ pub async fn session_export_danmaku(
     // room/session 归属，失败也写 failed 而不是靠 Drop 默认 done。
     let result = tokio::task::spawn_blocking(move || postprocess::danmaku_to_ass(&track))
         .await
-        .map_err(|err| AppError::Internal(format!("导出 ASS 任务失败：{err}")))?;
+        .map_err(|err| AppError::Internal(format!("导出 ASS 任务失败：{err}")))
+        .and_then(|result| result);
     match result {
         Ok(result) => {
             job.finish("done", None);
@@ -4157,45 +4643,6 @@ pub async fn media_danmaku(
     Ok(messages)
 }
 
-/// 删掉录像主文件之外由录制流程生成的伴随文件：分片、分割清单、pid、
-/// 弹幕字幕和合并临时文件。主文件删除失败时不要调用，避免留下半套数据。
-async fn remove_session_sidecars(path: &std::path::Path) -> Vec<PathBuf> {
-    let mut targets = vec![
-        path.with_extension("ass"),
-        path.with_extension("jsonl"),
-        path.with_extension("danmaku.profile.json"),
-        path.with_extension("split.json"),
-        path.with_extension("ffmpeg.pid"),
-    ];
-    targets.extend(crate::segment::collect_parts(path));
-
-    let mut failed = Vec::new();
-    for target in targets {
-        match tokio::fs::remove_file(&target).await {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => {
-                tracing::warn!(
-                    target: "hivecast_lib::commands",
-                    file = %target.display(),
-                    error = %err,
-                    "删除录像伴随文件失败"
-                );
-                failed.push(target);
-            }
-        }
-    }
-    failed
-}
-
-async fn remove_media_file(path: &Path) -> Result<(), AppError> {
-    match tokio::fs::remove_file(path).await {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => verify_media_parent(path).await,
-        Err(err) => Err(AppError::from_io(err, path)),
-    }
-}
-
 async fn verify_media_parent(path: &Path) -> Result<(), AppError> {
     let parent = path
         .parent()
@@ -4211,47 +4658,10 @@ async fn delete_recording_files(
     db: &crate::db::Db,
     session: &RecordSession,
 ) -> Result<(), AppError> {
-    let mut files: Vec<PathBuf> = session.file_path.iter().map(PathBuf::from).collect();
-    if !session.source_deleted {
-        files.extend(session.source_path.iter().map(PathBuf::from));
-    }
-    // 烧录版是独立派生文件，不占 file_path；即使 media_file 还没登记也要删。
-    files.extend(session.burn_path.iter().map(PathBuf::from));
-    for file in db.media_files(&session.id)? {
-        if file.state != "deleted" {
-            files.push(PathBuf::from(file.path));
-        }
-    }
-    let mut seen = std::collections::HashSet::new();
-    files.retain(|path| seen.insert(path.clone()));
-    let danmaku = session.danmaku_path.as_deref().map(Path::new);
-    for path in files.iter().map(PathBuf::as_path).chain(danmaku) {
-        verify_media_parent(path).await?;
-    }
-    for path in files {
-        remove_media_file(&path).await?;
-        let leftovers = remove_session_sidecars(&path).await;
-        if let Some(failed) = leftovers.first() {
-            return Err(AppError::Path(format!(
-                "删除伴随文件失败：{}",
-                failed.display()
-            )));
-        }
-        verify_media_parent(&path).await?;
-    }
-    // 烧录后的主文件 stem 会变成 `foo.danmaku.mp4`，旁挂文件仍在原始
-    // `foo.jsonl` 旁边。只按主文件清理会漏掉 Profile/ASS，所以再用弹幕轨
-    // 的 stem 清一遍；源已删时也能覆盖。
-    if let Some(path) = danmaku {
-        let leftovers = remove_session_sidecars(path).await;
-        if let Some(failed) = leftovers.first() {
-            return Err(AppError::Path(format!(
-                "删除伴随文件失败：{}",
-                failed.display()
-            )));
-        }
-        remove_media_file(path).await?;
-    }
+    let files = crate::retention::owned_files(db, session)?;
+    tokio::task::spawn_blocking(move || crate::retention::remove_owned_files(&files))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))??;
     Ok(())
 }
 
@@ -4263,6 +4673,13 @@ pub async fn media_delete(
     session_id: String,
     delete_file: bool,
 ) -> Result<(), AppError> {
+    let _command = state.admit_media_command().await?;
+    let _media = state
+        .db
+        .session_media_lock(&session_id)?
+        .try_write_owned()
+        .map_err(|_| AppError::User("这场录像还有媒体任务，先结束任务再删除".into()))?;
+    state.db.recover_burn_output(&session_id)?;
     let session = state
         .db
         .get_session(&session_id)?
@@ -4297,10 +4714,20 @@ pub async fn media_delete_group(
     group_id: String,
     delete_file: bool,
 ) -> Result<u32, AppError> {
+    let _command = state.admit_media_command().await?;
+    let _media = state
+        .db
+        .media_group_lock(&group_id)
+        .try_write_owned()
+        .map_err(|_| AppError::User("这场录像还有媒体任务，先结束任务再删除".into()))?;
     let sessions = state.db.group_sessions(&group_id)?;
     if sessions.is_empty() {
         return Err(AppError::User("录像不存在".into()));
     }
+    for session in &sessions {
+        state.db.recover_burn_output(&session.id)?;
+    }
+    let sessions = state.db.group_sessions(&group_id)?;
     if sessions.iter().any(|session| session.status == "recording") {
         return Err(AppError::User("这场直播还在录制，先停下再删除".into()));
     }
@@ -4505,9 +4932,13 @@ pub fn task_run_events(
         }
     }
     let before = before_at.zip(before_id);
-    state
+    let mut page = state
         .db
-        .task_event_page(&event_run_ids, before, limit.unwrap_or(200))
+        .task_event_page(&event_run_ids, before, limit.unwrap_or(200))?;
+    for event in &mut page.events {
+        crate::i18n::localize_burn_message(&event.kind, &mut event.message);
+    }
+    Ok(page)
 }
 
 /// 跨 Run 检索阶段事件，供任务页搜索；结果带房间信息，不受历史窗口限制。
@@ -4519,12 +4950,16 @@ pub fn task_event_search(
     platform: Option<String>,
     limit: Option<usize>,
 ) -> Result<TaskEventSearch, AppError> {
-    state.db.task_event_search(
+    let mut result = state.db.task_event_search(
         query.as_deref().unwrap_or_default(),
         only_failed.unwrap_or(false),
         platform.as_deref(),
         limit.unwrap_or(200),
-    )
+    )?;
+    for hit in &mut result.hits {
+        crate::i18n::localize_burn_message(&hit.kind, &mut hit.message);
+    }
+    Ok(result)
 }
 
 /// 导出的是给人看的 CSV，阶段/状态不能再写内部枚举。

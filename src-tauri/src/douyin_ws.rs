@@ -762,11 +762,17 @@ mod tests {
     #[ignore = "需要真实直播间：DOUYIN_ROOM=<web_rid>"]
     async fn live_chat() {
         let room = std::env::var("DOUYIN_ROOM").expect("设置 DOUYIN_ROOM");
-        let mut stream = open(&room).await.expect("连接抖音弹幕");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        let mut stream = tokio::time::timeout_at(deadline, open(&room))
+            .await
+            .expect("一分钟内未完成抖音弹幕连接")
+            .expect("连接抖音弹幕");
         let mut shown = 0;
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while shown < 5 && std::time::Instant::now() < deadline {
-            for event in stream.next_events().await.expect("读事件") {
+        while shown < 5 && tokio::time::Instant::now() < deadline {
+            let Ok(result) = tokio::time::timeout_at(deadline, stream.next_events()).await else {
+                break;
+            };
+            for event in result.expect("读事件") {
                 if event.kind == "chat" {
                     println!("{}: {}", event.user, event.content);
                     shown += 1;
@@ -776,6 +782,7 @@ mod tests {
                 }
             }
         }
+        println!("收到真实聊天消息：{shown} 条");
         assert!(shown > 0, "一分钟内没有收到聊天消息");
     }
 

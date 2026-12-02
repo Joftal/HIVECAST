@@ -34,6 +34,8 @@ pub struct AppState {
     pub thumbs: Arc<crate::thumbs::Thumbs>,
     /// 正在跑的后处理任务（转封装、合并、弹幕导出），关闭程序时用来拦退出。
     pub jobs: Arc<crate::jobs::Jobs>,
+    /// Covers manual media commands from preflight through their last file/DB write.
+    pub(crate) media_commands: tokio::sync::RwLock<()>,
     /// 监控排期快照：详情抽屉轮询下次检查/退避/失败计数。
     pub monitor_status: monitor::MonitorStatusMap,
     /// 演示流只生成一次，之后复用同一份缓存目录（真实会话在 M2 才会按槽位隔离）。
@@ -45,6 +47,16 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub(crate) async fn admit_media_command(
+        &self,
+    ) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, AppError> {
+        let guard = self.media_commands.read().await;
+        if self.recorder.is_shutting_down() {
+            return Err(AppError::User("应用正在退出".into()));
+        }
+        Ok(guard)
+    }
+
     pub async fn init(app: &AppHandle, paths: &crate::paths::AppPaths) -> Result<Self, AppError> {
         let cache_root = paths.cache_dir.clone();
         let data_dir = paths.data_dir.clone();
@@ -133,6 +145,9 @@ impl AppState {
         let count = db.close_orphan_sessions(&deferred)?;
         if count > 0 {
             tracing::info!(count, "收尾上次异常退出的录制记录");
+        }
+        if let Err(err) = db.recover_published_burns() {
+            tracing::warn!(%err, "恢复烧录成品登记失败");
         }
         // 启动时清一次：长期不录制时录制收尾不会触发，磁盘只涨不降。
         crate::retention::enforce_from_settings(&db);
@@ -376,6 +391,7 @@ impl AppState {
             danmaku,
             thumbs,
             jobs,
+            media_commands: tokio::sync::RwLock::new(()),
             monitor_status,
             demo: tokio::sync::Mutex::new(None),
             media_fallback,

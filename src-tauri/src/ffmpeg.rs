@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,6 +20,8 @@ static PROBE_BINARY: OnceLock<RwLock<ProbeCache<Option<String>>>> = OnceLock::ne
 /// 配置代际：并发扫描期间路径被改掉时，旧探测结果不能回写缓存。
 static CONFIG_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// 负结果只缓存很短时间：用户运行期安装 ffmpeg-full 后，下一次预检应自动发现。
+const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
+const ASS_SCAN_TIMEOUT: Duration = Duration::from_secs(15);
 const PROBE_CACHE_TTL: Duration = Duration::from_secs(10);
 #[cfg(test)]
 static ASS_FILTER_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -42,7 +43,6 @@ fn probe_binary_slot() -> &'static RwLock<ProbeCache<Option<String>>> {
 /// 这里不因为配置失效就清空它：设置页仍要显示用户填了什么，
 /// 运行时由 `resolve` 回退到 PATH / 常见安装位置。
 pub fn set_configured_path(path: Option<PathBuf>) {
-    CONFIG_GENERATION.fetch_add(1, Ordering::SeqCst);
     let normalized = path.map(|path| selection_candidate(&path));
     if let Some(candidate) = normalized.as_ref() {
         if is_runnable(candidate) {
@@ -58,6 +58,7 @@ pub fn set_configured_path(path: Option<PathBuf>) {
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     *slot = normalized;
+    CONFIG_GENERATION.fetch_add(1, Ordering::SeqCst);
     *ass_ffmpeg_slot()
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
@@ -113,22 +114,17 @@ pub fn resolve_with_source() -> Option<(PathBuf, &'static str)> {
 /// 自带的单文件 ffmpeg）经常不带 ffprobe。此时必须继续扫描 PATH 与常见目录，
 /// 否则用户按文档“指定带 libass 的 ffmpeg”后反而完全无法烧录。
 pub fn probe_binary() -> Option<String> {
-    if let Some((cached, at)) = probe_binary_slot()
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-    {
-        if at.elapsed() < PROBE_CACHE_TTL {
-            return cached;
-        }
-    }
-    let ffmpeg = resolve();
-    let found =
-        first_runnable(probe_candidates(ffmpeg.as_deref())).map(|path| path.display().to_string());
-    *probe_binary_slot()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((found.clone(), Instant::now()));
-    found
+    cached_probe(probe_binary_slot(), || {
+        let ffmpeg = resolve();
+        first_runnable(probe_candidates(ffmpeg.as_deref())).map(|path| path.display().to_string())
+    })
+}
+
+pub async fn probe_binary_async() -> Option<String> {
+    tokio::task::spawn_blocking(probe_binary)
+        .await
+        .ok()
+        .flatten()
 }
 
 fn probe_exe_name() -> &'static str {
@@ -184,27 +180,39 @@ pub fn supports_ass_filter() -> bool {
 /// 扫描 PATH 和常见安装位置。普通转封装仍然使用 `resolve()`，不会因为
 /// 这里多探测一次就改变用户已经验证过的 ffmpeg。
 pub fn resolve_for_ass() -> Option<PathBuf> {
-    if let Some((cached, at)) = ass_ffmpeg_slot()
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-    {
-        if at.elapsed() < PROBE_CACHE_TTL {
-            return cached;
+    cached_probe(ass_ffmpeg_slot(), resolve_for_ass_uncached)
+}
+
+pub async fn resolve_for_ass_async() -> Option<PathBuf> {
+    tokio::task::spawn_blocking(resolve_for_ass)
+        .await
+        .ok()
+        .flatten()
+}
+
+fn cached_probe<T: Clone>(slot: &RwLock<ProbeCache<T>>, probe: impl Fn() -> T) -> T {
+    loop {
+        let generation = CONFIG_GENERATION.load(Ordering::SeqCst);
+        if let Some((cached, at)) = slot.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if at.elapsed() < PROBE_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+        let found = probe();
+        let mut cache = slot.write().unwrap_or_else(|e| e.into_inner());
+        if CONFIG_GENERATION.load(Ordering::SeqCst) == generation {
+            *cache = Some((found.clone(), Instant::now()));
+            return found;
         }
     }
-    let found = resolve_for_ass_uncached();
-    *ass_ffmpeg_slot()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((found.clone(), Instant::now()));
-    found
 }
 
 fn resolve_for_ass_uncached() -> Option<PathBuf> {
+    let deadline = Instant::now() + ASS_SCAN_TIMEOUT;
     let mut seen = Vec::new();
     if let Some(path) = configured_path() {
         seen.push(path.clone());
-        if filter_supported(&path) {
+        if filter_supported(&path, deadline) {
             return Some(path);
         }
     }
@@ -213,7 +221,7 @@ fn resolve_for_ass_uncached() -> Option<PathBuf> {
         if seen.contains(&candidate) {
             continue;
         }
-        if filter_supported(&candidate) {
+        if filter_supported(&candidate, deadline) {
             return Some(candidate);
         }
         seen.push(candidate);
@@ -224,7 +232,7 @@ fn resolve_for_ass_uncached() -> Option<PathBuf> {
             if seen.contains(&candidate) {
                 continue;
             }
-            if filter_supported(&candidate) {
+            if filter_supported(&candidate, deadline) {
                 return Some(candidate);
             }
             seen.push(candidate);
@@ -235,7 +243,7 @@ fn resolve_for_ass_uncached() -> Option<PathBuf> {
         if seen.contains(&candidate) {
             continue;
         }
-        if filter_supported(&candidate) {
+        if filter_supported(&candidate, deadline) {
             return Some(candidate);
         }
         seen.push(candidate);
@@ -243,17 +251,17 @@ fn resolve_for_ass_uncached() -> Option<PathBuf> {
     None
 }
 
-fn filter_supported(path: &Path) -> bool {
+fn filter_supported(path: &Path, deadline: Instant) -> bool {
     #[cfg(test)]
     ASS_FILTER_CALLS.fetch_add(1, Ordering::Relaxed);
-    if !path.is_file() {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() || crate::process::probes_stopped() || !path.is_file() {
         return false;
     }
-    let Ok(output) = crate::process::background(path)
-        .args(["-hide_banner", "-filters"])
-        .stdin(Stdio::null())
-        .output()
-    else {
+    let Ok(output) = crate::process::tool_probe(
+        crate::process::background(path).args(["-hide_banner", "-filters"]),
+        remaining.min(TOOL_TIMEOUT),
+    ) else {
         return false;
     };
     if !output.status.success() {
@@ -325,11 +333,11 @@ pub fn validate_selection(raw: &str) -> Result<PathBuf, String> {
     if !candidate.is_file() {
         return Err(format!("{} 不是文件", candidate.display()));
     }
-    let output = crate::process::background(&candidate)
-        .arg("-version")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| format!("无法启动 {}：{err}", candidate.display()))?;
+    let output = crate::process::tool_probe(
+        crate::process::background(&candidate).arg("-version"),
+        TOOL_TIMEOUT,
+    )
+    .map_err(|err| format!("无法启动 {}：{err}", candidate.display()))?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr);
         let detail = detail.lines().next().unwrap_or("").trim();
@@ -399,11 +407,11 @@ fn ass_extra_dirs() -> Vec<PathBuf> {
 }
 
 fn version_of(path: &Path) -> Option<String> {
-    let output = crate::process::background(path)
-        .arg("-version")
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let output = crate::process::tool_probe(
+        crate::process::background(path).arg("-version"),
+        TOOL_TIMEOUT,
+    )
+    .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -421,17 +429,15 @@ fn version_of(path: &Path) -> Option<String> {
 }
 
 fn is_runnable(path: &Path) -> bool {
-    if !path.is_file() {
+    if crate::process::probes_stopped() || !path.is_file() {
         return false;
     }
-    crate::process::background(path)
-        .arg("-version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    crate::process::tool_status(
+        crate::process::background(path).arg("-version"),
+        TOOL_TIMEOUT,
+    )
+    .map(|status| status.success())
+    .unwrap_or(false)
 }
 
 #[cfg(test)]

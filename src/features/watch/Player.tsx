@@ -27,15 +27,15 @@ type Props = {
   onVolumeChange: (volume: number) => void;
   onFatal?: (detail: string) => void;
   /** 叠在画面上的弹幕层（由外部注入，播放器本身不关心实现）。 */
-  overlay?: ReactNode;
+  overlay?: ReactNode | ((readPositionMs: () => number | undefined) => ReactNode);
   danmakuEnabled?: boolean;
   onToggleDanmaku?: () => void;
   /** 整段时长（毫秒）。给了才显示进度条：直播没有总时长，不给拖动。 */
   durationMs?: number;
   /** 当前窗口从整段的第几毫秒开始（滑窗回放）。 */
   startMs?: number;
-  /** 窗口起点比播放点提前了多少毫秒，续窗时用来衔接。 */
-  leadMs?: number;
+  /** 后端生成的窗口长度（毫秒），用于自然播放到边界时续窗。 */
+  windowMs?: number;
   /** 新窗口应该从流内第几秒开始播（不传就从头播）。 */
   startAtSec?: number;
   /** 请求跳到整段的某个位置；落在窗口外由外层重开一个窗口。 */
@@ -44,6 +44,7 @@ type Props = {
   onPositionChange?: (positionMs: number) => void;
   /** 播放/暂停状态变化，录像回放用它冻结弹幕动画。 */
   onPlayingChange?: (playing: boolean) => void;
+  onSeeked?: () => void;
   /** 状态角标位置。观看页顶部有槽位信息条，角标要挪到左下角，否则会叠字。 */
   statsCorner?: "top-right" | "bottom-left";
   /** 观看页把播放统计放进格子标题栏，不再覆盖在视频左下角。 */
@@ -207,11 +208,12 @@ export default function Player({
   onToggleDanmaku,
   durationMs,
   startMs = 0,
-  leadMs = 0,
+  windowMs,
   startAtSec,
   onSeek,
   onPositionChange,
   onPlayingChange,
+  onSeeked,
   statsCorner = "top-right",
   showStats = true,
   onStatsChange,
@@ -246,7 +248,12 @@ export default function Player({
   const [box, setBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   // 点播（回放）才有进度条；拖动时先用 scrubMs 显示预览位置，松手再决定要不要换窗口。
   const vod = durationMs !== undefined && durationMs > 0;
-  const [positionMs, setPositionMs] = useState(startMs);
+  // HLS 尾分片有时越过名义窗口。控件、弹幕和续窗共用录像时间轴上的同一终点。
+  const windowEndMs = Math.min(
+    vod ? durationMs : Infinity,
+    windowMs && windowMs > 0 ? startMs + windowMs : Infinity,
+  );
+  const [positionMs, setPositionMs] = useState(startMs + (startAtSec ?? 0) * 1000);
   const [scrubMs, setScrubMs] = useState<number | null>(null);
   // 控制条：音量滑杆展开、观看时长（对齐 B 站直播控制条的信息位）。
   const [volOpen, setVolOpen] = useState(false);
@@ -279,6 +286,13 @@ export default function Player({
   const chromeShown = chromeVisible || volOpen || prefsOpen || qualityOpen;
   const startAtRef = useRef(startAtSec ?? 0);
   startAtRef.current = startAtSec ?? 0;
+  // HLS 切源时 currentTime 会先返回 0，再应用起播偏移。只有用户回拖才播放预留的前段。
+  const seekFloorRef = useRef(startAtRef.current);
+  const readPositionMs = (video = videoRef.current) => {
+    if (!video || video !== videoRef.current || video.readyState < 1) return undefined;
+    if (!video.seeking) seekFloorRef.current = Math.max(seekFloorRef.current, video.currentTime);
+    return Math.min(windowEndMs, startMs + seekFloorRef.current * 1000);
+  };
 
   // 量出画面在容器里的实际矩形（含 16:9 黑边），供弹幕层与进度条对齐。
   useEffect(() => {
@@ -320,19 +334,25 @@ export default function Player({
   // 表现就是"一直缓冲"。起播成功后再把音量恢复回去。
   const startingRef = useRef(false);
 
+  const playingChangeRef = useRef(onPlayingChange);
+  playingChangeRef.current = onPlayingChange;
+
   const startPlayback = (video: HTMLVideoElement) => {
     startingRef.current = true;
     video.muted = true;
     void video
       .play()
       .then(() => {
+        if (video !== videoRef.current) return;
         startingRef.current = false;
         video.muted = volumeRef.current === 0;
         video.volume = volumeRef.current;
       })
       .catch(() => {
+        if (video !== videoRef.current) return;
         startingRef.current = false;
         setPlaying(false);
+        playingChangeRef.current?.(false);
       });
   };
 
@@ -340,14 +360,16 @@ export default function Player({
   useEffect(() => {
     reloadsRef.current = 0;
     setScrubMs(null);
-    setPositionMs(startMs);
+    setPositionMs(startMs + startAtRef.current * 1000);
   }, [url, startMs]);
 
   // 每个播放器实例独立持有自己的 hls 实例：这是「互不打架」的最小单元。
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
+    seekFloorRef.current = vod ? startAtRef.current : 0;
     setPlaying(false);
+    playingChangeRef.current?.(false);
     setStats(EMPTY_STATS);
     statsChangeRef.current?.(null);
 
@@ -414,9 +436,12 @@ export default function Player({
     }
 
     // Safari 走原生 HLS。
-    video.src = url;
-    const onLoaded = () => startPlayback(video);
+    const onLoaded = () => {
+      if (vod && startAtRef.current > 0) video.currentTime = startAtRef.current;
+      startPlayback(video);
+    };
     video.addEventListener("loadedmetadata", onLoaded);
+    video.src = url;
     return () => {
       video.removeEventListener("loadedmetadata", onLoaded);
       video.removeAttribute("src");
@@ -478,7 +503,7 @@ export default function Player({
 
   const withinWindow = (targetMs: number) => {
     const video = videoRef.current;
-    if (!video) return false;
+    if (!video || targetMs > windowEndMs || (targetMs === windowEndMs && windowEndMs !== durationMs)) return false;
     const local = (targetMs - startMs) / 1000;
     const total = Number.isFinite(video.duration) ? video.duration : 0;
     return local >= 0 && (total <= 0 || local <= total);
@@ -488,7 +513,12 @@ export default function Player({
     setScrubMs(targetMs);
     const video = videoRef.current;
     // 窗口内的位置直接就地拖动，不用惊动后端。
-    if (video && withinWindow(targetMs)) video.currentTime = Math.max(0, (targetMs - startMs) / 1000);
+    if (video && withinWindow(targetMs)) seekWithinWindow(video, targetMs);
+  };
+
+  const seekWithinWindow = (video: HTMLVideoElement, targetMs: number) => {
+    seekFloorRef.current = Math.max(0, (targetMs - startMs) / 1000);
+    video.currentTime = seekFloorRef.current;
   };
 
   const commitScrub = () => {
@@ -523,7 +553,7 @@ export default function Player({
     setScrubMs(null);
     const video = videoRef.current;
     if (video && withinWindow(target)) {
-      video.currentTime = Math.max(0, (target - startMs) / 1000);
+      seekWithinWindow(video, target);
       setPositionMs(target);
       onPositionChange?.(target);
     } else {
@@ -691,33 +721,37 @@ export default function Player({
   return (
     <div ref={shellRef} onPointerEnter={wakeChrome} onPointerMove={wakeChrome} onPointerLeave={hideChrome} className="relative h-full w-full overflow-hidden bg-black">
       <video
+        key={url + ":" + reloadKey}
         ref={videoRef}
         muted={muted}
         playsInline
         className={fit === "cover" ? "h-full w-full object-cover" : "h-full w-full object-contain"}
-        onPlay={() => {
-          setPlaying(true);
-          onPlayingChange?.(true);
+        onPlay={() => setPlaying(true)}
+        onPlaying={() => onPlayingChange?.(true)}
+        onSeeked={(event) => {
+          const position = readPositionMs(event.currentTarget);
+          if (position === undefined) return;
+          onPositionChange?.(position);
+          onSeeked?.();
         }}
         onPause={() => {
           setPlaying(false);
           onPlayingChange?.(false);
         }}
         onWaiting={() => onPlayingChange?.(false)}
-        onStalled={() => onPlayingChange?.(false)}
+
         onError={() => onPlayingChange?.(false)}
         onTimeUpdate={(event) => {
-          const next = startMs + event.currentTarget.currentTime * 1000;
+          const next = readPositionMs(event.currentTarget);
+          if (next === undefined) return;
           setPositionMs(next);
           onPositionChange?.(next);
         }}
         onEnded={() => {
           onPlayingChange?.(false);
           if (!vod || !onSeek || durationMs === undefined) return;
-          const video = videoRef.current;
-          const end = startMs + (video?.duration ?? 0) * 1000;
-          // 窗口放完自动续下一窗：多带一个 lead 的提前量，衔接处不重复。
-          if (end < durationMs - 800) onSeek(Math.min(durationMs, end + leadMs));
+          // 后端会为下个窗口预留回拖空间，并用 offset 将播放点对准此边界。
+          if (windowEndMs < durationMs) onSeek(windowEndMs);
         }}
         onClick={() => {
           // 设置浮层/画质菜单打开时，点画面只负责收起，不要顺带暂停或播放。
@@ -740,7 +774,7 @@ export default function Player({
           className="pointer-events-none absolute z-[5]"
           style={box ?? { left: 0, top: 0, width: "100%", height: "100%" }}
         >
-          {overlay}
+          {typeof overlay === "function" ? overlay(readPositionMs) : overlay}
         </div>
       ) : null}
 

@@ -19,6 +19,8 @@ use serde_json::Value;
 use crate::error::AppError;
 use crate::platform::RoomInfo;
 
+mod burn_output;
+
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS room (\n    id TEXT PRIMARY KEY,\n    platform TEXT NOT NULL,\n    room_key TEXT NOT NULL,\n    platform_uid TEXT,\n    -- 关注导入标记：抖音关注房可用 follow/feed 批量状态，手动房仍走单房\n    batch_follow INTEGER NOT NULL DEFAULT 0,\n    -- 平台内部房间号：抖音批量状态用 19 位 room_id，room_key 是 web_rid\n    internal_room_id TEXT,\n    canonical_url TEXT NOT NULL,\n    title TEXT NOT NULL DEFAULT '',\n    host_name TEXT NOT NULL DEFAULT '',\n    avatar_url TEXT,\n    cover_url TEXT,\n    area_name TEXT,\n    is_live INTEGER NOT NULL DEFAULT 0,\n    started_at INTEGER,\n    online INTEGER,\n    auto_record INTEGER NOT NULL DEFAULT 1,\n    monitor_paused INTEGER NOT NULL DEFAULT 0,\n    record_qn INTEGER NOT NULL DEFAULT 10000,\n    view_qn INTEGER NOT NULL DEFAULT 0,\n    record_line TEXT,\n    last_checked_at INTEGER,\n    created_at INTEGER NOT NULL,\n    updated_at INTEGER NOT NULL,\n    -- 软删除：移除房间只打时间戳，录像历史仍挂在它上面\n    removed_at INTEGER,\n    last_session_id TEXT,\n    last_session_started_at INTEGER,\n    last_session_duration_ms INTEGER NOT NULL DEFAULT 0,\n    last_session_status TEXT,\n    last_session_reason TEXT,\n    last_session_file_size INTEGER NOT NULL DEFAULT 0,\n    last_session_quality TEXT,\n    note TEXT NOT NULL DEFAULT '',\n    tags TEXT NOT NULL DEFAULT '',\n    title_include TEXT,\n    title_exclude TEXT,\n    split_max_duration_sec INTEGER,\n    split_max_size_mb INTEGER,\n    notify_live INTEGER,\n    notify_error INTEGER,\n    UNIQUE (platform, room_key)\n);\n\n-- 抖音关注池：离线关注没有 web_rid，先留在这里等开播；开播拿到 web_rid 后
 -- 转成正式 room，`promoted_room_id` 指回房间。
 CREATE TABLE IF NOT EXISTS douyin_follow (
@@ -45,7 +47,7 @@ CREATE TABLE IF NOT EXISTS douyin_follow (
 CREATE INDEX IF NOT EXISTS idx_douyin_follow_pending
     ON douyin_follow (promoted_room_id, last_checked_at);
 
-CREATE TABLE IF NOT EXISTS record_session (\n    id TEXT PRIMARY KEY,\n    room_id TEXT NOT NULL REFERENCES room(id) ON DELETE CASCADE,\n    started_at INTEGER NOT NULL,\n    ended_at INTEGER,\n    status TEXT NOT NULL,\n    reason TEXT,\n    file_path TEXT,\n    file_size INTEGER NOT NULL DEFAULT 0,\n    duration_ms INTEGER NOT NULL DEFAULT 0,\n    quality TEXT,\n    line TEXT,\n    error TEXT,\n    danmaku_path TEXT,\n    danmaku_count INTEGER NOT NULL DEFAULT 0,\n    -- 分割录制：同一场直播的片段共享 group_id，clip_index 从 0 递增\n    group_id TEXT,\n    clip_index INTEGER NOT NULL DEFAULT 0,\n    split_reason TEXT,\n    split_manifest TEXT,\n    -- 后处理：源封装母带 + 派生文件。source_deleted 只表示源已进回收站。\n    source_path TEXT,\n    post_mode TEXT NOT NULL DEFAULT 'source',\n    post_state TEXT NOT NULL DEFAULT 'done',\n    source_deleted INTEGER NOT NULL DEFAULT 0,\n    post_error TEXT,\n    burn_options TEXT,\n    burn_path TEXT,\n    burn_state TEXT NOT NULL DEFAULT 'none',\n    burn_error TEXT,\n    quality_history TEXT\n);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_room\n    ON record_session (room_id, started_at DESC);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_status\n    ON record_session (status, started_at DESC);\n\n-- 任务中心按开始时间倒序扫全表；没有这个索引时每次轮询都会临时排序。\nCREATE INDEX IF NOT EXISTS idx_record_session_started\n    ON record_session (started_at DESC);\n";
+CREATE TABLE IF NOT EXISTS record_session (\n    id TEXT PRIMARY KEY,\n    room_id TEXT NOT NULL REFERENCES room(id) ON DELETE CASCADE,\n    started_at INTEGER NOT NULL,\n    ended_at INTEGER,\n    status TEXT NOT NULL,\n    reason TEXT,\n    file_path TEXT,\n    file_size INTEGER NOT NULL DEFAULT 0,\n    duration_ms INTEGER NOT NULL DEFAULT 0,\n    quality TEXT,\n    line TEXT,\n    error TEXT,\n    danmaku_path TEXT,\n    danmaku_count INTEGER NOT NULL DEFAULT 0,\n    -- 分割录制：同一场直播的片段共享 group_id，clip_index 从 0 递增\n    group_id TEXT,\n    clip_index INTEGER NOT NULL DEFAULT 0,\n    split_reason TEXT,\n    split_manifest TEXT,\n    -- 后处理：源封装母带 + 派生文件。source_deleted 只表示源已进回收站。\n    source_path TEXT,\n    post_mode TEXT NOT NULL DEFAULT 'source',\n    post_state TEXT NOT NULL DEFAULT 'done',\n    source_deleted INTEGER NOT NULL DEFAULT 0,\n    post_error TEXT,\n    burn_options TEXT,\n    burn_task_id TEXT,\n    burn_path TEXT,\n    burn_state TEXT NOT NULL DEFAULT 'none',\n    burn_error TEXT,\n    quality_history TEXT,\n    auto_ass INTEGER NOT NULL DEFAULT 0\n);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_room\n    ON record_session (room_id, started_at DESC);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_status\n    ON record_session (status, started_at DESC);\n\n-- 任务中心按开始时间倒序扫全表；没有这个索引时每次轮询都会临时排序。\nCREATE INDEX IF NOT EXISTS idx_record_session_started\n    ON record_session (started_at DESC);\n";
 
 /// 后续里程碑追加的表：与初始 SCHEMA 分开，避免每次都要改那一行超长字符串。
 const EXTRA_SCHEMA: &str = "
@@ -91,6 +93,9 @@ CREATE TABLE IF NOT EXISTS task_history (
 
 CREATE INDEX IF NOT EXISTS idx_task_history_started
     ON task_history (started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_task_history_session
+    ON task_history (session_id);
 
 -- 阶段事件：只记转换与 25/50/75/100 里程碑，不按秒膨胀。
 CREATE TABLE IF NOT EXISTS task_event (
@@ -283,6 +288,7 @@ impl MediaFilter {
 
 pub struct Db {
     conn: Mutex<Connection>,
+    media_locks: Mutex<HashMap<String, std::sync::Weak<tokio::sync::RwLock<()>>>>,
     /// 凭据列的加解密器；密钥文件与库文件同目录。
     secret: crate::secret::Secret,
     /// FTS 回填是否成功；失败时检索退回 LIKE，不能让全文索引缺失变成 0 条结果。
@@ -302,6 +308,11 @@ impl Db {
         conn.execute_batch(SCHEMA).map_err(db_err)?;
         conn.execute_batch(EXTRA_SCHEMA).map_err(db_err)?;
         migrate(&conn)?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_record_session_group_key
+                            ON record_session (COALESCE(group_id, id))",
+        )
+        .map_err(db_err)?;
         // 密钥跟库文件放一起；内存库（单测）落到临时目录，避免在仓库里生成文件。
         let key_path = match path.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => dir.join("secret.bin"),
@@ -310,6 +321,7 @@ impl Db {
         let secret = crate::secret::Secret::load_or_create(&key_path)?;
         let db = Self {
             conn: Mutex::new(conn),
+            media_locks: Mutex::new(HashMap::new()),
             secret,
             fts_ready: std::sync::atomic::AtomicBool::new(false),
         };
@@ -1014,6 +1026,15 @@ impl Db {
     }
 
     pub fn create_session(&self, session: &RecordSession) -> Result<(), AppError> {
+        self.create_recording_session(session, false)
+    }
+
+    /// The first recording row and its export policy must survive a crash together.
+    pub fn create_recording_session(
+        &self,
+        session: &RecordSession,
+        auto_ass: bool,
+    ) -> Result<(), AppError> {
         let mut guard = self.lock();
         let conn = guard.transaction().map_err(db_err)?;
         conn.execute(
@@ -1022,9 +1043,9 @@ impl Db {
                     file_size, duration_ms, quality, line, error,
                     danmaku_path, danmaku_count, group_id, clip_index, source_path,
                     post_mode, post_state, source_deleted, post_error,
-                    burn_path, burn_state, burn_error, quality_history
+                    burn_path, burn_state, burn_error, quality_history, auto_ass
                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                          ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+                          ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             params![
                 session.id,
                 session.room_id,
@@ -1051,6 +1072,7 @@ impl Db {
                 session.burn_state,
                 session.burn_error,
                 serde_json::to_string(&session.quality_history).unwrap_or_else(|_| "[]".into()),
+                auto_ass,
             ],
         )
         .map_err(db_err)?;
@@ -1247,20 +1269,26 @@ impl Db {
         conn.commit().map_err(db_err)
     }
 
-    /// 最近一次烧录参数；用于失败/取消后的重试复现。
-    pub fn set_session_burn_options(
+    /// 参数、状态与本次尝试的唯一任务号一起提交，供重试及启动恢复使用。
+    pub fn begin_session_burn(
         &self,
         id: &str,
         options: &BurnOptions,
+        task_id: &str,
     ) -> Result<(), AppError> {
         let raw = serde_json::to_string(&options.sanitized())
             .map_err(|err| AppError::Internal(format!("烧录参数序列化失败：{err}")))?;
-        self.lock()
+        let changed = self
+            .lock()
             .execute(
-                "UPDATE record_session SET burn_options = ?2 WHERE id = ?1",
-                params![id, raw],
+                "UPDATE record_session SET burn_options = ?2, burn_task_id = ?3,
+                        burn_state = 'running', burn_error = NULL WHERE id = ?1 AND burn_receipt IS NULL",
+                params![id, raw, task_id],
             )
             .map_err(db_err)?;
+        if changed == 0 {
+            return Err(AppError::User("录像不存在或烧录成品仍待登记".into()));
+        }
         Ok(())
     }
 
@@ -1301,11 +1329,19 @@ impl Db {
         let mut guard = self.lock();
         let conn = guard.transaction().map_err(db_err)?;
         conn.execute(
-            "UPDATE record_session SET burn_path = ?2, burn_state = 'done', burn_error = NULL
+            "UPDATE task_history SET state='done', stage='done', percent=100, message=NULL, finished_at=?2
+              WHERE id=(SELECT burn_task_id FROM record_session WHERE id=?1 AND burn_receipt IS NOT NULL)",
+            params![id, now_ts()],
+        ).map_err(db_err)?;
+        let changed = conn.execute(
+            "UPDATE record_session SET burn_path = ?2, burn_state = 'done', burn_error = NULL, burn_receipt = NULL
               WHERE id = ?1",
             params![id, burn_path],
         )
         .map_err(db_err)?;
+        if changed != 1 {
+            return Err(AppError::User("录像不存在".into()));
+        }
         // 只保留最新烧录版为 role=burn；旧产物降级为 derived，文件清单里
         // 不会出现多个“烧录版”条目，但仍计入容量/删除/保留策略。
         conn.execute(
@@ -1328,9 +1364,11 @@ impl Db {
             .execute(
                 "UPDATE record_session
                     SET burn_state = 'cancelled', burn_error = '上次烧录已取消'
-                  WHERE burn_state = 'running'
-                    AND id IN (SELECT session_id FROM task_history
-                                WHERE kind = 'burn' AND state = 'cancelled')",
+                  WHERE burn_state = 'running' AND burn_receipt IS NULL
+                    AND EXISTS (SELECT 1 FROM task_history
+                                 WHERE id = record_session.burn_task_id
+                                   AND session_id = record_session.id
+                                   AND kind = 'burn' AND state = 'cancelled')",
                 [],
             )
             .map_err(db_err)?;
@@ -1338,11 +1376,80 @@ impl Db {
             .execute(
                 "UPDATE record_session
                     SET burn_state = 'failed', burn_error = '上次烧录被中断'
-                  WHERE burn_state = 'running'",
+                  WHERE burn_state = 'running' AND burn_receipt IS NULL",
                 [],
             )
             .map_err(db_err)?;
         Ok(cancelled + failed)
+    }
+
+    pub(crate) fn set_clip_track(
+        &self,
+        id: &str,
+        track: Option<&str>,
+        count: i64,
+    ) -> Result<(), AppError> {
+        let changed = self
+            .lock()
+            .execute(
+                "UPDATE record_session SET danmaku_path=?2, danmaku_count=?3 WHERE id=?1",
+                params![id, track, count],
+            )
+            .map_err(db_err)?;
+        if changed != 1 {
+            return Err(AppError::User("录像不存在".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn session_auto_ass(&self, id: &str) -> Result<bool, AppError> {
+        self.lock()
+            .query_row(
+                "SELECT auto_ass FROM record_session WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(|value| value.unwrap_or(false))
+            .map_err(db_err)
+    }
+
+    /// A split recording shares one lifetime: group deletion conflicts with every member.
+    pub(crate) fn media_group_lock(&self, group: &str) -> std::sync::Arc<tokio::sync::RwLock<()>> {
+        let mut locks = self.media_locks.lock().expect("媒体锁表被污染");
+        if let Some(lock) = locks.get(group).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = std::sync::Arc::new(tokio::sync::RwLock::new(()));
+        locks.insert(group.to_owned(), std::sync::Arc::downgrade(&lock));
+        lock
+    }
+
+    pub(crate) fn session_media_lock(
+        &self,
+        id: &str,
+    ) -> Result<std::sync::Arc<tokio::sync::RwLock<()>>, AppError> {
+        let group: String = self
+            .lock()
+            .query_row(
+                "SELECT COALESCE(group_id,id) FROM record_session WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| AppError::User("录像不存在".into()))?;
+        Ok(self.media_group_lock(&group))
+    }
+
+    pub(crate) fn use_media(
+        &self,
+        id: &str,
+    ) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, AppError> {
+        self.session_media_lock(id)?
+            .try_read_owned()
+            .map_err(|_| AppError::User("录像正在清理，请稍后重试".into()))
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<RecordSession>, AppError> {
@@ -1948,6 +2055,7 @@ impl Db {
                    FROM record_session
                   WHERE file_path IS NOT NULL AND file_path <> '' AND status <> 'recording'
                     AND burn_state <> 'running'
+                    AND burn_receipt IS NULL
                     AND post_state NOT IN ('recording','sealed','posting','validating','committing')
                     AND COALESCE(group_id,id) NOT IN (SELECT COALESCE(group_id,id)
                         FROM record_session WHERE status = 'recording' OR split_manifest IS NOT NULL)
@@ -2403,6 +2511,57 @@ impl Db {
         Ok(pruned)
     }
 
+    /// 按整场的最后活动选页，再取该场全部片段和任务。多读一场供分页判断。
+    pub(crate) fn task_center_page(
+        &self,
+        history: usize,
+        active_ids: &[&str],
+    ) -> Result<(Vec<RecordSession>, Vec<TaskRecord>), AppError> {
+        let conn = self.lock();
+        let active =
+            serde_json::to_string(active_ids).map_err(|e| AppError::Internal(e.to_string()))?;
+        let limit = history as i64 + 1;
+        let sessions: Vec<RecordSession> = conn
+            .prepare(&format!(
+                "WITH groups AS (
+                SELECT COALESCE(group_id,id) AS gid, MAX(COALESCE(ended_at,started_at)) AS ended,
+                       MAX(status='recording' OR id IN (SELECT value FROM json_each(?1))) AS active
+                FROM record_session GROUP BY COALESCE(group_id,id)
+             ), activity AS (
+                SELECT COALESCE(s.group_id,s.id) AS gid, MAX(t.finished_at) AS latest
+                FROM task_history t JOIN record_session s ON s.id=t.session_id
+                WHERE t.state NOT IN ('running','queued') GROUP BY COALESCE(s.group_id,s.id)
+             ), page AS (
+                SELECT g.gid FROM groups g LEFT JOIN activity a ON g.gid=a.gid WHERE NOT g.active
+                ORDER BY MAX(g.ended, COALESCE(a.latest,g.ended)) DESC, g.gid LIMIT ?2
+             )
+             {SESSION_SELECT} WHERE COALESCE(group_id,id) IN
+                (SELECT gid FROM page UNION ALL SELECT gid FROM groups WHERE active)
+             ORDER BY started_at DESC, id DESC"
+            ))
+            .map_err(db_err)?
+            .query_map(params![active, limit], map_session)
+            .map_err(db_err)?
+            .collect::<Result<_, _>>()
+            .map_err(db_err)?;
+        let ids: Vec<_> = sessions.iter().map(|s| s.id.as_str()).collect();
+        let ids = serde_json::to_string(&ids).map_err(|e| AppError::Internal(e.to_string()))?;
+        let tasks = conn.prepare(
+            "WITH standalone AS (
+                SELECT t.id FROM task_history t WHERE t.state NOT IN ('running','queued')
+                AND NOT EXISTS (SELECT 1 FROM record_session s WHERE s.id=t.session_id)
+                ORDER BY COALESCE(t.finished_at,t.started_at) DESC, t.id LIMIT ?2
+            )
+            SELECT id, kind, title, detail, state, percent, stage, message,
+                   session_id, room_id, started_at, queued_at, started_running_at, finished_at
+            FROM task_history WHERE state NOT IN ('running','queued') AND
+                (session_id IN (SELECT value FROM json_each(?1)) OR id IN (SELECT id FROM standalone))
+            ORDER BY started_at DESC, rowid DESC"
+        ).map_err(db_err)?.query_map(params![ids,limit], map_task).map_err(db_err)?
+            .collect::<Result<_,_>>().map_err(db_err)?;
+        Ok((sessions, tasks))
+    }
+
     pub fn task_history(&self, limit: usize) -> Result<Vec<TaskRecord>, AppError> {
         let conn = self.lock();
         let mut stmt = conn
@@ -2411,7 +2570,7 @@ impl Db {
                         session_id, room_id, started_at, queued_at, started_running_at,
                         finished_at
                    FROM task_history WHERE state NOT IN ('running', 'queued')
-                  ORDER BY started_at DESC LIMIT ?1",
+                   ORDER BY started_at DESC, rowid DESC LIMIT ?1",
             )
             .map_err(db_err)?;
         let rows = stmt
@@ -3218,6 +3377,10 @@ fn migrate(conn: &Connection) -> Result<(), AppError> {
             "ALTER TABLE record_session ADD COLUMN split_reason TEXT",
         ),
         (
+            "auto_ass",
+            "ALTER TABLE record_session ADD COLUMN auto_ass INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
             "split_manifest",
             "ALTER TABLE record_session ADD COLUMN split_manifest TEXT",
         ),
@@ -3248,6 +3411,14 @@ fn migrate(conn: &Connection) -> Result<(), AppError> {
         (
             "burn_options",
             "ALTER TABLE record_session ADD COLUMN burn_options TEXT",
+        ),
+        (
+            "burn_task_id",
+            "ALTER TABLE record_session ADD COLUMN burn_task_id TEXT",
+        ),
+        (
+            "burn_receipt",
+            "ALTER TABLE record_session ADD COLUMN burn_receipt TEXT",
         ),
         (
             "burn_path",
@@ -5384,7 +5555,8 @@ mod tests {
              INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size, duration_ms, burn_state)
              VALUES ('s', 'r', 1, 'finished', '/tmp/main.mp4', 1, 1000, 'running');
              INSERT INTO task_history (id, kind, title, state, started_at, session_id)
-             VALUES ('manual:burn:s', 'burn', '烧录', 'cancelled', 1, 's');",
+             VALUES ('manual:burn:s', 'burn', '烧录', 'cancelled', 1, 's');
+             UPDATE record_session SET burn_task_id = 'manual:burn:s' WHERE id = 's';",
         )
         .unwrap();
 
@@ -5392,6 +5564,12 @@ mod tests {
         let session = db.get_session("s").unwrap().unwrap();
         assert_eq!(session.burn_state, "cancelled");
         assert_eq!(session.burn_error.as_deref(), Some("上次烧录已取消"));
+        // A new attempt may crash before even writing its task_history row.
+        // The earlier cancellation must not win that race at the next launch.
+        db.begin_session_burn("s", &BurnOptions::default(), "new-attempt")
+            .unwrap();
+        assert_eq!(db.recover_interrupted_burns().unwrap(), 1);
+        assert_eq!(db.get_session("s").unwrap().unwrap().burn_state, "failed");
     }
 
     #[test]

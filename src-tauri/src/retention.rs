@@ -51,7 +51,6 @@ pub fn enforce_tasks(db: &Db) -> PrunedTaskData {
 /// 一条待判定的录像（来自 record_session 左连房间后的最小字段集）。
 pub struct Entry {
     pub id: String,
-    pub path: String,
     pub size: i64,
     pub started_at: i64,
 }
@@ -80,9 +79,8 @@ pub fn enforce_from_settings(db: &Db) -> Cleaned {
     };
     let entries: Vec<Entry> = rows
         .into_iter()
-        .map(|(id, path, size, started_at)| Entry {
+        .map(|(id, _, size, started_at)| Entry {
             id,
-            path,
             size,
             started_at,
         })
@@ -105,92 +103,41 @@ pub fn enforce_from_settings(db: &Db) -> Cleaned {
 
     let mut cleaned = Cleaned::default();
     for entry in entries.iter().filter(|entry| victims.contains(&entry.id)) {
-        let path = Path::new(&entry.path);
-        let mut freed = 0u64;
-        // 除主文件旁的旁挂文件外，还要删 media_file 登记的源封装与派生文件，
-        // 否则容量统计和实际删除都会漏掉「保留源封装」模式下的母带。
-        let mut targets: HashSet<std::path::PathBuf> = artifacts(path).into_iter().collect();
-        match db.media_files(&entry.id) {
-            Ok(files) => {
-                for file in files {
-                    if file.state != "deleted" {
-                        targets.insert(std::path::PathBuf::from(file.path));
-                    }
-                }
+        let Ok(lock) = db.session_media_lock(&entry.id) else {
+            continue;
+        };
+        let Ok(_media) = lock.try_write_owned() else {
+            continue;
+        };
+        if crate::post::session_active(&entry.id) {
+            continue;
+        }
+        let session = match db.get_session(&entry.id) {
+            Ok(Some(session))
+                if session.status != "recording" && session.burn_state != "running" =>
+            {
+                session
             }
-            // 读不到清单就保留会话，不能把母带当孤儿删掉。
+            _ => continue,
+        };
+        // A recovery may have created a new receipt since the initial scan.
+        if !matches!(db.split_manifest_for(&entry.id), Ok(None)) {
+            continue;
+        }
+        let targets = match owned_files(db, &session) {
+            Ok(files) => files,
             Err(err) => {
                 tracing::warn!(%err, id = %entry.id, "读取录像文件清单失败，保留会话记录");
                 continue;
             }
-        }
-        // 烧录后的主文件 stem 是 `foo.danmaku.mp4`，旁挂仍在原始 `foo.jsonl`
-        // 旁边。把 main/source/danmaku 三条路径的旁挂都纳入，源已删也能清理。
-        match db.get_session(&entry.id) {
-            Ok(Some(session)) => {
-                for path in session
-                    .file_path
-                    .iter()
-                    .chain(
-                        session
-                            .source_path
-                            .iter()
-                            .filter(|_| !session.source_deleted),
-                    )
-                    .chain(session.burn_path.iter())
-                    .chain(session.danmaku_path.iter())
-                {
-                    targets.extend(artifacts(Path::new(path)));
-                }
-            }
-            Ok(None) => {}
+        };
+        let freed = match remove_owned_files(&targets) {
+            Ok(bytes) => bytes,
             Err(err) => {
-                tracing::warn!(%err, id = %entry.id, "读取录像旁挂路径失败，保留会话记录");
+                tracing::warn!(%err, id = %entry.id, "保留策略删除失败，保留会话记录");
                 continue;
             }
-        }
-        if targets
-            .iter()
-            .any(|p| !p.is_absolute() || parent_missing(p))
-        {
-            continue;
-        }
-        let mut failed = false;
-        for target in targets {
-            match std::fs::metadata(&target) {
-                Ok(meta) => match std::fs::remove_file(&target) {
-                    Ok(()) => freed += meta.len(),
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        // 并发删除可接受；父目录都不可见则是卷离线/挂载点消失，
-                        // 此时把 NotFound 当成功会删掉会话，卷回来后文件永远失联。
-                        if parent_missing(&target) {
-                            failed = true;
-                            tracing::warn!(id = %entry.id, path = %target.display(), "保留策略：父目录不可见，保留会话记录");
-                        }
-                    }
-                    Err(err) => {
-                        failed = true;
-                        tracing::warn!(id = %entry.id, path = %target.display(), error = %err, "保留策略删除文件失败");
-                    }
-                },
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    if parent_missing(&target) {
-                        failed = true;
-                        tracing::warn!(id = %entry.id, path = %target.display(), "保留策略：父目录不可见，保留会话记录");
-                    }
-                }
-                Err(err) => {
-                    failed = true;
-                    tracing::warn!(id = %entry.id, path = %target.display(), error = %err, "保留策略读取文件信息失败");
-                }
-            }
-        }
-        // 有文件删不掉（卷离线、权限、占用）时保留会话行，下次还能重试；
-        // 先删行会让文件永远失联，媒体库也不再显示。
-        if failed {
-            tracing::warn!(id = %entry.id, "保留策略未能删除全部文件，保留会话记录");
-            continue;
-        }
+        };
         if let Err(err) = db.delete_session(&entry.id) {
             tracing::warn!(%err, id = %entry.id, "删除历史记录失败");
             continue;
@@ -208,21 +155,80 @@ pub fn enforce_from_settings(db: &Db) -> Cleaned {
     cleaned
 }
 
-/// 文件本身不存在不一定是异常；父目录也不存在通常意味着卷没挂上。
-fn parent_missing(path: &Path) -> bool {
-    path.parent().is_some_and(|parent| !parent.exists())
+/// Preflight every directory and remove primary media first. Stop on the first
+/// failure so a locked video keeps its track, edited subtitles and profile for retry.
+pub(crate) fn remove_owned_files(
+    files: &[std::path::PathBuf],
+) -> Result<u64, crate::error::AppError> {
+    use crate::error::AppError;
+    let _names = crate::filename::lock_recording_names();
+    let check_parent = |path: &Path| -> Result<(), AppError> {
+        let parent = path
+            .parent()
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| AppError::Path(format!("录像路径尚未定位：{}", path.display())))?;
+        std::fs::read_dir(parent).map_err(|e| AppError::from_io(e, parent))?;
+        Ok(())
+    };
+    for file in files {
+        check_parent(file)?;
+    }
+    let mut freed = 0;
+    for file in files {
+        let removed = std::fs::symlink_metadata(file).and_then(|meta| {
+            std::fs::remove_file(file)?;
+            Ok(meta.len())
+        });
+        match removed {
+            Ok(bytes) => freed += bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => check_parent(file)?,
+            Err(err) => return Err(AppError::from_io(err, file)),
+        }
+    }
+    Ok(freed)
 }
 
-/// 一条录像在磁盘上的全部产物：成品、弹幕、字幕、合并清单、残留分片（I4）。
-fn artifacts(path: &Path) -> Vec<std::path::PathBuf> {
-    let mut out = vec![
-        path.to_path_buf(),
-        path.with_extension("jsonl"),
-        path.with_extension("ass"),
-        path.with_extension("danmaku.profile.json"),
-    ];
-    out.extend(crate::segment::collect_parts(path));
-    out
+/// Only the original recording owns recorder sidecars and segments. A published
+/// derivative owns its exact file, regardless of what another recording calls itself.
+pub(crate) fn owned_files(
+    db: &Db,
+    session: &hivecast_ipc::RecordSession,
+) -> Result<Vec<std::path::PathBuf>, crate::error::AppError> {
+    // A failed registration can have appeared after the retention candidate scan.
+    db.recover_burn_output(&session.id)?;
+    let mut files = Vec::new();
+    let original = match session.source_path.as_deref() {
+        Some(source) if !session.source_deleted => Some(source),
+        None => session.file_path.as_deref(),
+        _ => None,
+    };
+    files.extend(session.file_path.iter().map(std::path::PathBuf::from));
+    files.extend(original.map(std::path::PathBuf::from));
+    files.extend(session.burn_path.iter().map(std::path::PathBuf::from));
+    for file in db.media_files(&session.id)? {
+        if file.state != "deleted" {
+            files.push(file.path.into());
+        }
+    }
+    if let Some(path) = original.map(Path::new) {
+        files.extend(["split.json", "ffmpeg.pid", "split-src"].map(|ext| path.with_extension(ext)));
+        files.extend(crate::segment::collect_parts(path));
+    }
+    if let Some(track) = session
+        .danmaku_path
+        .as_deref()
+        .map(std::path::PathBuf::from)
+        .or_else(|| original.map(|p| Path::new(p).with_extension("jsonl")))
+    {
+        files.extend([
+            track.with_extension("ass"),
+            crate::postprocess::danmaku_profile_path(&track),
+            track,
+        ]);
+    }
+    let mut seen = HashSet::new();
+    files.retain(|path| seen.insert(path.clone()));
+    Ok(files)
 }
 
 /// 纯判定：返回要删除的 id。
@@ -271,7 +277,6 @@ mod tests {
     fn entry(id: &str, started_at: i64, size: i64) -> Entry {
         Entry {
             id: id.to_string(),
-            path: format!("/tmp/{id}.mp4"),
             size,
             started_at,
         }

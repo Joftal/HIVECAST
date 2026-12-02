@@ -148,7 +148,7 @@ pub struct ViewManager {
     server: Arc<StreamServer>,
     slots: Mutex<HashMap<u8, Arc<Slot>>>,
     /// 串行化 open：StrictMode 下同一个 effect 会跑两遍，并发 open 会占掉两个格子。
-    open_gate: tokio::sync::Mutex<()>,
+    closed: tokio::sync::Mutex<bool>,
     /// 弹幕扇出：槽位存在期间持有引用，关掉最后一个消费者才断 WS。
     danmaku: Arc<DanmakuHub>,
 }
@@ -159,7 +159,7 @@ impl ViewManager {
             root,
             server,
             slots: Mutex::new(HashMap::new()),
-            open_gate: tokio::sync::Mutex::new(()),
+            closed: tokio::sync::Mutex::new(false),
             danmaku,
         })
     }
@@ -181,7 +181,7 @@ impl ViewManager {
         broker: Arc<StreamBroker>,
         room: &RoomRecord,
     ) -> Result<ViewSlotInfo, AppError> {
-        let _gate = self.open_gate.lock().await;
+        let _gate = self.admit_open().await?;
         if let Some((slot, handle)) = self.find_by_room(&room.id) {
             if handle.lock().alive {
                 tracing::debug!(room_id = %room.id, slot, "观看已在运行，复用现有槽位");
@@ -222,7 +222,7 @@ impl ViewManager {
         slot: u8,
         room: &RoomRecord,
     ) -> Result<ViewSlotInfo, AppError> {
-        let _gate = self.open_gate.lock().await;
+        let _gate = self.admit_open().await?;
         // 同一房间已经在别的槽位：先摘掉旧的，避免一个房间起两条管道。
         if let Some((other, handle)) = self.find_by_room(&room.id) {
             if other != slot {
@@ -417,9 +417,9 @@ impl ViewManager {
     }
 
     /// 切走观看页：停掉所有转封装与分片缓存，但不动房间与布局（前端持久化）。
-    /// 与 open/replace 共用 open_gate，快速来回切 Tab 也不会把新旧会话搅在一起。
+    /// 与 open/replace 共用锁，快速来回切 Tab 也不会把新旧会话搅在一起。
     pub async fn suspend_all(self: &Arc<Self>, app: &AppHandle) {
-        let _gate = self.open_gate.lock().await;
+        let _gate = self.closed.lock().await;
         let handles: Vec<Arc<Slot>> = {
             let mut slots = self.slots.lock().expect("观看槽位被污染");
             slots.drain().map(|(_, handle)| handle).collect()
@@ -445,6 +445,8 @@ impl ViewManager {
 
     /// 退出应用：收掉所有槽位的 ffmpeg 与缓存目录。
     pub async fn shutdown_all(&self, app: &AppHandle) {
+        let mut closed = self.closed.lock().await;
+        *closed = true;
         let handles: Vec<Arc<Slot>> = {
             let mut slots = self.slots.lock().expect("观看槽位被污染");
             slots.drain().map(|(_, handle)| handle).collect()
@@ -466,6 +468,14 @@ impl ViewManager {
             self.teardown(&handle).await;
         }
         self.emit(app);
+    }
+
+    async fn admit_open(&self) -> Result<tokio::sync::MutexGuard<'_, bool>, AppError> {
+        let closed = self.closed.lock().await;
+        if *closed {
+            return Err(AppError::User("应用正在退出".into()));
+        }
+        Ok(closed)
     }
 
     /// 启动时清掉上次异常退出留下的分片目录。
@@ -755,20 +765,25 @@ impl ViewManager {
             .stdout(Stdio::null())
             .stderr(ffmpeg_log(&self.root));
 
-        let child = command.spawn().map_err(|err| {
-            tracing::warn!(
-                room_id = %handle.room.id,
-                quality = %candidate.name,
-                line = %group.name,
-                %err,
-                "启动观看转封装失败"
-            );
-            AppError::Ffmpeg(format!("启动转封装失败：{err}"))
-        })?;
-        self.server.register(&session_id, dir.clone());
-
         {
+            // The broker request above may return after shutdown removed this slot.
+            // Spawn and register under the same lock that marks it closed.
             let mut state = handle.lock();
+            if state.closed || state.generation != generation {
+                let _ = std::fs::remove_dir(&dir);
+                return Err(AppError::User("会话已取消".into()));
+            }
+            let child = command.spawn().map_err(|err| {
+                tracing::warn!(
+                    room_id = %handle.room.id,
+                    quality = %candidate.name,
+                    line = %group.name,
+                    %err,
+                    "启动观看转封装失败"
+                );
+                AppError::Ffmpeg(format!("启动转封装失败：{err}"))
+            })?;
+            self.server.register(&session_id, dir.clone());
             state.child = Some(child);
             state.session_id = Some(session_id.clone());
             state.dir = Some(dir.clone());

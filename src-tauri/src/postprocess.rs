@@ -105,7 +105,7 @@ pub(crate) fn read_profile_sidecar(jsonl: &Path) -> DanmakuProfile {
         .sanitized()
 }
 
-fn copy_profile_sidecar(source: &Path, out: &Path) {
+fn copy_profile_sidecar(source: &Path, out: &Path) -> std::io::Result<()> {
     let from = danmaku_profile_path(source);
     let to = danmaku_profile_path(out);
     // 分段收尾时 source 可能是 `foo.split-src`，out 是 `foo.jsonl`：
@@ -113,29 +113,34 @@ fn copy_profile_sidecar(source: &Path, out: &Path) {
     // 不判断同路径会让 macOS/Linux 的 fs::copy 以 O_TRUNC 打开源，
     // 直接把录制开始时写好的 Profile 截断为 0 字节。
     if from == to {
-        return;
+        return Ok(());
     }
-    if from.is_file() {
-        // 不覆盖已经存在且非空的快照（可能是用户手动编辑/上次成功产物）；
-        // 0 字节文件是旧版同路径截断的残留，允许重建。
-        let empty_target = std::fs::metadata(&to).is_ok_and(|meta| meta.len() == 0);
-        if !to.exists() || empty_target {
-            let _ = std::fs::copy(from, to);
-        }
-    }
-}
-
-fn sibling(src: &Path, suffix: &str, ext: &str) -> PathBuf {
-    let stem = src
-        .file_stem()
-        .map(|value| value.to_string_lossy().to_string())
-        .unwrap_or_else(|| "output".to_string());
-    let name = if suffix.is_empty() {
-        format!("{stem}.{ext}")
-    } else {
-        format!("{stem}{suffix}.{ext}")
+    let input = match std::fs::File::open(&from) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
     };
-    src.with_file_name(name)
+    match std::fs::symlink_metadata(&to) {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => Ok(()),
+        Ok(meta) if meta.is_file() => {
+            let mut input = input;
+            let mut staged = tempfile::Builder::new()
+                .prefix(".hivecast-copy-")
+                .tempfile_in(to.parent().unwrap_or(Path::new(".")))?;
+            std::io::copy(&mut input, staged.as_file_mut())?;
+            staged.as_file().sync_all()?;
+            staged.persist(to).map_err(|e| e.error)?;
+            Ok(())
+        }
+        Ok(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("弹幕外观目标不是普通文件：{}", to.display()),
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            crate::post::publish_copy(input, &to)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// ffmpeg 的 out_time 是微秒；进度封顶 99，100 由「任务成功返回」表达。
@@ -348,40 +353,42 @@ async fn verify_merge_packets(sources: &[PathBuf], out: &Path) -> Result<(), App
     Ok(())
 }
 
-fn reserve_merge_output(first: &Path, stamp: &str) -> Result<PathBuf, AppError> {
+/// Pick a name for the video and its sidecars. The final rename is exclusive too.
+pub(crate) fn available_merge_output(dir: &Path, stamp: &str) -> Result<PathBuf, AppError> {
     for index in 0..1000u32 {
-        let name = if index == 0 {
-            format!("合并-{stamp}.mp4")
+        let suffix = if index == 0 {
+            String::new()
         } else {
-            format!("合并-{stamp}-{index}.mp4")
+            format!("-{index}")
         };
-        let candidate = first.with_file_name(name);
-        // These names also belong to the finished video. Skip stems already in use.
-        let mut conflict = false;
-        for ext in ["jsonl", "ass", "concat.txt"] {
+        let candidate = dir.join(format!("合并-{stamp}{suffix}.mp4"));
+        if crate::filename::recording_stem_in_use(&candidate)? {
+            continue;
+        }
+        let mut occupied = false;
+        for ext in ["mp4", "jsonl", "ass", "danmaku.profile.json", "concat.txt"] {
             match candidate.with_extension(ext).symlink_metadata() {
                 Ok(_) => {
-                    conflict = true;
+                    occupied = true;
                     break;
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => return Err(AppError::from_io(err, &candidate)),
             }
         }
-        if conflict {
-            continue;
-        }
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(_) => return Ok(candidate),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(AppError::from_io(err, &candidate)),
+        if !occupied {
+            return Ok(candidate);
         }
     }
     Err(AppError::User("同一秒合并次数过多，请稍后重试".into()))
+}
+
+#[cfg(test)]
+fn reserve_merge_output(first: &Path, stamp: &str) -> Result<PathBuf, AppError> {
+    let _names = crate::filename::lock_recording_names();
+    let out = available_merge_output(first.parent().unwrap(), stamp)?;
+    std::fs::File::create_new(&out)?;
+    Ok(out)
 }
 
 /// 合并失败时清掉本次占位的成品和清单，别把 0 字节 MP4 留在录制目录。
@@ -441,11 +448,35 @@ fn merge_duration_is_short(
 }
 
 // 多段录制合并成一个 mp4：用 concat 解复用器直接拷流，不做二次编码。
-pub async fn merge(
+#[cfg(test)]
+async fn merge(
     sources: &[PathBuf],
     expected: Option<MergeDurationExpectation>,
     progress: Option<&Progress<'_>>,
 ) -> Result<PostResult, AppError> {
+    let first = sources
+        .first()
+        .ok_or_else(|| AppError::User("至少需要两段录像才能合并".into()))?;
+    let out = reserve_merge_output(first, &crate::clock::format_now_local("%Y%m%d-%H%M%S"))?;
+    merge_into(out, sources, expected, progress).await
+}
+
+pub(crate) async fn merge_into(
+    out: PathBuf,
+    sources: &[PathBuf],
+    expected: Option<MergeDurationExpectation>,
+    progress: Option<&Progress<'_>>,
+) -> Result<PostResult, AppError> {
+    let list_path = out.with_extension("concat.txt");
+    let mut list_file = std::fs::File::create_new(&list_path).map_err(|err| {
+        let _ = std::fs::remove_file(&out);
+        AppError::from_io(err, &list_path)
+    })?;
+    let mut artifacts = MergeArtifacts {
+        out: out.clone(),
+        list: list_path.clone(),
+        keep: false,
+    };
     if sources.len() < 2 {
         return Err(AppError::User("至少需要两段录像才能合并".into()));
     }
@@ -460,21 +491,6 @@ pub async fn merge(
             })?;
         }
     }
-    let first = &sources[0];
-    let stamp = crate::clock::format_now_local("%Y%m%d-%H%M%S");
-    // 同一秒可能点两次合并：原子占位唯一目标，避免互相覆盖清单与成品，
-    // 再让 ffmpeg 的 -y 覆盖我们自己刚占的空文件（文档 196-18）。
-    let out = reserve_merge_output(first, &stamp)?;
-    let list_path = out.with_extension("concat.txt");
-    let mut list_file = std::fs::File::create_new(&list_path).map_err(|err| {
-        let _ = std::fs::remove_file(&out);
-        AppError::from_io(err, &list_path)
-    })?;
-    let mut artifacts = MergeArtifacts {
-        out: out.clone(),
-        list: list_path.clone(),
-        keep: false,
-    };
     let mut list = String::new();
     for src in sources {
         // concat 清单按清单所在目录解析相对路径；源可能是旧版本留下的相对
@@ -567,6 +583,7 @@ pub async fn merge(
         size,
         duration_ms,
         shortfall_ms,
+        warning: None,
         message: Some(message),
     })
 }
@@ -579,57 +596,98 @@ pub struct DanmakuSource {
     pub duration_ms: i64,
 }
 
-pub fn merge_danmaku(
+pub(crate) struct MergedChat {
+    pub path: Option<PathBuf>,
+    pub warnings: Vec<String>,
+}
+
+pub(crate) fn merge_danmaku(
     sources: &[DanmakuSource],
     out_video: &Path,
-) -> std::io::Result<Option<PathBuf>> {
+) -> std::io::Result<MergedChat> {
     use std::io::{BufRead, BufReader, Write};
     let out = out_video.with_extension("jsonl");
-    let mut writer = std::io::BufWriter::new(std::fs::File::create_new(&out)?);
+    let dir = out.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".hivecast-merge-chat-")
+        .tempfile_in(dir)?;
+    let mut writer = std::io::BufWriter::new(temp.as_file_mut());
     let mut offset = 0i64;
     let mut count = 0u64;
+    let mut warnings = Vec::new();
     for source in sources {
-        if let Some(jsonl) = source.jsonl.as_ref().filter(|path| path.is_file()) {
-            // 长直播的 JSONL 可达几十 MB：逐行读，别整文件读进内存再切。
-            if let Ok(file) = std::fs::File::open(jsonl) {
-                for line in BufReader::new(file).lines() {
-                    let Ok(line) = line else { continue };
-                    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&line) else {
-                        continue;
-                    };
-                    let Some(t) = value.get("t").and_then(serde_json::Value::as_i64) else {
-                        continue;
-                    };
-                    value["t"] = serde_json::json!(t + offset);
-                    writeln!(writer, "{value}")?;
-                    count += 1;
-                }
-            }
+        let start = offset;
+        offset = offset.saturating_add(source.duration_ms.max(0));
+        let Some(track) = &source.jsonl else { continue };
+        let mut bad_line = false;
+        if !track.is_absolute() {
+            warnings.push(format!("{} (relative path)", track.display()));
+            continue;
         }
-        offset += source.duration_ms.max(0);
+        let file = match std::fs::File::open(track) {
+            Ok(file) => file,
+            Err(err) => {
+                warnings.push(format!("{} ({err})", track.display()));
+                continue;
+            }
+        };
+        for line in BufReader::new(file).lines() {
+            let line = match line {
+                Ok(line) => line,
+                Err(err) => {
+                    warnings.push(format!("{} ({err})", track.display()));
+                    break;
+                }
+            };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                bad_line = true;
+                continue;
+            };
+            let Some(t) = value.get("t").and_then(serde_json::Value::as_i64) else {
+                bad_line = true;
+                continue;
+            };
+            value["t"] = serde_json::json!(t.saturating_add(start));
+            writeln!(writer, "{value}")?;
+            count += 1;
+        }
+        if bad_line {
+            warnings.push(format!(
+                "{} ({})",
+                track.display(),
+                crate::i18n::text("无效的弹幕行", "invalid chat record")
+            ));
+        }
     }
     writer.flush()?;
     drop(writer);
     if count == 0 {
-        let _ = std::fs::remove_file(&out);
-        return Ok(None);
+        return Ok(MergedChat {
+            path: None,
+            warnings,
+        });
     }
-    // 合并后的 JSONL 沿用第一段有快照的配置，ASS 才能还原整场观感。
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(&out).map_err(|err| err.error)?;
     if let Some(source) = sources
         .iter()
-        .filter_map(|source| source.jsonl.as_deref())
-        .find(|path| danmaku_profile_path(path).is_file())
+        .filter_map(|s| s.jsonl.as_deref())
+        .find(|p| danmaku_profile_path(p).is_file())
     {
-        copy_profile_sidecar(source, &out);
+        if let Err(err) = copy_profile_sidecar(source, &out) {
+            warnings.push(format!(
+                "{} ({err})",
+                danmaku_profile_path(source).display()
+            ));
+        }
     }
-    tracing::info!(
-        target: "hivecast_lib::postprocess",
-        task = "merge-danmaku",
-        out = %out.display(),
-        count,
-        "合并弹幕完成"
-    );
-    Ok(Some(out))
+    Ok(MergedChat {
+        path: Some(out),
+        warnings,
+    })
 }
 
 /// 按时间区间从整场 JSONL 切出单个片段，并把 t 归零到片段起点。
@@ -648,12 +706,27 @@ pub fn slice_danmaku(
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let file = std::fs::File::create(out)?;
-    let mut writer = std::io::BufWriter::new(file);
+    let parent = out.parent().unwrap_or_else(|| Path::new("."));
+    let mut staged = tempfile::Builder::new();
+    staged.prefix(".hivecast-copy-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = match std::fs::metadata(out) {
+            Ok(meta) => meta.permissions(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::Permissions::from_mode(0o666)
+            }
+            Err(e) => return Err(e),
+        };
+        // Apply the same umask as opening a regular JSONL file for the first time.
+        staged.permissions(permissions);
+    }
+    let mut temp = staged.tempfile_in(parent)?;
+    let mut writer = std::io::BufWriter::new(temp.as_file_mut());
     let mut count = 0u64;
-    for line in BufReader::new(std::fs::File::open(jsonl)?).lines() {
-        let Ok(line) = line else { continue };
-        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&line) else {
+    for line in BufReader::new(std::fs::File::open(jsonl)?).split(b'\n') {
+        let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&line?) else {
             continue;
         };
         let Some(at) = value.get("t").and_then(serde_json::Value::as_i64) else {
@@ -669,11 +742,17 @@ pub fn slice_danmaku(
         count += 1;
     }
     writer.flush()?;
+    drop(writer);
     if count == 0 {
-        let _ = std::fs::remove_file(out);
+        match std::fs::remove_file(out) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            result => result?,
+        }
     } else {
+        temp.as_file().sync_all()?;
+        temp.persist(out).map_err(|e| e.error)?;
         // 分割片段各自带一份外观快照，媒体库里逐段导出 ASS 时不会丢配置。
-        copy_profile_sidecar(jsonl, out);
+        copy_profile_sidecar(jsonl, out)?;
     }
     Ok(count)
 }
@@ -993,7 +1072,11 @@ fn render_sc_card(
 }
 
 pub fn danmaku_to_ass(jsonl: &Path) -> Result<PostResult, AppError> {
-    write_danmaku_ass(jsonl, false)
+    write_danmaku_ass(jsonl, AssName::NextAvailable)
+}
+
+pub fn write_danmaku_ass_if_missing(jsonl: &Path) -> Result<PostResult, AppError> {
+    write_danmaku_ass(jsonl, AssName::OriginalOnly)
 }
 
 /// 烧录用临时 ASS：不经过「同名 .ass 不覆盖」的发布逻辑，直接写调用方给的临时路径。
@@ -1286,10 +1369,16 @@ const ASS_INFO: &[u8] = b"[Script Info]\n";
 const LEGACY_HEADER: &[u8] = b"[Script Info]\nScriptType: v4.00+\n";
 const ATOMIC_EXPORT_COMMENT: &[u8] = b"; HIVECAST subtitle export\n";
 
-pub fn write_danmaku_ass(jsonl: &Path, exclusive: bool) -> Result<PostResult, AppError> {
+#[derive(PartialEq)]
+enum AssName {
+    OriginalOnly,
+    NextAvailable,
+}
+
+fn write_danmaku_ass(jsonl: &Path, naming: AssName) -> Result<PostResult, AppError> {
     use std::io::Write;
-    let out = sibling(jsonl, "", "ass");
-    if exclusive && out.exists() {
+    let mut out = jsonl.with_extension("ass");
+    if naming == AssName::OriginalOnly && out.try_exists()? {
         return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
     }
     let ass = render_danmaku_ass(jsonl)?;
@@ -1300,17 +1389,31 @@ pub fn write_danmaku_ass(jsonl: &Path, exclusive: bool) -> Result<PostResult, Ap
     file.write_all(ATOMIC_EXPORT_COMMENT)?;
     file.write_all(&ass.as_bytes()[ASS_INFO.len()..])?;
     file.as_file().sync_all()?;
-    if exclusive {
+    // Publish atomically. Two simultaneous manual exports must never take the same name.
+    let mut copy_number = 0u64;
+    let reservation = crate::filename::lock_recording_names();
+    loop {
+        if copy_number > 0 {
+            out = jsonl.with_extension(format!("export-{copy_number}.ass"));
+            if crate::filename::recording_stem_in_use(&out)? {
+                copy_number += 1;
+                continue;
+            }
+        }
         match file.persist_noclobber(&out) {
-            Ok(_) => {}
-            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(e.error.into());
+            Ok(_) => break,
+            Err(e)
+                if naming == AssName::NextAvailable
+                    && e.error.kind() == std::io::ErrorKind::AlreadyExists
+                    && !out.is_dir() =>
+            {
+                file = e.file;
+                copy_number += 1;
             }
             Err(e) => return Err(e.error.into()),
         }
-    } else {
-        file.persist(&out).map_err(|e| e.error)?;
     }
+    drop(reservation);
     // NamedTempFile 在 Unix 默认 0600；字幕是用户要打开/拖进播放器的普通文件。
     #[cfg(unix)]
     {
@@ -1331,6 +1434,7 @@ pub fn write_danmaku_ass(jsonl: &Path, exclusive: bool) -> Result<PostResult, Ap
         size: size_of(&out),
         duration_ms: None,
         shortfall_ms: None,
+        warning: None,
         message: None,
     })
 }
@@ -1429,7 +1533,7 @@ pub(crate) fn recover_danmaku_ass(track: &Path, count: i64) -> Result<(), AppErr
         }
         tracing::warn!(path = %saved.display(), "旧版不完整字幕已留存");
     }
-    match write_danmaku_ass(track, true) {
+    match write_danmaku_ass_if_missing(track) {
         Ok(_) => Ok(()),
         Err(AppError::Io(err))
             if err.kind() == std::io::ErrorKind::AlreadyExists
@@ -1675,13 +1779,13 @@ mod tests {
             },
         ];
         let out = dir.join("merged.mp4");
-        let jsonl = merge_danmaku(&sources, &out).unwrap().unwrap();
+        let jsonl = merge_danmaku(&sources, &out).unwrap().path.unwrap();
         let text = std::fs::read_to_string(&jsonl).unwrap();
         assert!(text.contains("\"t\":100"));
         assert!(text.contains("\"t\":2050"));
         assert_eq!(read_profile_sidecar(&jsonl).sc_side, "right");
         let empty = dir.join("empty.mp4");
-        assert!(merge_danmaku(&[], &empty).unwrap().is_none());
+        assert!(merge_danmaku(&[], &empty).unwrap().path.is_none());
         assert!(!empty.with_extension("jsonl").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1931,6 +2035,29 @@ mod tests {
         assert_eq!(merge_duration_tolerance_ms(61, short_many), 610);
         assert!(!merge_duration_is_short(60_500, 61, short_many));
         assert!(merge_duration_is_short(60_000, 61, short_many));
+    }
+
+    #[test]
+    fn concurrent_manual_exports_keep_the_edited_subtitle_and_return_distinct_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let track = dir.path().join("show.clip01.jsonl");
+        let original = track.with_extension("ass");
+        std::fs::write(&track, r#"{"t":1000,"k":"chat","c":"hello"}"#).unwrap();
+        std::fs::write(&original, b"my subtitles").unwrap();
+        std::fs::write(track.with_extension("export-1.flv"), b"another recording").unwrap();
+        let exports = std::thread::scope(|scope| {
+            let first = scope.spawn(|| danmaku_to_ass(&track).unwrap().path);
+            let second = scope.spawn(|| danmaku_to_ass(&track).unwrap().path);
+            [first.join().unwrap(), second.join().unwrap()]
+        });
+        assert_ne!(exports[0], exports[1]);
+        for path in exports {
+            assert!(std::fs::read_to_string(path).unwrap().contains("hello"));
+        }
+        assert!(!track.with_extension("export-1.ass").exists());
+        assert!(track.with_extension("export-2.ass").is_file());
+        assert!(track.with_extension("export-3.ass").is_file());
+        assert_eq!(std::fs::read(original).unwrap(), b"my subtitles");
     }
 
     #[test]

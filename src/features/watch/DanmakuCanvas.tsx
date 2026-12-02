@@ -10,6 +10,7 @@ import {
   danmakuFontOf,
   drawDanmakuText,
 } from "./danmakuStyle";
+import { paintReplayEmote, ReplayEmotes, type ReplayEmote } from "./replayEmote";
 import { superChatTier } from "./superChatStyle";
 
 type Props = {
@@ -19,6 +20,10 @@ type Props = {
   messages?: DanmakuMessage[] | null;
   /** 录像回放：当前播放位置（相对整段开头，毫秒）。 */
   positionMs?: number;
+  /** 剧院每帧读取视频时钟，字幕定位和计龄使用同一时间。 */
+  readPositionMs?: () => number | undefined;
+  seekRevision?: number;
+  windowBounds?: { from: number; to: number };
   /** 开发预览用：用外部虚拟时钟驱动布局与动画；正式播放不传。 */
   clock?: () => number;
   /** 回放暂停：冻结滚动/固定/SC 的动画与生命周期。 */
@@ -37,7 +42,7 @@ type LaidSegment =
       ascent: number;
       descent: number;
     }
-  | { kind: "emote"; emote: Emote; x: number; width: number; height: number }
+  | { kind: "emote"; emote: Emote; replayEmote?: ReplayEmote; x: number; width: number; height: number }
   /** SC 滚动弹幕的金额徽标：独立底色 + 文字，用来做金额档位区分。 */
   | {
       kind: "badge";
@@ -204,6 +209,9 @@ export default function DanmakuCanvas({
   enabled,
   messages,
   positionMs = 0,
+  readPositionMs,
+  seekRevision = 0,
+  windowBounds,
   clock,
   paused = false,
 }: Props) {
@@ -214,8 +222,14 @@ export default function DanmakuCanvas({
   enabledRef.current = enabled;
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
-  const replayRef = useRef<{ messages: DanmakuMessage[]; positionMs: number } | null>(null);
-  replayRef.current = messages ? { messages, positionMs } : null;
+  const replayRef = useRef<{
+    messages: DanmakuMessage[];
+    positionMs: number;
+    readPositionMs?: () => number | undefined;
+    seekRevision: number;
+    bounds?: { from: number; to: number };
+  } | null>(null);
+  replayRef.current = messages ? { messages, positionMs, readPositionMs, seekRevision, bounds: windowBounds } : null;
   // SC 卡片是持久堆叠：调字号/字体/描边时 effect 会重启，但卡片不能跟着清空。
   // 把卡片列表放在 ref 里跨 effect 存活；房间/录像/SC 模式变化时再显式清空。
   const scItemsRef = useRef<SuperChatItem[]>([]);
@@ -225,7 +239,6 @@ export default function DanmakuCanvas({
   // 暂停/恢复时由 effect 外部触发一帧重绘；暂停时不再保留 60fps rAF。
   const redrawRef = useRef<(() => void) | null>(null);
   const scSessionRef = useRef("");
-  const scMessagesRef = useRef<DanmakuMessage[] | null>(null);
   const opacity = useDanmakuPrefs((state) => state.opacity);
   const fontScale = useDanmakuPrefs((state) => state.fontScale);
   const speedScale = useDanmakuPrefs((state) => state.speed);
@@ -243,7 +256,14 @@ export default function DanmakuCanvas({
   }, [paused]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (pausedRef.current) redrawRef.current?.();
+  }, [positionMs, messages, seekRevision, windowBounds]);
+
+  useEffect(() => {
+    if (!enabled) {
+      scItemsRef.current.length = 0;
+      return;
+    }
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -262,13 +282,11 @@ export default function DanmakuCanvas({
     const scQueue: DanmakuMessage[] = [];
     const scItems = scItemsRef.current;
     const scSession = `${roomId ?? ""}|${scMode}`;
-    if (scSessionRef.current !== scSession || scMessagesRef.current !== (messages ?? null)) {
+    if (scSessionRef.current !== scSession) {
       scItems.length = 0;
       scSessionRef.current = scSession;
-      scMessagesRef.current = messages ?? null;
     }
-    // 回放暂停时 rAF 仍在跑，但动画时钟不能前进；否则 SC 会在暂停的
-    // 静态画面上按墙钟 10 秒消失、滚动弹幕也会自己飞走。
+    // 逻辑时钟跨外观重绘保留。暂停时只响应定位、换窗和尺寸变化。
     let animClock = animClockRef.current;
     let lastFrame: number | null = null;
     let width = 0;
@@ -278,18 +296,28 @@ export default function DanmakuCanvas({
     let raf = 0;
     let disposed = false;
     // 表情图片只在本轮绘制循环内缓存；加载失败后回退占位文字，不阻塞队列。
+    const replayEmotes = new ReplayEmotes(() => {
+      if (pausedRef.current) redrawRef.current?.();
+    });
     const images = new Map<string, HTMLImageElement>();
     const failedEmotes = new Set<string>();
+    const loadingEmotes = new Set<string>();
     const preloadEmote = (emote: Emote | null | undefined) => {
-      if (!emote || images.has(emote.url) || failedEmotes.has(emote.url)) return;
+      if (!emote || images.has(emote.url) || failedEmotes.has(emote.url) || loadingEmotes.has(emote.url)) return;
+      loadingEmotes.add(emote.url);
       if (images.size >= 200) images.clear();
       const image = new Image();
       image.decoding = "async";
       image.referrerPolicy = "no-referrer";
       image.onload = () => {
-        if (!disposed) images.set(emote.url, image);
+        loadingEmotes.delete(emote.url);
+        if (!disposed) {
+          images.set(emote.url, image);
+          if (pausedRef.current) redrawRef.current?.();
+        }
       };
       image.onerror = () => {
+        loadingEmotes.delete(emote.url);
         if (!disposed) failedEmotes.add(emote.url);
       };
       image.src = emote.url;
@@ -298,16 +326,12 @@ export default function DanmakuCanvas({
       for (const emote of emotes) preloadEmote(emote);
     };
 
-    // 动图（GIF/WebP/APNG）交给浏览器原生 img 解码，Canvas 只负责静态首帧和排版。
-    // 这样不需要引入 GIF 解码器，也能完整支持 WebP 动图与透明通道。
+    // 直播动图使用浏览器原生 img；回放按录像时钟绘制解码后的图集帧。
     const animatedNodes = new Map<LaidSegment, HTMLImageElement>();
     const animatedFailed = new Set<string>();
-    // 暂停时把动图当前帧冻结为静态 canvas，隐藏会继续播放的 DOM <img>。
-    const animatedSnapshots = new Map<LaidSegment, HTMLCanvasElement>();
     const clearAnimated = () => {
       for (const node of animatedNodes.values()) node.remove();
       animatedNodes.clear();
-      animatedSnapshots.clear();
     };
     const animatedReady = (segment: LaidSegment): boolean => {
       if (segment.kind !== "emote") return false;
@@ -320,6 +344,7 @@ export default function DanmakuCanvas({
       itemHeight: number,
       left: number,
     ) => {
+      if (replayRef.current) return;
       for (const segment of laid) {
         if (segment.kind !== "emote" || !segment.emote.animated) continue;
         if (animatedFailed.has(segment.emote.url)) continue;
@@ -354,28 +379,6 @@ export default function DanmakuCanvas({
           node.style.visibility = "hidden";
           continue;
         }
-        if (pausedRef.current) {
-          let snapshot = animatedSnapshots.get(segment);
-          if (!snapshot && node.complete && node.naturalWidth > 0) {
-            snapshot = document.createElement("canvas");
-            snapshot.width = Math.max(1, Math.round(segment.width));
-            snapshot.height = Math.max(1, Math.round(segment.height));
-            snapshot
-              .getContext("2d")
-              ?.drawImage(node, 0, 0, snapshot.width, snapshot.height);
-            animatedSnapshots.set(segment, snapshot);
-          }
-          if (snapshot) {
-            ctx.drawImage(snapshot, segmentX, segmentY, segment.width, segment.height);
-            node.style.visibility = "hidden";
-          } else {
-            // 图片尚未解码完时先保持可见，避免暂停瞬间表情直接消失。
-            node.style.visibility = "visible";
-            node.style.transform = `translate3d(${segmentX}px, ${segmentY}px, 0)`;
-          }
-          continue;
-        }
-        animatedSnapshots.delete(segment);
         node.style.visibility = "visible";
         node.style.transform = `translate3d(${segmentX}px, ${segmentY}px, 0)`;
       }
@@ -385,13 +388,14 @@ export default function DanmakuCanvas({
         if (segment.kind !== "emote" || !segment.emote.animated) continue;
         animatedNodes.get(segment)?.remove();
         animatedNodes.delete(segment);
-        animatedSnapshots.delete(segment);
       }
     };
     // 回放游标：只按播放位置单调推进，seek 时重置。
     let replayCursor = 0;
     let replayMessages: DanmakuMessage[] | null = null;
-    let replayLastPos = 0;
+    let replayLastPos: number | null = null;
+    let replaySeek = -1;
+    let waitingForWindow = false;
     const duration = DURATION / speedScale;
 
     const resize = () => {
@@ -421,10 +425,14 @@ export default function DanmakuCanvas({
       // SC 卡片只存消息与进入时间，坐标每帧重算，所以保留下来重新排版。
       items.length = 0;
       fixedItems.length = 0;
+      replayLastPos = null;
       clearAnimated();
     };
 
-    const observer = new ResizeObserver(resize);
+    const observer = new ResizeObserver(() => {
+      resize();
+      if (pausedRef.current) redrawRef.current?.();
+    });
     observer.observe(canvas);
     resize();
 
@@ -512,7 +520,8 @@ export default function DanmakuCanvas({
           itemHeight = Math.max(itemHeight, fontSize * 1.125);
         } else {
           const size = emoteSizeOf(segment.emote, fontSize);
-          laid.push({ ...segment, x: itemWidth, ...size });
+          const replayEmote = replayRef.current && segment.emote.animated ? replayEmotes.get(segment.emote.url) : undefined;
+          laid.push({ ...segment, replayEmote, x: itemWidth, ...size });
           itemWidth += size.width;
           itemHeight = Math.max(itemHeight, size.height);
         }
@@ -870,38 +879,6 @@ export default function DanmakuCanvas({
       }
     };
 
-    /**
-     * 回放跳转时重建历史卡片。
-     *
-     * 卡片生命周期是 10 秒；跳到某个位置时，只重建该位置前 10 秒内
-     * 仍然“活着”的 SC。更早的 SC 已经超时销毁，不能重新出现。
-     * bornAt 按真实经过时间回推，卡片会在剩余寿命结束后正常销毁。
-     */
-    const rebuildSuperChatHistory = (
-      messages: DanmakuMessage[],
-      end: number,
-      now: number,
-      positionMs: number,
-    ) => {
-      scItems.length = 0;
-      if (scMode !== "card") return;
-      const history: SuperChatItem[] = [];
-      const oldest = positionMs - SC_HOLD;
-      for (let index = end - 1; index >= 0 && history.length < SC_MAX_HISTORY; index -= 1) {
-        const message = messages[index];
-        if (message.offsetMs < oldest) break;
-        if (message.kind !== "super_chat" || !message.superChat) continue;
-        history.push({
-          card: message.superChat,
-          user: message.user ?? "",
-          content: message.content,
-          bornAt: now - (positionMs - message.offsetMs),
-        });
-      }
-      history.reverse();
-      scItems.push(...history);
-    };
-
     /** 绘制一条已排版的弹幕；滚动与固定弹幕共用。 */
     const paint = (
       laid: LaidSegment[],
@@ -909,6 +886,7 @@ export default function DanmakuCanvas({
       top: number,
       itemHeight: number,
       left: number,
+      age: number,
     ) => {
       const centerY = top + itemHeight / 2;
       ctx.textAlign = "left";
@@ -940,6 +918,13 @@ export default function DanmakuCanvas({
         }
 
         // 动图由 overlay 里的原生 img 播放；加载完成后不再画静态首帧，避免透明区域叠影。
+        if (segment.replayEmote?.sheet) {
+          ctx.save();
+          ctx.shadowColor = "transparent";
+          paintReplayEmote(ctx, segment.replayEmote.sheet, age, segmentX, centerY - segment.height / 2, segment.width, segment.height);
+          ctx.restore();
+          continue;
+        }
         if (segment.emote.animated && animatedReady(segment)) continue;
 
         const image = images.get(segment.emote.url);
@@ -994,18 +979,13 @@ export default function DanmakuCanvas({
     const draw = (_frameAt: number) => {
       if (disposed) return;
       const frameNow = clock ? clock() : _frameAt;
-      if (lastFrame === null) {
-        lastFrame = frameNow;
-        animClock = frameNow;
-      } else {
-        const delta = pausedRef.current
-          ? 0
-          : Math.min(100, Math.max(0, frameNow - lastFrame));
-        animClock += delta;
-        lastFrame = frameNow;
+      const replay = replayRef.current;
+      if (!replay && lastFrame !== null && !pausedRef.current) {
+        animClock += Math.min(100, Math.max(0, frameNow - lastFrame));
       }
-      const now = animClock;
-      animClockRef.current = now;
+      lastFrame = frameNow;
+      const now = replay ? replay.readPositionMs?.() ?? replay.positionMs : animClock;
+      animClockRef.current = animClock;
 
       ctx.clearRect(0, 0, width, height);
       if (!enabledRef.current) {
@@ -1019,38 +999,41 @@ export default function DanmakuCanvas({
         return;
       }
 
-      const replay = replayRef.current;
       if (replay) {
-        const pos = replay.positionMs;
-        const messagesChanged = replay.messages !== replayMessages;
-        // 只有真正的时间跳变才清屏。滑窗每 ~90 秒换一批 messages 是常态，
-        // 若按数组引用清空，在飞弹幕和 SC 会在窗口边缘瞬间消失。
-        const jumped =
-          pos < replayLastPos - 1500 || pos > replayLastPos + 2500;
-        if (jumped) {
-          queue.length = 0;
-          items.length = 0;
-          fixedQueue.length = 0;
-          fixedItems.length = 0;
-          scQueue.length = 0;
-          scItems.length = 0;
-          if (animatedNodes.size > 0) clearAnimated();
-          replayCursor = lowerBound(replay.messages, pos);
-          rebuildSuperChatHistory(replay.messages, replayCursor, now, pos);
-          replayMessages = replay.messages;
-        } else if (messagesChanged) {
-          // 新窗口与旧窗口有重叠：保留在飞项，只把游标移到新数组的当前位置。
-          replayCursor = lowerBound(replay.messages, pos);
-          replayMessages = replay.messages;
+        const pos = now;
+        const oldest = Math.max(0, pos - Math.max(duration, FIXED_DURATION, SC_HOLD));
+        const jumped = replayLastPos === null || replay.seekRevision !== replaySeek ||
+          pos < replayLastPos || pos > replayLastPos + 2500 || (pausedRef.current && pos !== replayLastPos);
+        // 重建时，窗左缘之前的消息也可能还在显示。连续播放只需覆盖当前位置。
+        const from = jumped || waitingForWindow ? oldest : pos;
+        const outside = replay.bounds && (from < replay.bounds.from || pos > replay.bounds.to);
+        if (jumped || waitingForWindow || outside) {
+          if (!waitingForWindow || !outside) {
+            queue.length = items.length = fixedQueue.length = fixedItems.length = scQueue.length = scItems.length = 0;
+            clearAnimated();
+          }
+          waitingForWindow = Boolean(outside);
+          if (!outside) {
+            // 重建仍在显示期的历史消息；使用原始时刻计算位置、SC 寿命和动图帧。
+            replayCursor = lowerBound(replay.messages, oldest);
+          }
+        } else if (replay.messages !== replayMessages) {
+          // 切换重叠窗口从上一次已消费的时间之后开始，包括同毫秒的所有独立消息。
+          replayCursor = lowerBound(replay.messages, Math.floor(replayLastPos!) + 1);
         }
-        while (
-          replayCursor < replay.messages.length &&
-          replay.messages[replayCursor].offsetMs <= pos
-        ) {
-          enqueue(replay.messages[replayCursor]);
-          replayCursor += 1;
+        while (!outside && replayCursor < replay.messages.length && replay.messages[replayCursor].offsetMs <= pos) {
+          const message = replay.messages[replayCursor++];
+          const card = scMode === "card" && message.kind === "super_chat" && message.superChat;
+          const lifetime = card ? SC_HOLD : isFixedMessage(message) ? FIXED_DURATION : duration;
+          if (pos - message.offsetMs >= lifetime) continue;
+          enqueue(message);
+          spawnFixed(message.offsetMs);
+          spawn(message.offsetMs);
+          spawnSuperChat(message.offsetMs);
         }
         replayLastPos = pos;
+        replayMessages = replay.messages;
+        replaySeek = replay.seekRevision;
       }
 
       spawnFixed(now);
@@ -1085,7 +1068,7 @@ export default function DanmakuCanvas({
         if (takeScroll && scroll) {
           const elapsed = now - scroll.bornAt;
           const x = scroll.startX - elapsed * scroll.speed;
-          paint(scroll.segments, scroll.color, scroll.top, scroll.height, x);
+          paint(scroll.segments, scroll.color, scroll.top, scroll.height, x, elapsed);
           syncAnimated(scroll.segments, scroll.top, scroll.height, x);
           scrollIndex += 1;
           continue;
@@ -1093,7 +1076,7 @@ export default function DanmakuCanvas({
         if (fixed) {
           // 固定弹幕水平居中，不会横向移动。
           const left = Math.round((width - fixed.width) / 2);
-          paint(fixed.segments, fixed.color, fixed.top, fixed.height, left);
+          paint(fixed.segments, fixed.color, fixed.top, fixed.height, left, now - fixed.bornAt);
           syncAnimated(fixed.segments, fixed.top, fixed.height, left);
           fixedIndex += 1;
         }
@@ -1123,24 +1106,7 @@ export default function DanmakuCanvas({
       if (disposed) return;
       cancelAnimationFrame(raf);
       raf = 0;
-      if (!pausedRef.current) {
-        animatedSnapshots.clear();
-      } else {
-        for (const [segment, node] of animatedNodes) {
-          if (segment.kind !== "emote") continue;
-          if (!node.complete || node.naturalWidth <= 0) continue;
-          if (!animatedSnapshots.has(segment)) {
-            const snapshot = document.createElement("canvas");
-            snapshot.width = Math.max(1, Math.round(segment.width));
-            snapshot.height = Math.max(1, Math.round(segment.height));
-            snapshot
-              .getContext("2d")
-              ?.drawImage(node, 0, 0, snapshot.width, snapshot.height);
-            animatedSnapshots.set(segment, snapshot);
-          }
-          node.style.visibility = "hidden";
-        }
-      }
+      lastFrame = null;
       draw(performance.now());
     };
 
@@ -1176,7 +1142,9 @@ export default function DanmakuCanvas({
       scQueue.length = 0;
       clearAnimated();
       images.clear();
+      replayEmotes.dispose();
       failedEmotes.clear();
+      loadingEmotes.clear();
     };
   }, [
     enabled,

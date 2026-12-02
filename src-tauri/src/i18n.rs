@@ -88,6 +88,15 @@ pub fn translate(message: &str) -> String {
     message.to_string()
 }
 
+/// A read-side projection for burn task history. Stored diagnostics stay in their original form.
+pub fn localize_burn_message(kind: &str, message: &mut Option<String>) {
+    if kind == "burn" && is_english() {
+        if let Some(value) = message {
+            *value = translate(value);
+        }
+    }
+}
+
 /// 固定短句。
 fn exact(msg: &str) -> Option<&'static str> {
     Some(match msg {
@@ -136,6 +145,43 @@ fn exact(msg: &str) -> Option<&'static str> {
         }
         "当前系统没有可打开的回收站目录" => "No trash folder is available on this system.",
         "录像不存在" => "Recording not found.",
+        "这段正在烧录，请等当前任务结束或先取消" => "Burn-in is already in progress. Wait for it to finish or cancel it first.",
+        "这段正在烧录，先取消烧录再操作" => "Cancel the current burn-in before continuing.",
+        "这段还有后处理任务在运行，先取消再操作" => "Cancel the active post-processing task before continuing.",
+        "当前 ffmpeg 缺少 ass/libass 滤镜，无法烧录" => "No FFmpeg with the ass/libass filter is available for burn-in.",
+        "当前 ffmpeg 缺少 ass/libass 滤镜，无法烧录；请安装 ffmpeg-full 或在设置→存储里指定带 libass 的 ffmpeg" => "Install an FFmpeg build with libass or select one in Settings → Storage.",
+        "磁盘剩余空间不足，无法开始烧录" => "There is not enough free disk space to start burn-in.",
+        "这段还在录制，先停下再烧录" => "Stop the recording before starting burn-in.",
+        "源文件没有视频流，无法烧录" => "The source has no video stream to burn subtitles into.",
+        "源音频不是 AAC，不能直接复制；请改用 AAC 192k/128k 或移除音频" => "Only AAC audio can be copied. Select AAC 192k or 128k, or remove the audio.",
+        "这段录像没有可烧录的源文件" => "No source file is available for burn-in.",
+        "这段录像没有弹幕文件，无法烧录" => "No danmaku file is available for burn-in.",
+        "只有失败或已取消的烧录才能重试" => "Only failed or cancelled burn-in tasks can be retried.",
+        "未找到 ffprobe，无法预检烧录源" => "FFprobe was not found. The source cannot be checked for burn-in.",
+        "读取源文件媒体信息超时" => "Reading source media information timed out.",
+        "后处理已取消" => "Post-processing was cancelled.",
+        "上次烧录被中断" => "The previous burn-in was interrupted.",
+        "上次烧录已取消" => "The previous burn-in was cancelled.",
+        "应用上次退出时任务未完成" => "The task was unfinished when the app last exited.",
+        "待登记烧录文件已缺失或改变" => "The burn-in file awaiting registration is missing or has changed.",
+        "烧录任务已结束，无法登记成品" => "The burn-in task has ended and its output cannot be registered.",
+        "录像目录尚未定位" => "The recording folder could not be located.",
+        "同一后处理任务正在运行" => "This post-processing task is already running.",
+        "源文件没有视频流" => "The source has no video stream.",
+        "无法读取媒体信息" => "Media information could not be read.",
+        "校验超时" => "Validation timed out.",
+        "容器无法读取" => "The container could not be read.",
+        "没有可用的音视频流" => "No usable audio or video streams were found.",
+        "弹幕烧录失败" => "Danmaku burn-in failed.",
+        "弹幕烧录意外结束" => "Danmaku burn-in stopped unexpectedly.",
+        "磁盘空间不足" => "Insufficient disk space",
+        "编码器不可用" => "The encoder is unavailable",
+        "输入容器或编码无法识别" => "Unrecognized input container or codec",
+        "输入文件无法打开" => "The input file could not be opened",
+        "没有写入权限" => "Write permission denied",
+        "没有生成输出文件" | "未生成输出文件" => "No output file was generated",
+        "没有生成有效的音视频流" => "No valid audio or video stream was generated",
+        "ffmpeg 执行失败" => "FFmpeg failed",
         "录像文件已不存在" => "The recording file no longer exists.",
         "房间不存在" => "Room not found.",
         "房间已移除或监控已暂停" => "The room was removed or monitoring is paused.",
@@ -269,6 +315,78 @@ fn exact(msg: &str) -> Option<&'static str> {
 
 /// 动态模板：值已经格式化进字符串，只能按前后缀拆回来。
 fn dynamic(msg: &str) -> Option<String> {
+    if let Some((required, available)) = msg
+        .strip_prefix("磁盘剩余空间不足：烧录约需 ")
+        .and_then(|s| s.split_once("，当前可用 "))
+    {
+        return Some(format!(
+            "Not enough disk space for burn-in: about {required} required, {available} available."
+        ));
+    }
+    if let Some(registered) = burn_registration_error(msg) {
+        return Some(registered);
+    }
+    if let Some(seconds) = between(msg, "弹幕烧录超时（", " 秒）") {
+        return Some(format!(
+            "Danmaku burn-in timed out after {seconds} seconds."
+        ));
+    }
+    if let Some(rest) = msg.strip_prefix("弹幕烧录失败：") {
+        let (reason, detail) = rest.split_once('；').unwrap_or((rest, ""));
+        let (reason, code) = reason.split_once("（退出码 ").unwrap_or((reason, ""));
+        let mut message = format!(
+            "Danmaku burn-in failed: {}",
+            exact(reason).unwrap_or(reason)
+        );
+        if let Some(code) = code.strip_suffix('）') {
+            message.push_str(&format!(" (exit code {code})"));
+        }
+        if !detail.is_empty() {
+            message.push_str(&format!(": {detail}"));
+        }
+        return Some(message);
+    }
+    for (prefix, english) in [
+        (
+            "读取源文件媒体信息失败：",
+            "Failed to read source media information",
+        ),
+        ("启动 ffprobe 失败：", "Failed to start FFprobe"),
+        ("解析 ffprobe 输出失败：", "Failed to parse FFprobe output"),
+        ("生成烧录字幕失败：", "Failed to generate burn-in subtitles"),
+        ("生成烧录字幕任务失败：", "The burn-in subtitle task failed"),
+        ("读取源文件大小失败：", "Failed to read source file size"),
+        ("读取磁盘剩余空间失败：", "Failed to check free disk space"),
+        (
+            "烧录输出目录不可用：",
+            "The burn-in output folder is unavailable",
+        ),
+        ("启动 ffmpeg 失败：", "Failed to start FFmpeg"),
+        ("等待 ffmpeg 退出失败：", "Failed while waiting for FFmpeg"),
+        ("产物校验失败：", "Output validation failed"),
+        ("产物落盘失败：", "Failed to save the output"),
+        (
+            "读取烧录登记单失败：",
+            "Failed to read the burn-in registration record",
+        ),
+        (
+            "internal error: 读取烧录登记单失败：",
+            "Failed to read the burn-in registration record",
+        ),
+    ] {
+        if let Some(detail) = msg.strip_prefix(prefix) {
+            if let Some(registered) = burn_registration_error(detail) {
+                return Some(format!("{english}: {registered}"));
+            }
+            if prefix == "读取源文件媒体信息失败："
+                && (detail.starts_with("启动 ffprobe 失败：")
+                    || detail.starts_with("解析 ffprobe 输出失败："))
+            {
+                return Some(format!("{english}: {}", dynamic(detail)?));
+            }
+            return Some(format!("{english}: {}", exact(detail).unwrap_or(detail)));
+        }
+    }
     if let Some(value) = between(msg, "槽位 ", " 没有在观看") {
         return Some(format!("Slot {value} is not being watched."));
     }
@@ -439,6 +557,15 @@ fn after<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     text.strip_prefix(prefix)
 }
 
+fn burn_registration_error(text: &str) -> Option<String> {
+    let (path, reason) = text
+        .strip_prefix("烧录成品已保存到 ")?
+        .rsplit_once("，重试或重启可补登记：")?;
+    Some(format!(
+        "The burn-in file was saved to {path}. Retry or restart to register it: {reason}"
+    ))
+}
+
 fn between<'a>(text: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
     text.strip_prefix(prefix)?.strip_suffix(suffix)
 }
@@ -452,6 +579,31 @@ mod tests {
         let previous = is_english();
         set_effective("en-US");
         assert_eq!(translate("房间未开播"), "The room is not live.");
+        assert_eq!(
+            translate("这段正在烧录，请等当前任务结束或先取消"),
+            "Burn-in is already in progress. Wait for it to finish or cancel it first."
+        );
+        assert!(translate("当前 ffmpeg 缺少 ass/libass 滤镜，无法烧录").contains("FFmpeg"));
+        assert!(translate("磁盘剩余空间不足，无法开始烧录").contains("free disk space"));
+        for (source, expected) in [
+            ("上次烧录被中断", "The previous burn-in was interrupted."),
+            ("上次烧录已取消", "The previous burn-in was cancelled."),
+            ("待登记烧录文件已缺失或改变", "The burn-in file awaiting registration is missing or has changed."),
+            ("产物落盘失败：烧录成品已保存到 D:/我的直播.danmaku.mp4，重试或重启可补登记：database error: busy",
+             "Failed to save the output: The burn-in file was saved to D:/我的直播.danmaku.mp4. Retry or restart to register it: database error: busy"),
+            ("弹幕烧录失败：输入文件无法打开（退出码 1）；[ffmpeg] D:/直播源.mkv：找不到文件",
+             "Danmaku burn-in failed: The input file could not be opened (exit code 1): [ffmpeg] D:/直播源.mkv：找不到文件"),
+        ] {
+            let stored = Some(source.to_owned());
+            let mut displayed = stored.clone();
+            localize_burn_message("burn", &mut displayed);
+            assert_eq!(displayed.as_deref(), Some(expected));
+            assert_eq!(stored.as_deref(), Some(source));
+        }
+        assert_eq!(
+            translate("弹幕烧录失败：磁盘空间不足（退出码 1）；ENOSPC"),
+            "Danmaku burn-in failed: Insufficient disk space (exit code 1): ENOSPC"
+        );
         assert_eq!(
             translate("槽位 2 没有在观看"),
             "Slot 2 is not being watched."
@@ -472,6 +624,10 @@ mod tests {
             translate("成品已保存在 /tmp/a，登记失败：db。重新合并同一组片段可重试登记。"),
             "The output was saved to /tmp/a, but registration failed: db. Merge the same segments again to retry registration."
         );
+        set_effective("zh-CN");
+        let mut chinese = Some("上次烧录已取消".to_owned());
+        localize_burn_message("burn", &mut chinese);
+        assert_eq!(chinese.as_deref(), Some("上次烧录已取消"));
         set_effective(if previous { "en-US" } else { "zh-CN" });
     }
 }

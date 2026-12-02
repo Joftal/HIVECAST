@@ -29,7 +29,7 @@ use crate::disk;
 use crate::error::AppError;
 use crate::ffmpeg;
 use crate::platform::{Codec, StreamCandidate, StreamFormat, StreamGroup};
-use crate::process::{send_graceful, wait_exit};
+use crate::process::wait_exit;
 use crate::segment;
 
 /// 进程存活不足这个时长就退出，视为「秒退」，需要换线路重试。
@@ -187,6 +187,8 @@ fn segment_for_duration_between(limit: Duration, min: u32, max: u32) -> u32 {
 struct Active {
     recording: RecordingInfo,
     child: Child,
+    #[cfg(windows)]
+    stop: WindowsRecordingStop,
     /// 用户主动停止 / 平台下播时写入，用于收尾判定
     stop_reason: Option<String>,
     started: Instant,
@@ -239,6 +241,51 @@ struct Active {
     /// 单房间通知覆盖，开录时解析成最终布尔值。
     notify_live: bool,
     notify_error: bool,
+}
+
+// CREATE_NO_WINDOW children cannot receive a console Ctrl+C. FFmpeg accepts q on
+// its own private stdin and closes the current MPEG-TS packet/segment before exit.
+#[cfg(windows)]
+#[derive(Default)]
+struct WindowsRecordingStop {
+    deadline: Option<Instant>,
+}
+
+#[cfg(windows)]
+impl WindowsRecordingStop {
+    fn request(&mut self, child: &mut Child) {
+        if self.deadline.is_some() {
+            return;
+        }
+        self.deadline = Some(Instant::now() + Duration::from_secs(4));
+        if let Some(mut input) = child.stdin.take() {
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                if let Err(err) = input.write_all(b"q\n").await {
+                    tracing::debug!(%err, "发送录制 FFmpeg 停止请求失败");
+                }
+            });
+        }
+    }
+
+    fn poll(&mut self, child: &mut Child) -> Option<std::process::ExitStatus> {
+        let status = child.try_wait().ok().flatten();
+        if status.is_none() && self.deadline.is_some_and(|d| Instant::now() >= d) {
+            self.deadline = None;
+            tracing::warn!("录制 FFmpeg 未及时响应停止请求，强制结束");
+            let _ = child.start_kill();
+        }
+        status
+    }
+}
+
+impl Active {
+    fn request_stop(&mut self) {
+        #[cfg(windows)]
+        self.stop.request(&mut self.child);
+        #[cfg(not(windows))]
+        crate::process::send_graceful(&mut self.child);
+    }
 }
 
 /// 录制命名策略：模板 + 两个开关，设置页保存后立即对新录制生效。
@@ -314,6 +361,8 @@ pub struct Recorder {
     finalizing: Mutex<HashSet<String>>,
     /// 应用正在退出：此后拒绝任何新开录，避免退出窗口里再起一条会话（C1）。
     shutting_down: AtomicBool,
+    /// The shutdown snapshot must include any ffmpeg currently spawning and being registered.
+    child_launches: tokio::sync::RwLock<()>,
     /// 弹幕扇出中心：录制与观看共用一条房间连接。测试里可以不挂。
     danmaku: Option<Arc<DanmakuHub>>,
     /// 缩略图生成器：录制一收尾就排队生成九宫格封面，媒体库打开时直接有图。
@@ -336,6 +385,7 @@ impl Recorder {
             pending_stop: Mutex::new(HashMap::new()),
             finalizing: Mutex::new(HashSet::new()),
             shutting_down: AtomicBool::new(false),
+            child_launches: tokio::sync::RwLock::new(()),
             suppressed: Mutex::new(HashMap::new()),
             offline_stops: Mutex::new(HashSet::new()),
             ended: Mutex::new(HashMap::new()),
@@ -1117,6 +1167,11 @@ impl Recorder {
             return Err(AppError::User("自动录制已关闭".into()));
         }
 
+        let launch = self.child_launches.read().await;
+        if self.is_shutting_down() {
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(AppError::User("应用正在退出".into()));
+        }
         let mut command = build_command(&path, &url, &headers, 0, split.segment_secs);
         let mut child = match command.spawn() {
             Ok(child) => child,
@@ -1190,33 +1245,36 @@ impl Recorder {
             quality: candidate.name.clone(),
             line: group.name.clone(),
         }];
-        let created = self.db.create_session(&RecordSession {
-            id: session_id.clone(),
-            room_id: room.id.clone(),
-            started_at,
-            ended_at: None,
-            status: "recording".into(),
-            reason: None,
-            file_path: Some(path.display().to_string()),
-            file_size: 0,
-            duration_ms: 0,
-            quality: Some(candidate.name.clone()),
-            quality_history: quality_history.clone(),
-            line: Some(group.name.clone()),
-            error: None,
-            danmaku_path: danmaku_path_text.clone(),
-            danmaku_count: 0,
-            source_path: Some(path.display().to_string()),
-            post_mode: post.mode.clone(),
-            post_state: crate::post::STATE_RECORDING.to_string(),
-            source_deleted: false,
-            post_error: None,
-            burn_path: None,
-            burn_state: "none".into(),
-            burn_error: None,
-            group_id: None,
-            clip_index: 0,
-        });
+        let created = self.db.create_recording_session(
+            &RecordSession {
+                id: session_id.clone(),
+                room_id: room.id.clone(),
+                started_at,
+                ended_at: None,
+                status: "recording".into(),
+                reason: None,
+                file_path: Some(path.display().to_string()),
+                file_size: 0,
+                duration_ms: 0,
+                quality: Some(candidate.name.clone()),
+                quality_history: quality_history.clone(),
+                line: Some(group.name.clone()),
+                error: None,
+                danmaku_path: danmaku_path_text.clone(),
+                danmaku_count: 0,
+                source_path: Some(path.display().to_string()),
+                post_mode: post.mode.clone(),
+                post_state: crate::post::STATE_RECORDING.to_string(),
+                source_deleted: false,
+                post_error: None,
+                burn_path: None,
+                burn_state: "none".into(),
+                burn_error: None,
+                group_id: None,
+                clip_index: 0,
+            },
+            settings.record_danmaku_auto_ass,
+        );
         if let Err(err) = created {
             tracing::error!(
                 room_id = %room.id,
@@ -1268,6 +1326,8 @@ impl Recorder {
         let entry = Active {
             recording: recording.clone(),
             child,
+            #[cfg(windows)]
+            stop: WindowsRecordingStop::default(),
             stop_reason: None,
             started: Instant::now(),
             host_name: room.host_name.clone(),
@@ -1303,6 +1363,7 @@ impl Recorder {
             .lock()
             .expect("录制状态被污染")
             .insert(room.id.clone(), entry);
+        drop(launch);
         let (cancelled, requested_stop) = slot.finish();
         app.state::<crate::state::AppState>().jobs.emit_session(
             &recording.session_id,
@@ -1339,7 +1400,7 @@ impl Recorder {
                 let mut inner = self.inner.lock().expect("录制状态被污染");
                 if let Some(active) = inner.get_mut(&room.id) {
                     active.stop_reason = Some(reason);
-                    send_graceful(&mut active.child);
+                    active.request_stop();
                 }
             }
             self.broadcast_room(app, &room.id);
@@ -1459,7 +1520,7 @@ impl Recorder {
                 return Ok(());
             }
             active.stop_reason = Some(reason.to_string());
-            send_graceful(&mut active.child);
+            active.request_stop();
         }
         tracing::info!(room_id, reason, "请求停止录制");
         self.broadcast_room(app, room_id);
@@ -1473,6 +1534,7 @@ impl Recorder {
     pub async fn shutdown_all(self: &Arc<Self>, app: &AppHandle) {
         // 先立旗再收：监控每秒一拍，晚一步就会在收尾窗口里再拉起一路（C1）。
         self.begin_shutdown();
+        let launch = self.child_launches.write().await;
         let ids: Vec<String> = self
             .inner
             .lock()
@@ -1480,6 +1542,7 @@ impl Recorder {
             .keys()
             .cloned()
             .collect();
+        drop(launch);
         if ids.is_empty() {
             tracing::debug!("退出收尾：没有进行中的录制会话");
             return;
@@ -1489,7 +1552,7 @@ impl Recorder {
             let mut inner = self.inner.lock().expect("录制状态被污染");
             for active in inner.values_mut() {
                 active.stop_reason = Some("app_exit".into());
-                send_graceful(&mut active.child);
+                active.request_stop();
             }
         }
         let total = ids.len();
@@ -1584,8 +1647,21 @@ impl Recorder {
                 // 因为异常丢掉。这里兜底按「用户停录」收尾——不续录、
                 // 不弹结束通知，也不给已删房间写静默窗口（F2）。
                 if rec.room_removed(&room_id) {
-                    tracing::info!(room_id, "房间已删除，结束本次录制");
+                    #[cfg(windows)]
+                    let status = {
+                        if let Some(active) =
+                            rec.inner.lock().expect("录制状态被污染").get_mut(&room_id)
+                        {
+                            active.request_stop();
+                        }
+                        let Some((status, _)) = rec.poll_exit(&room_id) else {
+                            continue;
+                        };
+                        Some(status)
+                    };
+                    #[cfg(not(windows))]
                     let status = rec.kill_and_wait(&room_id).await;
+                    tracing::info!(room_id, "房间已删除，结束本次录制");
                     rec.finalize(
                         &app,
                         &room_id,
@@ -1812,10 +1888,11 @@ impl Recorder {
     fn poll_exit(&self, room_id: &str) -> Option<(std::process::ExitStatus, Option<String>)> {
         let mut inner = self.inner.lock().expect("录制状态被污染");
         let active = inner.get_mut(room_id)?;
-        match active.child.try_wait() {
-            Ok(Some(status)) => Some((status, active.stop_reason.clone())),
-            _ => None,
-        }
+        #[cfg(windows)]
+        let status = active.stop.poll(&mut active.child);
+        #[cfg(not(windows))]
+        let status = active.child.try_wait().ok().flatten();
+        status.map(|status| (status, active.stop_reason.clone()))
     }
 
     /// 断流续录：同一个会话里重开 ffmpeg，分片从已有数量接着编号。
@@ -2010,6 +2087,10 @@ impl Recorder {
                 return false;
             }
             active.child = child;
+            #[cfg(windows)]
+            {
+                active.stop = WindowsRecordingStop::default();
+            }
             active.stderr_tail = stderr_tail;
             if count_restart {
                 active.restarts = restarts + 1;
@@ -2212,7 +2293,7 @@ impl Recorder {
         {
             let mut inner = self.inner.lock().expect("录制状态被污染");
             if let Some(active) = inner.get_mut(room_id) {
-                send_graceful(&mut active.child);
+                active.request_stop();
             }
         }
         let mut status = None;
@@ -2456,7 +2537,7 @@ impl Recorder {
             if count <= 0 || !jsonl.is_file() {
                 continue;
             }
-            match crate::postprocess::write_danmaku_ass(&jsonl, true) {
+            match crate::postprocess::write_danmaku_ass_if_missing(&jsonl) {
                 Ok(result) => tracing::info!(
                     file = %result.path,
                     count,
@@ -2525,6 +2606,11 @@ impl Recorder {
         remove_pid_file(&source_path);
         let post_cfg = active.post.clone();
         // 多片段收尾会连续跑多个后处理任务；取消要覆盖整场，先登记会话级作用域。
+        let media = self
+            .db
+            .media_group_lock(&active.recording.session_id)
+            .read_owned()
+            .await;
         let _post_scope = crate::post::begin_session(&active.recording.session_id);
         // 收尾里的合并与后处理同样会写文件：登记成任务，退出时才会等它写完再走。
         let jobs = app.state::<crate::state::AppState>().jobs.clone();
@@ -2670,7 +2756,9 @@ impl Recorder {
                 });
             }
             let manifest = SplitManifest {
-                version: 2,
+                writer_started_ms: danmaku_path.as_ref().and(writer_started_ms),
+                danmaku_windows: Vec::new(),
+                version: 3,
                 session_id: active.recording.session_id.clone(),
                 room_id: active.recording.room_id.clone(),
                 source: source_path.display().to_string(),
@@ -2949,76 +3037,16 @@ impl Recorder {
         // 否则第二段起 danmaku_path 为空、ASS 也只覆盖第一段。
         let mut clip_danmaku: Vec<Option<(String, i64)>> = vec![None; rendered.len()];
         if rendered.len() > 1 {
-            if let (Some(master), Some(writer_started_ms)) =
-                (danmaku_path.as_deref(), writer_started_ms)
-            {
-                let recording_started_ms = active.recording.started_at * 1000;
-                let writer_shift = writer_started_ms - recording_started_ms;
-                // 原地切第一段会在下一段读取前截断母文件，先留一份只读副本。
-                let first_jsonl = rendered[0].path.with_extension("jsonl");
-                let source = Path::new(master).with_extension("split-src");
-                if let Err(err) = std::fs::copy(master, &source) {
-                    tracing::warn!(%err, file = %master, "复制整场弹幕失败，分割片段将没有弹幕");
-                } else {
-                    let mut first_sliced = false;
-                    for (index, clip) in rendered.iter().enumerate() {
-                        let (start, end) = match clip_windows.as_ref().and_then(|w| w.get(index)) {
-                            Some((actual_start, actual_end)) => (
-                                (*actual_start - writer_shift).max(0),
-                                Some((*actual_end - writer_shift).max(0)),
-                            ),
-                            None => {
-                                let start =
-                                    (clip.started_at * 1000 - recording_started_ms - writer_shift)
-                                        .max(0);
-                                // 最后一段也要用结束时刻封口：停止录制后合并/收尾期间
-                                // 弹幕连接还活着，继续到达的事件不属于这段视频。
-                                let end = Some(
-                                    (clip.ended_at * 1000 - recording_started_ms - writer_shift)
-                                        .max(start),
-                                );
-                                (start, end)
-                            }
-                        };
-                        let out = if index == 0 {
-                            first_jsonl.clone()
-                        } else {
-                            clip.path.with_extension("jsonl")
-                        };
-                        match crate::postprocess::slice_danmaku(&source, &out, start, end) {
-                            Ok(0) => {
-                                if index == 0 {
-                                    first_sliced = true;
-                                }
-                            }
-                            Ok(count) => {
-                                if index == 0 {
-                                    first_sliced = true;
-                                }
-                                clip_danmaku[index] =
-                                    Some((out.display().to_string(), count as i64));
-                            }
-                            Err(err) => tracing::warn!(
-                                %err,
-                                clip = index,
-                                file = %out.display(),
-                                "切分片段弹幕失败"
-                            ),
-                        }
-                    }
-                    let _ = std::fs::remove_file(&source);
-                    if first_sliced && Path::new(master) != first_jsonl {
-                        let _ = std::fs::remove_file(master);
-                        // 第 0 段顺延成了别的 stem：原 JSONL 的 Profile 已经没有归属。
-                        let _ = std::fs::remove_file(crate::postprocess::danmaku_profile_path(
-                            Path::new(master),
-                        ));
-                    } else if clip_danmaku.first().is_some_and(Option::is_none) {
-                        // 第 0 段没有弹幕且输出就是原 JSONL：JSONL 已被 slice_danmaku 删除，
-                        // 不让 Profile 变成没有宿主的孤儿文件。
-                        let _ = std::fs::remove_file(crate::postprocess::danmaku_profile_path(
-                            Path::new(master),
-                        ));
+            if let Some(receipt) = manifest.as_mut().filter(|r| r.writer_started_ms.is_some()) {
+                receipt.danmaku_windows = clip_windows.clone().unwrap_or_default();
+                let file = manifest_path(&source_path);
+                match write_manifest(&file, receipt)
+                    .and_then(|_| slice_recording_tracks(receipt).map_err(|err| err.to_string()))
+                {
+                    Ok(tracks) => clip_danmaku = tracks,
+                    Err(err) => {
+                        history_ok = false;
+                        tracing::warn!(%err, "分段弹幕切片未完成，保留原轨和清单以便恢复");
                     }
                 }
             }
@@ -3152,43 +3180,6 @@ impl Recorder {
             }
         }
 
-        // 片段行都写完了才把清单标成完成：中途崩溃时恢复逻辑会按清单补齐。
-        // 只要有一段落库失败/成品缺失就保留清单，下次启动还能重试，不能
-        // 把「已经收尾」当成「历史已经写全」。
-        if let Some(mut manifest) = manifest.take() {
-            let file = manifest_path(&source_path);
-            if history_ok {
-                for clip in &manifest.clips {
-                    remove_range_parts(&source_path, clip.start, clip.end).await;
-                }
-                manifest.completed = true;
-                if let Err(err) = write_manifest(&file, &manifest) {
-                    tracing::warn!(%err, file = %file.display(), "完成分割清单失败");
-                }
-                match self
-                    .db
-                    .set_split_manifest(&active.recording.session_id, None)
-                {
-                    Ok(()) => {
-                        let _ = std::fs::remove_file(&file);
-                    }
-                    Err(err) => tracing::warn!(%err, "清理分割清单登记失败"),
-                }
-            } else {
-                // 清单里保留已成功的 path/rendered，恢复时只补失败的片段和 DB 行。
-                manifest.completed = false;
-                if let Err(err) = write_manifest(&file, &manifest) {
-                    tracing::warn!(%err, file = %file.display(), "保留分割清单失败");
-                }
-                tracing::warn!(
-                    room_id,
-                    session = %active.recording.session_id,
-                    clips = manifest.clips.len(),
-                    "片段历史未全部写入，保留分割清单等待恢复"
-                );
-            }
-        }
-
         // 弹幕存档（.jsonl）随录随写；ASS 默认按需生成。开启「录制完成后自动导出 ASS」
         // 时，只在本场正常收尾、历史全部落库、且确有弹幕时后台补一份同名 ASS。
         // no-clobber：已有 .ass（尤其是用户手动编辑的字幕）不会被覆盖。
@@ -3209,6 +3200,35 @@ impl Recorder {
                     tokio::task::spawn_blocking(move || Self::auto_export_ass_files(targets)).await;
             }
         }
+
+        // 片段行都写完了才把清单标成完成：中途崩溃时恢复逻辑会按清单补齐。
+        // 只要有一段落库失败/成品缺失就保留清单，下次启动还能重试，不能
+        // 把「已经收尾」当成「历史已经写全」。
+        if let Some(mut manifest) = manifest.take() {
+            let file = manifest_path(&source_path);
+            if history_ok {
+                for clip in &manifest.clips {
+                    remove_range_parts(&source_path, clip.start, clip.end).await;
+                }
+                if let Err(err) = complete_split_manifest(&self.db, &file, &mut manifest) {
+                    history_ok = false;
+                    tracing::warn!(%err, file = %file.display(), "收尾清单保留，待下次恢复");
+                }
+            } else {
+                // 清单里保留已成功的 path/rendered，恢复时只补失败的片段和 DB 行。
+                manifest.completed = false;
+                if let Err(err) = write_manifest(&file, &manifest) {
+                    tracing::warn!(%err, file = %file.display(), "保留分割清单失败");
+                }
+                tracing::warn!(
+                    room_id,
+                    session = %active.recording.session_id,
+                    clips = manifest.clips.len(),
+                    "片段历史未全部写入，保留分割清单等待恢复"
+                );
+            }
+        }
+
         if final_status == "finished" && history_ok {
             post_job.progress(98, "thumbnail", Some("生成封面缩略图"));
             self.queue_thumb(app, &active.recording.session_id);
@@ -3222,6 +3242,7 @@ impl Recorder {
         }
 
         // 每次收尾跑一次保留策略：录制是媒体库唯一的增长来源。
+        drop(media);
         crate::retention::enforce_from_settings(&self.db);
         crate::retention::enforce_tasks(&self.db);
 
@@ -3548,9 +3569,12 @@ fn build_command(
     segment_secs: u32,
 ) -> tokio::process::Command {
     let mut command = crate::process::background_async(ffmpeg::binary());
+    #[cfg(windows)]
+    command.arg("-stdin").stdin(std::process::Stdio::piped());
+    #[cfg(not(windows))]
+    command.arg("-nostdin").stdin(std::process::Stdio::null());
     command
         .arg("-hide_banner")
-        .arg("-nostdin")
         .arg("-loglevel")
         .arg("warning")
         .arg("-y");
@@ -3570,6 +3594,9 @@ fn build_command(
     command
         .arg("-i")
         .arg(url)
+        // segment cannot infer streams from our private extension. Either stream
+        // is optional so audio-only and silent video broadcasts still record.
+        .args(["-map", "0:V:0?", "-map", "0:a:0?"])
         .arg("-c")
         .arg("copy")
         .arg("-f")
@@ -3587,7 +3614,6 @@ fn build_command(
     }
     command
         .arg(segment::parts_pattern(path))
-        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
     command
@@ -3644,9 +3670,148 @@ fn tail_text(tail: &Arc<Mutex<VecDeque<String>>>) -> String {
     }
 }
 
+type ClipTracks = Vec<Option<(String, i64)>>;
+
+/// Always start from the same complete bytes, even when a previous attempt
+/// already replaced the first clip's JSONL or stopped halfway through slicing.
+fn slice_recording_tracks(manifest: &SplitManifest) -> Result<ClipTracks, AppError> {
+    let writer_start = manifest
+        .writer_started_ms
+        .ok_or_else(|| AppError::Internal("分段弹幕缺少起点".into()))?;
+    let master = Path::new(&manifest.source).with_extension("jsonl");
+    let original = master.with_extension("split-src");
+    if !original.try_exists()? {
+        crate::post::publish_copy(std::fs::File::open(&master)?, &original)?;
+    }
+    let start_ms = manifest.clips[0].started_at * 1000;
+    let mut tracks = Vec::with_capacity(manifest.clips.len());
+    for (index, clip) in manifest.clips.iter().enumerate() {
+        let (start, end) = manifest
+            .danmaku_windows
+            .get(index)
+            .map(|(a, b)| (start_ms + *a, start_ms + *b))
+            .unwrap_or((clip.started_at * 1000, clip.ended_at * 1000));
+        // The recording reserved this stem, including its sidecars, before FFmpeg
+        // started. A derived video's name may have changed during postprocessing.
+        let track = Path::new(&clip.output).with_extension("jsonl");
+        let count = crate::postprocess::slice_danmaku(
+            &original,
+            &track,
+            (start - writer_start).max(0),
+            Some((end - writer_start).max(0)),
+        )?;
+        tracks.push((count > 0).then(|| (track.to_string_lossy().into_owned(), count as i64)));
+    }
+    Ok(tracks)
+}
+
+fn complete_split_manifest(
+    db: &Db,
+    file: &Path,
+    manifest: &mut SplitManifest,
+) -> Result<(), AppError> {
+    if !manifest.completed {
+        manifest.completed = true;
+        write_manifest(file, manifest).map_err(AppError::Internal)?;
+    }
+    cleanup_split_track(manifest)?;
+    db.set_split_manifest(&manifest.session_id, None)?;
+    std::fs::remove_file(file)?;
+    Ok(())
+}
+
+fn cleanup_split_track(manifest: &SplitManifest) -> std::io::Result<()> {
+    if manifest.writer_started_ms.is_none() || manifest.clips.len() < 2 {
+        return Ok(());
+    }
+    let master = Path::new(&manifest.source).with_extension("jsonl");
+    let remove_if_present = |path: &Path| match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    };
+    if Path::new(&manifest.clips[0].output).with_extension("jsonl") != master {
+        remove_if_present(&master)?;
+    }
+    if !master.try_exists()? {
+        remove_if_present(&crate::postprocess::danmaku_profile_path(&master))?;
+    }
+    remove_if_present(&master.with_extension("split-src"))
+}
+
+async fn recover_split_tracks(
+    db: &Db,
+    receipt: &mut SplitManifest,
+    file: &Path,
+    auto_ass: bool,
+) -> Result<(), AppError> {
+    let paths: Vec<_> = receipt
+        .clips
+        .iter()
+        .map(|clip| {
+            clip.final_path
+                .as_deref()
+                .map(PathBuf::from)
+                .ok_or_else(|| AppError::Internal("缺少已完成片段".into()))
+        })
+        .collect::<Result<_, _>>()?;
+    let tracks = if receipt.writer_started_ms.is_some() {
+        if receipt.danmaku_windows.is_empty() {
+            let mut durations = Vec::with_capacity(paths.len());
+            for path in &paths {
+                durations.push(
+                    crate::post::media_duration_ms(path)
+                        .await
+                        .map(|n| n as i64)
+                        .filter(|n| *n > 0),
+                );
+            }
+            receipt.danmaku_windows = clip_windows(&durations).unwrap_or_default();
+            write_manifest(file, receipt).map_err(AppError::Internal)?;
+        }
+        slice_recording_tracks(receipt)?
+    } else {
+        if receipt.version >= 3 {
+            return Ok(());
+        }
+        // Earlier receipts can contain completed clip-local tracks not yet registered in the DB.
+        let mut tracks = Vec::with_capacity(paths.len());
+        for (clip, output) in receipt.clips.iter().zip(&paths) {
+            let path = db
+                .get_session(&clip.id)?
+                .and_then(|s| s.danmaku_path)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| output.with_extension("jsonl"));
+            let count = if path.try_exists()? {
+                crate::postprocess::recovered_chat_count(&path)?
+            } else {
+                0
+            };
+            tracks.push((count > 0).then(|| (path.to_string_lossy().into_owned(), count)));
+        }
+        tracks
+    };
+    for (clip, track) in receipt.clips.iter().zip(&tracks) {
+        let (path, count) = track
+            .as_ref()
+            .map_or((None, 0), |(p, n)| (Some(p.as_str()), *n));
+        db.set_clip_track(&clip.id, path, count)?;
+        if auto_ass && receipt.status == "finished" {
+            if let Some(track) = path {
+                crate::postprocess::recover_danmaku_ass(Path::new(track), count)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 分割收尾清单：写完一段就落一次盘，崩溃后据此续做，不会把首片段覆盖掉。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SplitManifest {
+    /// Nonempty writer track start. Its complete bytes survive until the receipt is consumed.
+    #[serde(default)]
+    writer_started_ms: Option<i64>,
+    #[serde(default)]
+    danmaku_windows: Vec<(i64, i64)>,
     version: u8,
     session_id: String,
     room_id: String,
@@ -4106,7 +4271,8 @@ pub(crate) async fn retry_finalize_with_lease(
         manifest = %manifest_path.display(),
         "手动重试录制收尾"
     );
-    let auto_ass = crate::settings::load(db).record_danmaku_auto_ass;
+    let _media = db.use_media(session_id)?;
+    let auto_ass = db.session_auto_ass(session_id)?;
     match recover_split_manifest(db, &manifest_path, session_id, auto_ass).await {
         Some((recovered, bytes)) if !manifest_path.exists() => {
             tracing::info!(
@@ -4155,8 +4321,8 @@ async fn recover_split_manifest(
         return None;
     }
     if manifest.completed {
-        if db.set_split_manifest(&manifest.session_id, None).is_ok() {
-            let _ = std::fs::remove_file(file);
+        if let Err(err) = complete_split_manifest(db, file, &mut manifest) {
+            tracing::warn!(%err, "完成清单清理失败");
         }
         return Some((0, 0));
     }
@@ -4309,7 +4475,10 @@ async fn recover_split_manifest(
                     match crate::postprocess::recovered_chat_count(track) {
                         Ok(n) => {
                             count = n;
-                            if n > 0 && (auto_ass || track.with_extension("ass").is_file()) {
+                            if n > 0
+                                && ((auto_ass && manifest.status == "finished")
+                                    || track.with_extension("ass").is_file())
+                            {
                                 if let Err(err) = crate::postprocess::recover_danmaku_ass(track, n)
                                 {
                                     tracing::warn!(%err, "恢复弹幕字幕失败，保留清单重试");
@@ -4422,12 +4591,15 @@ async fn recover_split_manifest(
         bytes += size as u64;
     }
 
+    if recovered == manifest.clips.len() && db_ok && manifest.clips.len() > 1 {
+        if let Err(err) = recover_split_tracks(db, &mut manifest, file, auto_ass).await {
+            tracing::warn!(%err, "分段弹幕恢复未完成，保留清单与原轨");
+            db_ok = false;
+        }
+    }
     if recovered == manifest.clips.len() && db_ok {
-        manifest.completed = true;
-        if db.set_split_manifest(&manifest.session_id, None).is_ok() {
-            let _ = std::fs::remove_file(file);
-        } else {
-            let _ = write_manifest(file, &manifest);
+        if let Err(err) = complete_split_manifest(db, file, &mut manifest) {
+            tracing::warn!(%err, "完成清单清理失败");
         }
     }
     tracing::info!(
@@ -4452,7 +4624,6 @@ pub async fn recover_parts(db: &Db, deferred: &HashSet<String>) -> (usize, u64) 
     let mut handled = deferred.clone();
     let settings = crate::settings::load(db);
     let post = crate::post::PostConfig::from_settings(&settings);
-    let auto_ass = settings.record_danmaku_auto_ass;
     let rows = match db.manifest_sessions() {
         Ok(rows) => rows,
         Err(err) => {
@@ -4471,6 +4642,12 @@ pub async fn recover_parts(db: &Db, deferred: &HashSet<String>) -> (usize, u64) 
         if deferred.contains(&id) || !Path::new(&file).is_absolute() {
             continue;
         }
+        let Ok(_media) = db.use_media(&id) else {
+            continue;
+        };
+        let Ok(auto_ass) = db.session_auto_ass(&id) else {
+            continue;
+        };
         let Ok(_lease) = acquire_finalize_retry(&file) else {
             continue;
         };
@@ -4502,6 +4679,12 @@ pub async fn recover_parts(db: &Db, deferred: &HashSet<String>) -> (usize, u64) 
             if handled.contains(&id) || !Path::new(&file).is_absolute() {
                 continue;
             }
+            let Ok(_media) = db.use_media(&id) else {
+                continue;
+            };
+            let Ok(auto_ass) = db.session_auto_ass(&id) else {
+                continue;
+            };
             match recover_terminal_session(db, &id, Path::new(&file), &post, auto_ass).await {
                 Ok(Some((count, size))) => {
                     recovered += count;
@@ -4541,10 +4724,9 @@ async fn recover_terminal_session(
                 && session.reason.as_deref() == Some("app_exit")
                 && track.is_file()
                 && (session.danmaku_count == 0
-                    // 已有字幕不完整才修复；缺失字幕只在用户开启自动导出时补。
+                    // 已登记的中断场次只修复实际存在的残缺旧字幕。
                     || (track.with_extension("ass").is_file()
-                        && crate::postprocess::ass_needs_recovery(track, session.danmaku_count)?)
-                    || (auto_ass && !track.with_extension("ass").exists())) =>
+                        && crate::postprocess::ass_needs_recovery(track, session.danmaku_count)?)) =>
         {
             db.session_group_ids(id)?.len() == 1
                 && crate::postprocess::recovered_chat_count(track)? > 0
@@ -4583,6 +4765,8 @@ async fn recover_terminal_session(
             ended_at: session.ended_at.unwrap_or(session.started_at),
         };
         let manifest = SplitManifest {
+            writer_started_ms: None,
+            danmaku_windows: Vec::new(),
             version: 2,
             session_id: id.into(),
             room_id: session.room_id,
@@ -5751,6 +5935,8 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("临时目录");
         let file = dir.join("2026-01-01.split.json");
         let manifest = SplitManifest {
+            writer_started_ms: None,
+            danmaku_windows: Vec::new(),
             version: 2,
             session_id: "s1".into(),
             room_id: "r1".into(),
@@ -5901,11 +6087,13 @@ mod tests {
 
         // 四个假分片：前两个属于首片段，后两个属于第二段。
         for (index, size) in [(0, 100usize), (1, 110), (2, 120), (3, 130)] {
-            let part = dir.join(format!("live.part{index:04}.ts"));
+            let part = dir.join(format!("live.part{index:04}.hivecast-ts"));
             std::fs::write(part, vec![7u8; size]).expect("写分片");
         }
         let file = manifest_path(&source);
         let manifest = SplitManifest {
+            writer_started_ms: None,
+            danmaku_windows: Vec::new(),
             version: 2,
             session_id: "s1".into(),
             room_id: "r1".into(),
@@ -5971,7 +6159,7 @@ mod tests {
         let second = db.get_session("s2").expect("查库").expect("第二段");
         assert_eq!(second.file_size, 250);
         assert_eq!(db.media_group_items("s1").expect("整组").len(), 2);
-        assert!(!dir.join("live.part0000.ts").exists());
+        assert!(!dir.join("live.part0000.hivecast-ts").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6072,11 +6260,16 @@ mod tests {
         // 首段已经合并成功并删掉分片，但 manifest 还停在 rendered=0。
         std::fs::write(&source, vec![8u8; 210]).expect("首段成品");
         for (index, size) in [(2, 120usize), (3, 130)] {
-            std::fs::write(dir.join(format!("live.part{index:04}.ts")), vec![7u8; size])
-                .expect("写分片");
+            std::fs::write(
+                dir.join(format!("live.part{index:04}.hivecast-ts")),
+                vec![7u8; size],
+            )
+            .expect("写分片");
         }
         let file = manifest_path(&source);
         let manifest = SplitManifest {
+            writer_started_ms: None,
+            danmaku_windows: Vec::new(),
             version: 2,
             session_id: "s1".into(),
             room_id: "r1".into(),
@@ -6137,7 +6330,7 @@ mod tests {
             .ends_with("live.mp4"));
         let second = db.get_session("s2").expect("查库").expect("第二段");
         assert_eq!(second.file_size, 250);
-        assert!(!dir.join("live.part0002.ts").exists());
+        assert!(!dir.join("live.part0002.hivecast-ts").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6153,11 +6346,16 @@ mod tests {
         std::fs::write(&source, vec![8u8; 210]).expect("首段成品");
         std::fs::write(&second, vec![9u8; 250]).expect("第二段成品");
         for (index, size) in [(0, 50usize), (1, 60), (2, 70), (3, 80)] {
-            std::fs::write(dir.join(format!("live.part{index:04}.ts")), vec![7u8; size])
-                .expect("写分片");
+            std::fs::write(
+                dir.join(format!("live.part{index:04}.hivecast-ts")),
+                vec![7u8; size],
+            )
+            .expect("写分片");
         }
         let file = manifest_path(&source);
         let manifest = SplitManifest {
+            writer_started_ms: None,
+            danmaku_windows: Vec::new(),
             version: 2,
             session_id: "s1".into(),
             room_id: "r1".into(),
@@ -6219,7 +6417,8 @@ mod tests {
         );
         for index in 0..4 {
             assert!(
-                !dir.join(format!("live.part{index:04}.ts")).exists(),
+                !dir.join(format!("live.part{index:04}.hivecast-ts"))
+                    .exists(),
                 "成品已完整，分片应清理"
             );
         }
@@ -6236,8 +6435,11 @@ mod tests {
         seed_recovery_session(&db, &source);
         std::fs::write(&source, vec![8u8; 210]).expect("成品");
         for (index, size) in [(0, 50usize), (1, 60)] {
-            std::fs::write(dir.join(format!("live.part{index:04}.ts")), vec![7u8; size])
-                .expect("写分片");
+            std::fs::write(
+                dir.join(format!("live.part{index:04}.hivecast-ts")),
+                vec![7u8; size],
+            )
+            .expect("写分片");
         }
 
         assert_eq!(recover_parts(&db, &HashSet::new()).await, (0, 0));
@@ -6248,8 +6450,8 @@ mod tests {
         let row = db.get_session("s1").expect("查库").expect("会话");
         assert_eq!(row.file_size, 210);
         assert_eq!(row.status, "aborted");
-        assert!(!dir.join("live.part0000.ts").exists());
-        assert!(!dir.join("live.part0001.ts").exists());
+        assert!(!dir.join("live.part0000.hivecast-ts").exists());
+        assert!(!dir.join("live.part0001.hivecast-ts").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6262,11 +6464,16 @@ mod tests {
         seed_recovery_session(&db, &source);
         // 第一段的分片和成品都没了（例如用户手工清过），后两段仍完好。
         for (index, size) in [(2, 120usize), (3, 130), (4, 140), (5, 150)] {
-            std::fs::write(dir.join(format!("live.part{index:04}.ts")), vec![7u8; size])
-                .expect("写分片");
+            std::fs::write(
+                dir.join(format!("live.part{index:04}.hivecast-ts")),
+                vec![7u8; size],
+            )
+            .expect("写分片");
         }
         let file = manifest_path(&source);
         let manifest = SplitManifest {
+            writer_started_ms: None,
+            danmaku_windows: Vec::new(),
             version: 2,
             session_id: "s1".into(),
             room_id: "r1".into(),
@@ -6335,8 +6542,8 @@ mod tests {
         assert!(!read_manifest(&file).expect("读清单").completed);
         assert!(db.get_session("s2").expect("查库").is_some());
         assert!(db.get_session("s3").expect("查库").is_some());
-        assert!(!dir.join("live.part0002.ts").exists());
-        assert!(!dir.join("live.part0004.ts").exists());
+        assert!(!dir.join("live.part0002.hivecast-ts").exists());
+        assert!(!dir.join("live.part0004.hivecast-ts").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6375,6 +6582,10 @@ mod tests {
                 "10",
                 "-c:a",
                 "aac",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
                 "-f",
                 "segment",
                 "-segment_time",

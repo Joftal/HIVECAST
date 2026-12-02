@@ -161,6 +161,7 @@ pub fn session_active(session_id: &str) -> bool {
 /// 退出前取消全部后处理，最多等 6 秒让执行方杀掉 ffmpeg、删掉临时文件。
 pub async fn shutdown() {
     let cancelled = cancel_all();
+    crate::process::stop_probes();
     if cancelled == 0 {
         return;
     }
@@ -285,6 +286,9 @@ pub async fn run(
     let cancelled = Arc::new(AtomicBool::new(initially_cancelled));
     {
         let mut guard = tasks().lock().expect("后处理任务表被污染");
+        if shutting_down().load(Ordering::SeqCst) {
+            return PostOutcome::source_only(src, STATE_CANCELLED, Some("应用正在退出".into()));
+        }
         // 同一 task id 只能有一个执行者。之前直接 insert 会在并发调用时覆盖
         // 先到者的取消标志，导致旧 ffmpeg 失联、退出守卫也看不到它。
         if guard.contains_key(id) {
@@ -339,6 +343,11 @@ pub async fn run(
         execute(src, cfg, &ctx).await
     };
 
+    let outcome = if outcome.state == STATE_FAILED && ctx.cancelled() {
+        PostOutcome::source_only(src, STATE_CANCELLED, Some("后处理已取消".into()))
+    } else {
+        outcome
+    };
     if outcome.state == STATE_DONE {
         ctx.emit(100, "done", "done", None);
     } else if outcome.state == STATE_CANCELLED {
@@ -384,7 +393,13 @@ fn emit_one(
             percent,
             stage: stage.to_string(),
             state: state.to_string(),
-            message: message.map(str::to_string),
+            message: message.map(|value| {
+                if task_kind(id) == "burn" {
+                    crate::i18n::translate(value)
+                } else {
+                    value.to_owned()
+                }
+            }),
         },
     );
 }
@@ -443,7 +458,7 @@ impl PostConfig {
             convert_format: settings.post_convert_format.clone(),
             delete_source: settings.post_delete_source,
             custom_command: settings.post_custom_command.clone(),
-            custom_output_ext: sanitize_output_ext(&settings.post_custom_output_ext),
+            custom_output_ext: settings::sanitize_output_ext(&settings.post_custom_output_ext),
             custom_timeout_sec: settings.post_custom_timeout_sec.clamp(
                 settings::POST_CUSTOM_TIMEOUT_MIN,
                 settings::POST_CUSTOM_TIMEOUT_MAX,
@@ -520,7 +535,7 @@ async fn run_convert(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
             ),
         };
     }
-    let target = target_for(src, format);
+    let target = src.with_extension(format);
     if let Err(reason) = ensure_disk_headroom(src) {
         return PostOutcome::source_only(src, STATE_FAILED, Some(reason));
     }
@@ -567,8 +582,8 @@ async fn run_convert(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
 }
 
 async fn run_custom(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
-    let ext = sanitize_output_ext(&cfg.custom_output_ext);
-    let target = target_for(src, &ext);
+    let ext = settings::sanitize_output_ext(&cfg.custom_output_ext);
+    let target = src.with_extension(&ext);
     if let Err(reason) = ensure_disk_headroom(src) {
         return PostOutcome::source_only(src, STATE_FAILED, Some(reason));
     }
@@ -711,19 +726,11 @@ pub(crate) fn cleanup_stale_temp_files(root: &Path) -> usize {
 }
 
 /// 烧录输出：`foo.danmaku.mp4`；已存在则顺延 `.danmaku.1.mp4`，绝不覆盖。
-pub(crate) fn burn_target(src: &Path) -> PathBuf {
-    let stem = src
-        .file_stem()
-        .map(|value| value.to_string_lossy().to_string())
-        .unwrap_or_else(|| "output".to_string());
-    let parent = src.parent().unwrap_or_else(|| Path::new("."));
-    let mut candidate = parent.join(format!("{stem}.danmaku.mp4"));
-    let mut index = 1;
-    while candidate == src || candidate.exists() {
-        candidate = parent.join(format!("{stem}.danmaku.{index}.mp4"));
-        index += 1;
-    }
-    candidate
+pub(crate) fn burn_target(src: &Path) -> std::io::Result<PathBuf> {
+    next_available_output(
+        src,
+        &mut output_candidates(src.with_extension("danmaku.mp4")),
+    )
 }
 
 /// 烧录要重新编码，产物可能比源封装大；按 2 倍体积 + 512 MiB 预留。
@@ -762,26 +769,29 @@ pub(crate) struct BurnSourceInfo {
 
 /// 预检与烧录共用一次 ffprobe：读时长、首路视频尺寸、首路音频编码。
 pub(crate) async fn probe_burn_source(path: &Path) -> Result<BurnSourceInfo, String> {
-    let probe =
-        ffmpeg::probe_binary().ok_or_else(|| "未找到 ffprobe，无法预检烧录源".to_string())?;
-    let output = tokio::time::timeout(
-        Duration::from_secs(20),
+    let probe = ffmpeg::probe_binary_async()
+        .await
+        .ok_or_else(|| "未找到 ffprobe，无法预检烧录源".to_string())?;
+    let output = crate::process::media_probe(
         crate::process::background_async(probe)
             .arg("-v")
             .arg("error")
             .arg("-show_entries")
-            .arg("format=duration:stream=codec_type,codec_name,width,height:stream_disposition=attached_pic")
+            .arg("format=duration:stream=codec_type,codec_name,width,height:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=rotate")
             .arg("-of")
             .arg("json")
             .arg(path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output(),
+            .stderr(Stdio::piped()),
+        Duration::from_secs(20),
     )
     .await
-    .map_err(|_| "读取源文件媒体信息超时".to_string())?
-    .map_err(|err| format!("启动 ffprobe 失败：{err}"))?;
+    .map_err(|err| match err.kind() {
+        std::io::ErrorKind::TimedOut => "读取源文件媒体信息超时".to_string(),
+        std::io::ErrorKind::Interrupted => "应用正在退出".to_string(),
+        _ => format!("启动 ffprobe 失败：{err}"),
+    })?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr)
             .lines()
@@ -811,6 +821,16 @@ pub(crate) async fn probe_burn_source(path: &Path) -> Result<BurnSourceInfo, Str
                     info.has_video = true;
                     info.width = stream["width"].as_u64().map(|v| v as u32);
                     info.height = stream["height"].as_u64().map(|v| v as u32);
+                    // ffmpeg autorotates before applying the burn filter.
+                    let rotation = stream["side_data_list"]
+                        .as_array()
+                        .and_then(|entries| {
+                            entries.iter().find_map(|entry| entry["rotation"].as_i64())
+                        })
+                        .or_else(|| stream["tags"]["rotate"].as_str()?.parse::<i64>().ok());
+                    if rotation.is_some_and(|angle| angle.rem_euclid(180) == 90) {
+                        std::mem::swap(&mut info.width, &mut info.height);
+                    }
                 }
                 Some("audio") if info.audio_codec.is_none() => {
                     info.audio_codec = stream["codec_name"].as_str().map(str::to_string);
@@ -978,7 +998,7 @@ fn burn_audio_args(burn: &BurnOptions, args: &mut Vec<OsString>) {
 ///
 /// 分辨率默认跟随源；4K/2K/1080p/720p/480p 只缩小不放大。
 async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
-    let Some(burn_ffmpeg) = ffmpeg::resolve_for_ass() else {
+    let Some(burn_ffmpeg) = ffmpeg::resolve_for_ass_async().await else {
         return PostOutcome::source_only(
             src,
             STATE_FAILED,
@@ -1065,7 +1085,17 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_default();
-    let target = burn_target(src);
+    let target = match burn_target(src) {
+        Ok(path) => path,
+        Err(err) => {
+            let _ = std::fs::remove_file(&ass);
+            return PostOutcome::source_only(
+                src,
+                STATE_FAILED,
+                Some(format!("烧录输出目录不可用：{err}")),
+            );
+        }
+    };
     let temp = temp_path(src, "mp4");
     let duration = info.duration_ms;
     let mut burn_cfg = cfg.clone();
@@ -1086,7 +1116,7 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
         OsString::from("-i"),
         src.as_os_str().to_os_string(),
         OsString::from("-map"),
-        OsString::from("0:v:0"),
+        OsString::from("0:V:0"),
     ];
     if burn.audio != "none" {
         args.push(OsString::from("-map"));
@@ -1274,10 +1304,27 @@ async fn finish_command(
         let _ = tokio::fs::remove_file(temp).await;
         return PostOutcome::source_only(src, STATE_CANCELLED, Some("后处理已取消".into()));
     }
-    // 目标名是在编码前选的；编码期间用户或另一场录制可能占用了同名文件。
-    // 绝不能先删再改名：那会把别人的文件覆盖掉。这里用 hard_link 做原子
-    // 的「仅在不存在时创建」，占用则顺延 .1/.2，源临时文件随后删除。
-    let target = match commit_output(temp, target).await {
+    // 发布时才确定最终文件名，避免编码期间另一场录制占用同名文件或旁挂。
+    let committed = if let Some(db) = ctx
+        .db
+        .as_ref()
+        .filter(|_| cfg.mode == settings::POST_MODE_BURN)
+    {
+        let db = db.clone();
+        let session = ctx.session_id.clone();
+        let task = ctx.id.clone();
+        let source = src.to_owned();
+        let staged = temp.to_owned();
+        tokio::task::spawn_blocking(move || {
+            db.publish_burn_output(&session, &task, &source, &staged)
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.map_err(|e| e.to_string()))
+    } else {
+        commit_output(src, temp, target).await
+    };
+    let target = match committed {
         Ok(path) => path,
         Err(err) => {
             let _ = tokio::fs::remove_file(temp).await;
@@ -1390,9 +1437,8 @@ fn parse_timestamp_ms(raw: &str) -> Option<i64> {
 }
 
 pub(crate) async fn media_duration_ms(path: &Path) -> Option<u64> {
-    let probe = ffmpeg::probe_binary()?;
-    let output = tokio::time::timeout(
-        Duration::from_secs(20),
+    let probe = ffmpeg::probe_binary_async().await?;
+    let output = crate::process::media_probe(
         crate::process::background_async(probe)
             .arg("-v")
             .arg("error")
@@ -1403,11 +1449,10 @@ pub(crate) async fn media_duration_ms(path: &Path) -> Option<u64> {
             .arg(path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output(),
+            .stderr(Stdio::null()),
+        Duration::from_secs(20),
     )
     .await
-    .ok()?
     .ok()?;
     if !output.status.success() {
         return None;
@@ -1526,31 +1571,31 @@ fn file_size(path: &Path) -> i64 {
         .unwrap_or(0)
 }
 
-/// 派生文件的确定目标：同名同扩展名且不早于源文件时才复用。
-///
-/// 崩溃恢复会重跑后处理；每次都换 `.1` 会让数据库指向新文件、旧产物永远留下。
-/// 但同名文件也可能来自上一场录制（源已删、只剩派生），所以必须比较 mtime：
-/// 早于当前源文件的派生文件是别人的，跳过，不能覆盖也不能直接复用。
-/// 派生文件的确定目标：只选一个当前不存在的名字。
-///
-/// 不能仅凭「同名 + mtime 不早于源文件」认领旧文件：上一场录制、用户手动
-/// 放进来的文件都可能满足这个条件，覆盖/复用会把别人的内容登记成这次产物。
-/// 崩溃恢复重跑时宁可多一个 `.1` 派生文件，也不能错认；旧文件留给用户清理。
-fn target_for(src: &Path, ext: &str) -> PathBuf {
-    let stem = src
-        .file_stem()
-        .map(|value| value.to_string_lossy().to_string())
-        .unwrap_or_else(|| "output".to_string());
-    let parent = src.parent().unwrap_or_else(|| Path::new("."));
-    let mut candidate = parent.join(format!("{stem}.{ext}"));
-    let mut index = 1;
-    // 自定义后处理的输出扩展名可能与源相同；此时绝不能把源本身当目标，
-    // 否则 finish_command 会先删掉源再改名。显式跳过源文件。
-    while candidate == src || candidate.exists() {
-        candidate = parent.join(format!("{stem}.{index}.{ext}"));
-        index += 1;
+pub(crate) fn output_candidates(base: PathBuf) -> impl Iterator<Item = PathBuf> {
+    (0..1000).map(move |index| output_candidate(&base, index))
+}
+
+pub(crate) fn next_available_output(
+    source: &Path,
+    candidates: &mut impl Iterator<Item = PathBuf>,
+) -> std::io::Result<PathBuf> {
+    for candidate in candidates {
+        if candidate == source || crate::filename::path_entry_exists(&candidate)? {
+            continue;
+        }
+        // A different extension can share the original recording's stem. A numbered
+        // derivative must respect every file already reserved under its new stem.
+        if candidate.with_extension("") != source.with_extension("")
+            && crate::filename::recording_stem_in_use(&candidate)?
+        {
+            continue;
+        }
+        return Ok(candidate);
     }
-    candidate
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "没有可用的输出文件名",
+    ))
 }
 
 /// 选下一个不存在的同名候选；不覆盖任何已有文件。
@@ -1571,35 +1616,37 @@ fn output_candidate(target: &Path, index: u32) -> PathBuf {
     parent.join(name)
 }
 
-/// 把临时产物提交到最终名字，绝不覆盖已有文件。
-///
-/// 同目录 hard_link 在 APFS/NTFS/ext4 上原子且零拷贝；不支持的卷
-/// （exFAT 等）回退到目标目录内暂存复制并排他发布。
-async fn commit_output(temp: &Path, target: &Path) -> Result<PathBuf, String> {
-    for index in 0..=u32::MAX {
-        let candidate = output_candidate(target, index);
-        match tokio::fs::hard_link(temp, &candidate).await {
-            Ok(()) => {
-                let _ = tokio::fs::remove_file(temp).await;
-                return Ok(candidate);
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => {
-                let source = temp.to_path_buf();
-                let destination = candidate.clone();
-                let copied =
-                    tokio::task::spawn_blocking(move || copy_no_clobber(&source, &destination))
-                        .await
-                        .map_err(|err| format!("提交产物任务失败：{err}"))?;
-                match copied {
-                    Ok(()) => return Ok(candidate),
-                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(err) => return Err(err.to_string()),
-                }
-            }
+/// 临时文件与成品在同一目录；在命名锁内独占发布，不覆盖并发创建的目录项。
+async fn commit_output(src: &Path, temp: &Path, target: &Path) -> Result<PathBuf, String> {
+    let source = src.to_owned();
+    let temp = temp.to_owned();
+    let base = target.to_owned();
+    tokio::task::spawn_blocking(move || {
+        publish_staged_output(
+            &source,
+            tempfile::TempPath::try_from_path(temp)?,
+            output_candidates(base),
+        )
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())
+}
+
+pub(crate) fn publish_staged_output(
+    source: &Path,
+    mut staged: tempfile::TempPath,
+    mut candidates: impl Iterator<Item = PathBuf>,
+) -> std::io::Result<PathBuf> {
+    let _names = crate::filename::lock_recording_names();
+    loop {
+        let candidate = next_available_output(source, &mut candidates)?;
+        match staged.persist_noclobber(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => staged = err.path,
+            Err(err) => return Err(err.error),
         }
     }
-    Err("没有可用的输出文件名".into())
 }
 
 /// A crash while copying must never expose the final name. Stage on the destination
@@ -1611,7 +1658,10 @@ pub(crate) fn copy_no_clobber(source: &Path, destination: &Path) -> std::io::Res
     Ok(())
 }
 
-fn publish_copy(mut input: impl std::io::Read, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn publish_copy(
+    mut input: impl std::io::Read,
+    destination: &Path,
+) -> std::io::Result<()> {
     let mut staged = tempfile::Builder::new()
         .prefix(".hivecast-copy-")
         .tempfile_in(destination.parent().unwrap_or(Path::new(".")))?;
@@ -1717,25 +1767,9 @@ fn is_ffmpeg_token(token: &str) -> bool {
     name.eq_ignore_ascii_case("ffmpeg") || name.eq_ignore_ascii_case("ffmpeg.exe")
 }
 
-pub fn sanitize_output_ext(raw: &str) -> String {
-    let cleaned: String = raw
-        .trim()
-        .trim_start_matches('.')
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric())
-        .take(8)
-        .collect::<String>()
-        .to_ascii_lowercase();
-    if cleaned.is_empty() {
-        "mp4".into()
-    } else {
-        cleaned
-    }
-}
-
 /// ffprobe 校验：至少有一个音/视频流，且容器能读出时长或流信息。
 pub async fn validate_media(path: &Path) -> Result<(), String> {
-    let probe = ffmpeg::probe_binary();
+    let probe = ffmpeg::probe_binary_async().await;
     if probe.is_some() {
         return validate_with_ffprobe(path, probe.as_deref().unwrap()).await;
     }
@@ -1760,10 +1794,9 @@ pub async fn validate_media(path: &Path) -> Result<(), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    let output = tokio::time::timeout(VALIDATE_TIMEOUT, command.output())
+    let output = crate::process::media_probe(&mut command, VALIDATE_TIMEOUT)
         .await
-        .map_err(|_| "校验超时".to_string())?
-        .map_err(|err| err.to_string())?;
+        .map_err(validation_probe_error)?;
     if output.status.success() {
         Ok(())
     } else {
@@ -1772,6 +1805,14 @@ pub async fn validate_media(path: &Path) -> Result<(), String> {
             .last()
             .unwrap_or("容器无法读取")
             .to_string())
+    }
+}
+
+fn validation_probe_error(err: std::io::Error) -> String {
+    match err.kind() {
+        std::io::ErrorKind::TimedOut => "校验超时".into(),
+        std::io::ErrorKind::Interrupted => "应用正在退出".into(),
+        _ => err.to_string(),
     }
 }
 
@@ -1788,10 +1829,9 @@ async fn validate_with_ffprobe(path: &Path, probe: &str) -> Result<(), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let output = tokio::time::timeout(VALIDATE_TIMEOUT, command.output())
+    let output = crate::process::media_probe(&mut command, VALIDATE_TIMEOUT)
         .await
-        .map_err(|_| "校验超时".to_string())?
-        .map_err(|err| err.to_string())?;
+        .map_err(validation_probe_error)?;
     let text = String::from_utf8_lossy(&output.stdout);
     if output.status.success() && text.lines().any(|line| line.starts_with("index=")) {
         return Ok(());
@@ -2103,7 +2143,8 @@ mod tests {
         let src = dir.join("live.flv");
         std::fs::write(&src, b"recording").unwrap();
 
-        let target = target_for(&src, "flv");
+        let target =
+            next_available_output(&src, &mut output_candidates(src.with_extension("flv"))).unwrap();
         assert_eq!(target, dir.join("live.1.flv"));
         assert!(!target.exists());
 
@@ -2117,11 +2158,64 @@ mod tests {
         let src = dir.join("live.flv");
         std::fs::write(&src, b"recording").unwrap();
 
-        assert_eq!(burn_target(&src), dir.join("live.danmaku.mp4"));
+        assert_eq!(burn_target(&src).unwrap(), dir.join("live.danmaku.mp4"));
         std::fs::write(dir.join("live.danmaku.mp4"), b"first burn").unwrap();
-        assert_eq!(burn_target(&src), dir.join("live.danmaku.1.mp4"));
+        assert_eq!(burn_target(&src).unwrap(), dir.join("live.danmaku.1.mp4"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FFmpeg with libass, libx264, ffprobe and -display_rotation"]
+    async fn burn_1080p_respects_display_matrix() {
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = ffmpeg::resolve_for_ass().expect("libass FFmpeg");
+        let landscape = dir.path().join("landscape.mp4");
+        assert!(crate::process::background(&ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=1920x1080:rate=1:duration=1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast"
+            ])
+            .arg(&landscape)
+            .status()
+            .unwrap()
+            .success());
+        let ctx = Ctx {
+            id: "synthetic".into(),
+            session_id: "synthetic".into(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            app: None,
+            db: None,
+            jobs: None,
+        };
+        let mut cfg = PostConfig::default();
+        cfg.burn.resolution = "1080p".into();
+        for angle in ["90", "270"] {
+            let phone = dir.path().join(format!("phone-{angle}.mp4"));
+            assert!(crate::process::background(&ffmpeg)
+                .args(["-v", "error", "-display_rotation:v:0", angle, "-i"])
+                .arg(&landscape)
+                .args(["-c", "copy"])
+                .arg(&phone)
+                .status()
+                .unwrap()
+                .success());
+            std::fs::write(phone.with_extension("jsonl"), "{\"t\":0,\"c\":\"test\"}\n").unwrap();
+            let input = probe_burn_source(&phone).await.unwrap();
+            assert_eq!((input.width, input.height), (Some(1080), Some(1920)));
+            let outcome = run_burn(&phone, &cfg, &ctx).await;
+            assert_eq!(outcome.state, STATE_DONE, "{:?}", outcome.error);
+            let output = probe_burn_source(&outcome.path).await.unwrap();
+            assert_eq!((output.width, output.height), (Some(1080), Some(1920)));
+        }
     }
 
     #[test]
@@ -2239,7 +2333,8 @@ mod tests {
             .set_modified(old)
             .unwrap();
 
-        let target = target_for(&src, "mp4");
+        let target =
+            next_available_output(&src, &mut output_candidates(src.with_extension("mp4"))).unwrap();
         assert_eq!(target, dir.join("live.1.mp4"));
         assert!(!target.exists());
 
@@ -2265,7 +2360,7 @@ mod tests {
         std::os::unix::fs::symlink(root.join("missing"), &target).unwrap();
         let out = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            commit_output(&temp, &target),
+            commit_output(&target.with_extension("flv"), &temp, &target),
         )
         .await
         .unwrap()
@@ -2276,6 +2371,27 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
+    async fn custom_output_and_recording_respect_a_foreign_track_or_custom_container() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = crate::filename::reserve_unique_path(&dir.path().join("room.ts")).unwrap();
+        let other = dir.path().join("room.1.flv");
+        let foreign_track = dir.path().join("room.2.jsonl");
+        let custom = dir.path().join("room.3.nut");
+        for path in [&other, &foreign_track, &custom] {
+            std::fs::write(path, b"another session").unwrap();
+        }
+        let temp = dir.path().join("encoded.ts");
+        std::fs::write(&temp, b"our session").unwrap();
+        let output = commit_output(&source, &temp, &source).await.unwrap();
+        assert_eq!(output, dir.path().join("room.4.ts"));
+        let next = crate::filename::reserve_unique_path(&custom.with_extension("flv")).unwrap();
+        assert_eq!(next, dir.path().join("room.3 (2).flv"));
+        for path in [&other, &foreign_track, &custom] {
+            assert_eq!(std::fs::read(path).unwrap(), b"another session");
+        }
+    }
+
+    #[tokio::test]
     async fn commit_output_does_not_overwrite_a_file_created_during_encoding() {
         let dir = std::env::temp_dir().join(format!("hivecast-post-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2284,7 +2400,9 @@ mod tests {
         std::fs::write(&temp, b"our output").unwrap();
         std::fs::write(&target, b"someone else").unwrap();
 
-        let committed = commit_output(&temp, &target).await.expect("提交应成功");
+        let committed = commit_output(&target.with_extension("flv"), &temp, &target)
+            .await
+            .expect("提交应成功");
 
         assert_eq!(committed, dir.join("live.1.mp4"));
         assert_eq!(std::fs::read(&target).unwrap(), b"someone else");
@@ -2322,6 +2440,48 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn retention_skips_a_manual_retry_waiting_for_its_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("retry.flv");
+        std::fs::write(&source, b"original bytes").unwrap();
+        let db = crate::db::Db::open(Path::new(":memory:")).unwrap();
+        db.exec_batch_for_test(&format!(
+            "INSERT INTO room (id,platform,room_key,canonical_url,host_name,title,created_at,updated_at)
+             VALUES ('retry-room','bilibili','1','https://live.bilibili.com/1','test','test',0,0);
+             INSERT INTO record_session(id,room_id,started_at,status,file_path,file_size,post_state)
+             VALUES ('queued-retry','retry-room',1,'finished','{}',14,'failed');",
+             source.display().to_string().replace('\'', "''")
+        )).unwrap();
+        db.set_setting(crate::settings::KEY_RETENTION_DAYS, "1")
+            .unwrap();
+        let held = manual_slots().acquire().await.unwrap();
+        let worker_source = source.clone();
+        let task = tokio::spawn(async move {
+            run(
+                "manual:queued-retry:retry",
+                "queued-retry",
+                &worker_source,
+                &PostConfig::default(),
+                None,
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !session_active("queued-retry") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(crate::retention::enforce_from_settings(&db).deleted, 0);
+        assert_eq!(std::fs::read(&source).unwrap(), b"original bytes");
+        assert!(db.get_session("queued-retry").unwrap().is_some());
+        assert_eq!(cancel_session("queued-retry"), 1);
+        drop(held);
+        assert_eq!(task.await.unwrap().state, STATE_CANCELLED);
+        assert_eq!(crate::retention::enforce_from_settings(&db).deleted, 1);
+    }
     #[test]
     fn cancel_session_flags_only_its_own_tasks() {
         let mine = Arc::new(AtomicBool::new(false));
@@ -2387,9 +2547,24 @@ mod tests {
 
     #[test]
     fn output_ext_is_sanitized() {
-        assert_eq!(sanitize_output_ext(".MP4"), "mp4");
-        assert_eq!(sanitize_output_ext("m kv"), "mkv");
-        assert_eq!(sanitize_output_ext(""), "mp4");
+        assert_eq!(settings::sanitize_output_ext(".MP4"), "mp4");
+        assert_eq!(settings::sanitize_output_ext("m kv"), "mkv");
+        assert_eq!(settings::sanitize_output_ext(""), "mp4");
+        for ext in ["JSONL", ".ass", "json", ".PID"] {
+            assert_eq!(settings::sanitize_output_ext(ext), "mp4");
+        }
+        for ext in ["nut", "mov", "m4a", "mka", "webm"] {
+            assert_eq!(settings::sanitize_output_ext(ext), ext);
+        }
+        for ext in [
+            "hivecast-ts",
+            "split-src",
+            "split.json",
+            "danmaku.profile.json",
+            "ffmpeg.pid",
+        ] {
+            assert_ne!(settings::sanitize_output_ext(ext), ext);
+        }
     }
 
     async fn make_test_flv(path: &Path) {

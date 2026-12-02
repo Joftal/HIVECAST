@@ -23,6 +23,7 @@ import type { RefreshStatus } from "./bindings/RefreshStatus";
 import type { ReleaseEntry } from "./bindings/ReleaseEntry";
 import type { BurnOptions } from "./bindings/BurnOptions";
 import type { BurnPreflight } from "./bindings/BurnPreflight";
+import type { EmoteFrames } from "./bindings/EmoteFrames";
 import type { DanmakuBatch } from "./bindings/DanmakuBatch";
 import type { DanmakuMessage } from "./bindings/DanmakuMessage";
 import type { DanmakuProfile } from "./bindings/DanmakuProfile";
@@ -445,6 +446,10 @@ export async function settingsGet(): Promise<Settings> {
 }
 
 /** 全局弹幕外观默认值；None 表示数据库里还没有，前端需要迁移 localStorage。 */
+export function danmakuEmoteFrames(url: string) {
+  return invoke<EmoteFrames>("danmaku_emote_frames", { url });
+}
+
 export async function danmakuProfileGet(): Promise<DanmakuProfile | null> {
   return invoke<DanmakuProfile | null>("danmaku_profile_get");
 }

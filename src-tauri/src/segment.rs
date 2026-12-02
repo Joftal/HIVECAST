@@ -5,7 +5,8 @@
 //! 会写出缺 tfhd 的 moof，hls.js 直接报 mediaSourceRequiresReset；mpegts 既能
 //! 单独播放，也能按字节拼接，是「崩溃可救」的容器。
 //!
-//! 命名约定：最终文件 [时间][主播][标题].mp4，分片 [时间][主播][标题].part0000.ts，
+//! 分片使用保留扩展名，用户自定义命名的 TS 成品也可安全地与分片放在同一目录。
+//! 命名约定：最终文件 [时间][主播][标题].mp4，分片 [时间][主播][标题].part0000.hivecast-ts，
 //! 合并在同一目录下完成，不额外建临时目录（用户能在 Finder 里一眼看出残留）。
 
 use std::path::{Path, PathBuf};
@@ -16,16 +17,18 @@ use crate::ffmpeg;
 /// 单片时长：1080p 约 250 MB，崩溃最多丢 5 分钟。
 pub const SEGMENT_SECONDS: u32 = 300;
 
+const PART_SUFFIX: &str = ".hivecast-ts";
+
 /// ffmpeg 的 segment 模板：把 %04d 交给 ffmpeg 展开。
 pub fn parts_pattern(final_path: &Path) -> String {
     let stem = stem_of(final_path).replace('%', "%%");
-    format!("{stem}.part%04d.ts")
+    format!("{stem}.part%04d{PART_SUFFIX}")
 }
 
 /// 某一片的名字（测试用：构造分片再验证排序与拼接）。
 #[cfg(test)]
 pub fn part_name(final_path: &Path, index: u32) -> String {
-    format!("{}.part{index:04}.ts", stem_of(final_path))
+    format!("{}.part{index:04}{PART_SUFFIX}", stem_of(final_path))
 }
 
 fn stem_of(final_path: &Path) -> String {
@@ -39,7 +42,7 @@ pub fn collect_parts(final_path: &Path) -> Vec<PathBuf> {
 
 /// 只收集编号在 `[start, end)` 里的分片：`end=None` 表示到末尾。
 ///
-/// 分割录制时同一个 ffmpeg 持续写 `partNNNN.ts`，收尾按范围把不同的
+/// 分割录制时同一个 ffmpeg 持续写 `partNNNN.hivecast-ts`，收尾按范围把不同的
 /// 片段合并成各自的成品，因此不能再无脑合并全部。
 pub fn collect_parts_range(final_path: &Path, start: u32, end: Option<u32>) -> Vec<PathBuf> {
     let mut parts = collect_all_parts(final_path);
@@ -54,11 +57,11 @@ pub fn collect_parts_range(final_path: &Path, start: u32, end: Option<u32>) -> V
 pub fn part_index(part: &Path) -> Option<u32> {
     let name = part.file_name()?.to_str()?;
     let (_, digits) = name.rsplit_once(".part")?;
-    parse_part_digits(digits.strip_suffix(".ts")?)
+    parse_part_digits(digits.strip_suffix(PART_SUFFIX)?)
 }
 
 /// ffmpeg 的 `%04d` 只会写出 0000…9999，以及 10000 起的五位数字；
-/// `part1.ts`、`part00001.ts` 都不是本场产物，超过 u32 的编号也不能收。
+/// `part1.hivecast-ts`、`part00001.hivecast-ts` 都不是本场产物，超过 u32 的编号也不能收。
 fn parse_part_digits(digits: &str) -> Option<u32> {
     if digits.len() < 4 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -92,11 +95,20 @@ fn collect_all_parts(final_path: &Path) -> Vec<PathBuf> {
 
 /// Only skip an empty recording attempt when its directory was read successfully.
 pub(crate) fn confirmed_no_parts(path: &Path) -> bool {
-    part_entries(path).is_ok_and(|mut entries| entries.next().is_none())
+    matches!(has_parts(path), Ok(false))
+}
+
+pub(crate) fn has_parts(path: &Path) -> std::io::Result<bool> {
+    Ok(part_entries(path)?.next().transpose()?.is_some())
 }
 
 fn part_entries(path: &Path) -> std::io::Result<impl Iterator<Item = std::io::Result<PathBuf>>> {
     let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -108,7 +120,10 @@ fn part_entries(path: &Path) -> std::io::Result<impl Iterator<Item = std::io::Re
             Err(err) => return Some(Err(err)),
         };
         let name = entry.file_name();
-        let digits = name.to_str()?.strip_prefix(&prefix)?.strip_suffix(".ts")?;
+        let digits = name
+            .to_str()?
+            .strip_prefix(&prefix)?
+            .strip_suffix(PART_SUFFIX)?;
         parse_part_digits(digits)?;
         Some(Ok(entry.path()))
     }))
@@ -124,7 +139,7 @@ pub async fn merge(final_path: &Path) -> Result<u64, String> {
 
 /// 合并指定范围的分片到 `output`。
 ///
-/// `final_path` 是分片基名（决定 `partNNNN.ts` 的查找位置），`output`
+/// `final_path` 是分片基名（决定 `partNNNN.hivecast-ts` 的查找位置），`output`
 /// 是这一段的成品路径。成功后保留输入分片，等待调用方登记成品。
 pub async fn merge_range(
     final_path: &Path,
@@ -281,30 +296,20 @@ pub async fn fallback_concat_range(
     if size == 0 {
         return Err("拼接产物为空".into());
     }
-    let mut staging = staging;
-    let mut candidate = target.clone();
-    for index in 2.. {
-        match staging.persist_noclobber(&candidate) {
-            Ok(_) => break,
-            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                staging = e.file;
-            }
-            Err(e) => {
-                // 在目标卷暂存复制，再排他发布。
-                staging = e.file;
-                match crate::post::copy_no_clobber(staging.path(), &candidate) {
-                    Ok(()) => break,
-                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(err) => return Err(err.to_string()),
-                }
-            }
-        }
-        candidate = target.with_file_name(format!(
-            "{} ({index}).ts",
-            target.file_stem().unwrap_or_default().to_string_lossy()
-        ));
-    }
-    let target = candidate;
+    let output = output.to_owned();
+    let target = tokio::task::spawn_blocking(move || {
+        let alternatives = (2..=1000).map(|index| {
+            target.with_file_name(format!(
+                "{} ({index}).ts",
+                target.file_stem().unwrap_or_default().to_string_lossy()
+            ))
+        });
+        let candidates = std::iter::once(target.clone()).chain(alternatives);
+        crate::post::publish_staged_output(&output, staging.into_temp_path(), candidates)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
     tracing::info!(
         target: "hivecast_lib::segment",
         path = %target.display(),
@@ -370,11 +375,11 @@ mod tests {
         let path = Path::new("/tmp/lib/哔哩哔哩/主播/[2026-11-05 10-00-00][主播][标题].mp4");
         assert_eq!(
             parts_pattern(path),
-            "/tmp/lib/哔哩哔哩/主播/[2026-11-05 10-00-00][主播][标题].part%04d.ts"
+            "/tmp/lib/哔哩哔哩/主播/[2026-11-05 10-00-00][主播][标题].part%04d.hivecast-ts"
         );
         assert_eq!(
             part_name(path, 3),
-            "/tmp/lib/哔哩哔哩/主播/[2026-11-05 10-00-00][主播][标题].part0003.ts"
+            "/tmp/lib/哔哩哔哩/主播/[2026-11-05 10-00-00][主播][标题].part0003.hivecast-ts"
         );
     }
 
@@ -384,7 +389,7 @@ mod tests {
         let path = Path::new("/tmp/100%媒体/[100%][a][b].mp4");
         assert_eq!(
             parts_pattern(path),
-            "/tmp/100%%媒体/[100%%][a][b].part%04d.ts",
+            "/tmp/100%%媒体/[100%%][a][b].part%04d.hivecast-ts",
             "百分号必须转义，否则 ffmpeg 会把它当模板"
         );
     }
@@ -397,12 +402,12 @@ mod tests {
         std::fs::write(part_name(&final_path, 9999), b"a").unwrap();
         std::fs::write(part_name(&final_path, 10_000), b"b").unwrap();
         // 前缀相同但编号不是纯数字：上一场的分片，不能并进这一场。
-        std::fs::write(dir.join("[t][a][b].part2.part0001.ts"), b"x").unwrap();
+        std::fs::write(dir.join("[t][a][b].part2.part0001.hivecast-ts"), b"x").unwrap();
         std::fs::write(dir.join("[t][a][b].partial.ts"), b"y").unwrap();
         // 非 %04d 产物、前导零多于四位、u32 溢出：都不能当成本场分片。
-        std::fs::write(dir.join("[t][a][b].part1.ts"), b"p").unwrap();
-        std::fs::write(dir.join("[t][a][b].part00001.ts"), b"q").unwrap();
-        std::fs::write(dir.join("[t][a][b].part99999999999.ts"), b"r").unwrap();
+        std::fs::write(dir.join("[t][a][b].part1.hivecast-ts"), b"p").unwrap();
+        std::fs::write(dir.join("[t][a][b].part00001.hivecast-ts"), b"q").unwrap();
+        std::fs::write(dir.join("[t][a][b].part99999999999.hivecast-ts"), b"r").unwrap();
 
         let parts = collect_parts(&final_path);
         let names: Vec<String> = parts
@@ -411,7 +416,10 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec!["[t][a][b].part9999.ts", "[t][a][b].part10000.ts"],
+            vec![
+                "[t][a][b].part9999.hivecast-ts",
+                "[t][a][b].part10000.hivecast-ts"
+            ],
             "必须按数字排序，且只收本场分片"
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -435,9 +443,9 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "[t][a][b].part0000.ts",
-                "[t][a][b].part0002.ts",
-                "[t][a][b].part0010.ts"
+                "[t][a][b].part0000.hivecast-ts",
+                "[t][a][b].part0002.hivecast-ts",
+                "[t][a][b].part0010.hivecast-ts"
             ]
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -583,6 +591,10 @@ mod tests {
                 "lavfi",
                 "-i",
                 "sine=frequency=440",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
                 "-t",
                 "4",
                 "-c:v",

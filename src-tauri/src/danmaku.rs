@@ -1404,7 +1404,7 @@ fn parse_gift_v2(data: &Value) -> Option<DanmakuMessage> {
 ///
 /// 协议里的 url 可能是 `//i0.hdslb.com/...` 或 `http://i0.hdslb.com/...`；
 /// 统一升级成 https 后再校验，避免把任意远端地址写进录像或交给 webview 加载。
-fn bilibili_emote_url(raw: &str) -> Option<String> {
+pub(crate) fn bilibili_emote_url(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return None;

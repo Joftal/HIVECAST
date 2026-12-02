@@ -103,6 +103,15 @@ export default function DanmakuSettingsPanel({ scope = "session", embedded = fal
   };
   const reset = scope === "global" ? prefs.resetGlobal : prefs.resetOverride;
 
+  const saveError = scope === "global" && prefs.saveError ? (
+    <div role="alert" className="flex items-center gap-2 px-3 py-2 text-xs text-rec">
+      <span>{t("settings.saveFailed")} · {prefs.saveError}</span>
+      <button type="button" className="underline" onClick={() => prefs.setGlobal({})}>
+        {t("media.retry")}
+      </button>
+    </div>
+  ) : null;
+
   if (advanced) {
     return (
       <section
@@ -119,6 +128,7 @@ export default function DanmakuSettingsPanel({ scope = "session", embedded = fal
           <span>{t("watch.danmakuAdvancedTitle")}</span>
         </button>
 
+        {saveError}
         <div className="dm-settings__advanced">
           <div className="dm-settings__block">
             <div className="dm-settings__field-label">{t("watch.danmakuFontFamily")}</div>
@@ -179,6 +189,7 @@ export default function DanmakuSettingsPanel({ scope = "session", embedded = fal
       role={embedded ? "group" : "dialog"}
       aria-label={t("watch.danmakuSettings")}
     >
+      {saveError}
       <div className="dm-settings__body">
         {scope === "session" && prefs.hasOverride ? (
           <div className="dm-settings__scope">

@@ -204,12 +204,75 @@ fn is_emoji(ch: char) -> bool {
     )
 }
 
+pub(crate) fn path_entry_exists(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+pub(crate) fn recording_stem_in_use(path: &Path) -> std::io::Result<bool> {
+    for ext in [
+        "flv",
+        "mp4",
+        "ts",
+        "mkv",
+        "mov",
+        "webm",
+        "m4a",
+        "mka",
+        "jsonl",
+        "ass",
+        "danmaku.profile.json",
+        "split-src",
+        "split.json",
+        "ffmpeg.pid",
+    ] {
+        if path_entry_exists(&path.with_extension(ext))? {
+            return Ok(true);
+        }
+    }
+    // Custom postprocessing accepts arbitrary short alphanumeric container extensions.
+    // A remaining custom output reserves its stem even if its source has been deleted.
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    for entry in std::fs::read_dir(parent)? {
+        let entry = entry?.path();
+        let Some(ext) = entry.extension().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if ext.len() <= 8
+            && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+            && entry
+                .file_stem()
+                .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&stem))
+            && path_entry_exists(&path.with_extension(ext))?
+        {
+            return Ok(true);
+        }
+    }
+    crate::segment::has_parts(path)
+}
+
+pub(crate) fn lock_recording_names() -> std::sync::MutexGuard<'static, ()> {
+    static NAMES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    NAMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// 原子地占住一个不冲突的文件名（先创建空文件），返回最终路径。
 ///
 /// unique_path 只是「查一下有没有」，两路同时开录会双双查到空、拿到同一个
 /// 路径，两个 ffmpeg 写同一个文件（D1，真机复现：两个房间同一秒开录）。
 /// create_new 由内核保证只有一个能成功。
 pub fn reserve_unique_path(path: &Path) -> std::io::Result<PathBuf> {
+    // Multiple rooms on this instance can request the same stem with different containers.
+    let _reservation = lock_recording_names();
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
     let stem = path
         .file_stem()
@@ -227,14 +290,7 @@ pub fn reserve_unique_path(path: &Path) -> std::io::Result<PathBuf> {
         };
         let candidate = parent.join(name);
         // 未登记完成的录像可能只有分片或收尾清单，不能复用其基名。
-        if candidate.exists()
-            || candidate.with_extension("jsonl").try_exists()?
-            || candidate
-                .with_extension("danmaku.profile.json")
-                .try_exists()?
-            || candidate.with_extension("split.json").try_exists()?
-            || !crate::segment::collect_parts(&candidate).is_empty()
-        {
+        if path_entry_exists(&candidate)? || recording_stem_in_use(&candidate)? {
             continue;
         }
         match std::fs::OpenOptions::new()
@@ -327,7 +383,7 @@ mod tests {
         // 旁挂文件存在时也要让开。
         std::fs::write(dir.join("a (3).jsonl"), "x").expect("write");
         std::fs::write(dir.join("a (4).split.json"), "pending").unwrap();
-        std::fs::write(dir.join("a (5).part0003.ts"), b"pending").unwrap();
+        std::fs::write(dir.join("a (5).part0003.hivecast-ts"), b"pending").unwrap();
         let third = reserve_unique_path(&base).expect("第三个");
         assert_eq!(third, dir.join("a (6).mp4"));
         let _ = std::fs::remove_dir_all(&dir);

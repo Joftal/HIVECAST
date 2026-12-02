@@ -1499,7 +1499,7 @@ export default function TasksPage({
     if (task.kind === "burn") {
       void sessionBurnRetry(task.sessionId)
         .then(() => {
-          notify.info(t("tasks.retryBurnRequested"));
+          notify.success(t("tasks.retryBurnDone"));
           return load();
         })
         .catch((err) => notify.error(err));

@@ -56,6 +56,9 @@ impl AppError {
             AppError::User(message) => crate::i18n::translate(message),
             AppError::Platform { message, .. } => crate::i18n::translate(message),
             AppError::Internal(message) => crate::i18n::translate(message),
+            AppError::Ffmpeg(message) => {
+                format!("ffmpeg failed: {}", crate::i18n::translate(message))
+            }
             other => other.to_string(),
         }
     }

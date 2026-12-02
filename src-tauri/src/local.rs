@@ -82,7 +82,8 @@ pub struct LocalPlayer {
     root: PathBuf,
     server: Arc<StreamServer>,
     current: Mutex<HashMap<String, Active>>,
-    gate: tokio::sync::Mutex<()>,
+    /// Opening, stopping and permanently closing this player share the same gate.
+    closed: tokio::sync::Mutex<bool>,
 }
 
 impl LocalPlayer {
@@ -91,7 +92,7 @@ impl LocalPlayer {
             root,
             server,
             current: Mutex::new(HashMap::new()),
-            gate: tokio::sync::Mutex::new(()),
+            closed: tokio::sync::Mutex::new(false),
         })
     }
 
@@ -103,7 +104,10 @@ impl LocalPlayer {
         position_ms: Option<i64>,
         variant: PlaybackVariant,
     ) -> Result<Playback, AppError> {
-        let _gate = self.gate.lock().await;
+        let closed = self.closed.lock().await;
+        if *closed {
+            return Err(AppError::User("应用正在退出".into()));
+        }
 
         let session = db.get_session(session_id)?.ok_or_else(|| {
             tracing::warn!(session_id, "本地回放：录像记录不存在");
@@ -289,7 +293,7 @@ impl LocalPlayer {
 
     /// 只停指定版本（删源时只停 source，不牵连正在播的 main/burn）。
     pub async fn stop_variant(&self, session_id: &str, variant: PlaybackVariant) {
-        let _gate = self.gate.lock().await;
+        let _gate = self.closed.lock().await;
         let key = format!("{session_id}:{}", variant.slot());
         let removed = {
             let mut guard = self.current.lock().expect("本地回放状态被污染");
@@ -303,7 +307,7 @@ impl LocalPlayer {
 
     /// 只停指定的一条（媒体库删某条录像时用，不能牵连其它正在放的）。
     pub async fn stop(&self, session_id: &str) {
-        let _gate = self.gate.lock().await;
+        let _gate = self.closed.lock().await;
         let removed = {
             let mut guard = self.current.lock().expect("本地回放状态被污染");
             let prefix = format!("{session_id}:");
@@ -328,7 +332,8 @@ impl LocalPlayer {
 
     /// 退出前停掉全部回放。
     pub async fn stop_all(&self) {
-        let _gate = self.gate.lock().await;
+        let mut closed = self.closed.lock().await;
+        *closed = true;
         let all = {
             let mut guard = self.current.lock().expect("本地回放状态被污染");
             std::mem::take(&mut *guard)
@@ -448,6 +453,23 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn close_blocks_a_queued_replay_before_it_opens_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let player = LocalPlayer::new(root.path().to_owned(), StreamServer::start().await.unwrap());
+        let db = Db::open(&root.path().join("test.db")).unwrap();
+        let open = player.closed.lock().await;
+        let closing = player.stop_all();
+        tokio::pin!(closing);
+        assert!(futures_util::poll!(&mut closing).is_pending());
+        let replay = player.open(&db, "missing", None, PlaybackVariant::Main);
+        tokio::pin!(replay);
+        assert!(futures_util::poll!(&mut replay).is_pending());
+        drop(open);
+        closing.await;
+        assert!(matches!(replay.await, Err(AppError::User(s)) if s == "应用正在退出"));
+    }
 
     #[test]
     fn window_starts_a_bit_before_the_playhead() {

@@ -503,6 +503,8 @@ pub struct PostResult {
     /// 达到提醒阈值的合并时长差。
     #[ts(type = "number | null")]
     pub shortfall_ms: Option<u64>,
+    /// 已保存视频，但弹幕或附属文件出现可定位的错误。
+    pub warning: Option<String>,
     /// 额外说明（例如合并了几段）
     pub message: Option<String>,
 }
@@ -661,6 +663,19 @@ pub struct SuperChatInfo {
     pub face: String,
     pub face_frame: String,
     pub name_color: String,
+}
+
+/// 回放表情帧图集。durations 为各帧的毫秒时长，loops 为空表示循环播放。
+#[derive(Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+pub struct EmoteFrames {
+    pub image: String,
+    pub width: u32,
+    pub height: u32,
+    pub columns: u32,
+    pub durations: Vec<u32>,
+    pub loops: Option<u32>,
 }
 
 /// 一条弹幕（已归一化，平台差异在客户端层消化）。

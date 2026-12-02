@@ -41,31 +41,41 @@ pub fn build(
         .map(|room| (room.id.clone(), room))
         .collect();
 
-    let sessions = load_sessions(db, history)?;
-    let mut session_cache: HashMap<String, RecordSession> = HashMap::new();
+    let recordings = recorder.active_all();
+    let mut running_tasks = jobs.running_records();
+    let active_ids: Vec<&str> = running_tasks
+        .iter()
+        .filter_map(|task| task.session_id.as_deref())
+        .chain(recordings.iter().map(|r| r.session_id.as_str()))
+        .collect();
+    let (sessions, mut history_tasks) = db.task_center_page(history, &active_ids)?;
+    let finished_ids: HashSet<&str> = history_tasks.iter().map(|task| task.id.as_str()).collect();
+    running_tasks.retain(|task| !finished_ids.contains(task.id.as_str()));
+    for task in running_tasks.iter_mut().chain(&mut history_tasks) {
+        crate::i18n::localize_burn_message(&task.kind, &mut task.message);
+    }
+    let mut session_cache: HashMap<&str, &RecordSession> = HashMap::new();
     // 分割录制的一场直播会写成多条 record_session；任务中心必须按 group_id
     // 聚成一条 Run，否则三个片段会出现三张卡、三个「最近完成」。
     let mut group_cache: HashMap<String, Vec<RecordSession>> = HashMap::new();
     for session in &sessions {
-        session_cache.insert(session.id.clone(), session.clone());
+        session_cache.insert(session.id.as_str(), session);
         group_cache
             .entry(session_group_key(session))
             .or_default()
             .push(session.clone());
     }
 
-    // 任务历史一次多取一些：一个 Run 可能包含多个片段任务，只取 history 条会把
-    // 最近 Run 的片段截断。运行中的任务永远来自内存，不受这个上限影响。
-    let board = jobs.board((history * 4).clamp(200, 1600));
     let credentials = crate::account::list(db).unwrap_or_default();
 
     let mut drafts: HashMap<String, RunDraft> = HashMap::new();
 
     // 1. 正在录制 / 开录中的房间先建 Run。开录中还没有 session，用 room id 做临时键。
-    for recording in recorder.active_all() {
+    for recording in recordings {
         let room = room_of(db, &mut room_cache, &recording.room_id);
         let group_key = session_cache
-            .get(&recording.session_id)
+            .get(recording.session_id.as_str())
+            .copied()
             .map(session_group_key)
             .unwrap_or_else(|| recording.session_id.clone());
         let key = format!("session:{group_key}");
@@ -73,7 +83,10 @@ pub fn build(
             .entry(key.clone())
             .or_insert_with(|| RunDraft::new(key));
         draft.room = room;
-        draft.session = session_cache.get(&recording.session_id).cloned();
+        draft.session = session_cache
+            .get(recording.session_id.as_str())
+            .copied()
+            .cloned();
         draft.sessions = group_cache.get(&group_key).cloned().unwrap_or_default();
         let title = draft
             .room
@@ -170,7 +183,6 @@ pub fn build(
     // 3. 历史场次：按场（group）倒序取满 history 条。最新的失败/中断也在这批里。
     let mut history_sessions: Vec<RecordSession> = Vec::new();
     let mut seen_history_groups: HashSet<String> = HashSet::new();
-    let mut closed_group_count = 0usize;
     for session in &sessions {
         if session.status == "recording" {
             continue;
@@ -183,42 +195,23 @@ pub fn build(
         if members.iter().any(|member| member.status == "recording") {
             continue;
         }
-        // 先记数再判断是否截断：正好多出的这一组用来告诉前端「还有更多」。
-        closed_group_count += 1;
-        if history_sessions.len() >= history {
-            break;
-        }
         let key = format!("session:{group_key}");
         let draft = drafts
             .entry(key.clone())
             .or_insert_with(|| RunDraft::new(key));
-        draft.room = room_of(db, &mut room_cache, &session.room_id);
         let representative = group_representative(&members).unwrap_or_else(|| session.clone());
-        draft.session = Some(representative.clone());
-        draft.sessions = members.clone();
-        // 只有清单还在磁盘上时才允许重试收尾：清单记录存在但文件已被清理时，
-        // 点击同样只会得到「没有待恢复的收尾清单」。
-        draft.finalize_manifest_ready = db
-            .split_manifest_for(&representative.id)
-            .ok()
-            .flatten()
-            .is_some_and(|path| !path.trim().is_empty() && std::path::Path::new(&path).exists());
-        draft.started_at = members
-            .iter()
-            .map(|member| member.started_at)
-            .min()
-            .unwrap_or(session.started_at);
-        draft.ended_at = members.iter().filter_map(|member| member.ended_at).max();
+        draft.load_group(db, &mut room_cache, &representative, members);
         history_sessions.push(representative);
     }
 
     // 4. 挂任务：同一 session 的转封装/重试归到对应 Run；合并与单独导出没有 session，
     //    各自成一条独立 Run。finalize 不是独立任务，只用于把阶段推进到「收尾」。
-    for task in board.running.iter().chain(board.history.iter()) {
+    for task in running_tasks.iter().chain(&history_tasks) {
         let is_finalize = is_finalize(task);
         let session_key = task.session_id.as_deref().and_then(|id| {
             let group_key = session_cache
                 .get(id)
+                .copied()
                 .map(session_group_key)
                 .unwrap_or_else(|| id.to_string());
             let key = format!("session:{group_key}");
@@ -313,6 +306,19 @@ pub fn build(
         &credentials,
     );
 
+    // 历史名额要优先给真实录像场次，不能被没有 session 的合并/导出任务挤掉。
+    // 同时先截断再算异常，避免「需要处理」引用一个列表里已经不存在的 Run。
+    history_runs.sort_by(|a, b| {
+        b.ended_at
+            .unwrap_or(b.started_at)
+            .cmp(&a.ended_at.unwrap_or(a.started_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let closed_group_count = history_runs
+        .iter()
+        .filter(|run| run.id.starts_with("session:"))
+        .count();
+    let kept_sessions = cap_history_runs(&mut history_runs, history);
     let failed_24h = history_runs
         .iter()
         .filter(|run| {
@@ -321,22 +327,11 @@ pub fn build(
         })
         .count() as i64;
 
-    // 历史名额要优先给真实录像场次，不能被没有 session 的合并/导出任务挤掉。
-    // 同时先截断再算异常，避免「需要处理」引用一个列表里已经不存在的 Run。
-    history_runs.sort_by(|a, b| {
-        b.ended_at
-            .unwrap_or(b.started_at)
-            .cmp(&a.ended_at.unwrap_or(a.started_at))
-    });
-    let kept_sessions = cap_history_runs(&mut history_runs, history);
-    if kept_sessions < closed_group_count {
-        let kept_groups: HashSet<&str> = history_runs
-            .iter()
-            .filter_map(|run| run.id.strip_prefix("session:"))
-            .collect();
-        history_sessions
-            .retain(|session| kept_groups.contains(session_group_key(session).as_str()));
-    }
+    let kept_groups: HashSet<&str> = history_runs
+        .iter()
+        .filter_map(|run| run.id.strip_prefix("session:"))
+        .collect();
+    history_sessions.retain(|session| kept_groups.contains(session_group_key(session).as_str()));
     let incidents = build_incidents(
         &history_runs,
         &history_sessions,
@@ -413,6 +408,29 @@ struct RunDraft {
 }
 
 impl RunDraft {
+    fn load_group(
+        &mut self,
+        db: &Db,
+        rooms: &mut HashMap<String, RoomRecord>,
+        representative: &RecordSession,
+        members: Vec<RecordSession>,
+    ) {
+        self.room = room_of(db, rooms, &representative.room_id);
+        self.finalize_manifest_ready = db
+            .split_manifest_for(&representative.id)
+            .ok()
+            .flatten()
+            .is_some_and(|path| Path::new(&path).is_file());
+        self.started_at = members
+            .iter()
+            .map(|member| member.started_at)
+            .min()
+            .unwrap_or(representative.started_at);
+        self.ended_at = members.iter().filter_map(|member| member.ended_at).max();
+        self.session = Some(representative.clone());
+        self.sessions = members;
+    }
+
     fn new(id: String) -> Self {
         Self {
             id,
@@ -435,10 +453,16 @@ impl RunDraft {
 }
 
 fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
-    let group_members: Vec<RecordSession> = if draft.sessions.is_empty() {
-        draft.session.clone().into_iter().collect()
+    let latest_task_finished = draft
+        .tasks
+        .iter()
+        .chain(&draft.finalize_tasks)
+        .filter_map(|task| task.finished_at)
+        .max();
+    let group_members = if draft.sessions.is_empty() {
+        draft.session.as_slice()
     } else {
-        draft.sessions.clone()
+        &draft.sessions
     };
 
     // 后处理重试成功后，session.post_state 会回到 done；烧录是独立派生任务，
@@ -455,9 +479,29 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
         .collect();
     let all_members_post_done = !group_members.is_empty() && post_done.len() == group_members.len();
     let all_members_burn_done = !group_members.is_empty() && burn_done.len() == group_members.len();
+    // A fresh attempt owns the current result per clip. Keep the audit events and
+    // successful outputs, but do not count superseded errors against the run.
+    let mut attempts: Vec<_> = draft
+        .tasks
+        .iter()
+        .filter(|task| {
+            task.session_id.is_some() && matches!(task.kind.as_str(), "danmaku" | "burn")
+        })
+        .collect();
+    attempts.sort_by_key(|task| std::cmp::Reverse((task.started_at, is_active(task))));
+    let mut seen_attempts = HashSet::new();
+    let mut superseded = HashSet::new();
+    for task in attempts {
+        if !seen_attempts.insert((&task.session_id, &task.kind)) {
+            superseded.insert(task.id.clone());
+        }
+    }
     draft.tasks.retain(|task| {
         if !matches!(task.state.as_str(), "failed" | "interrupted" | "cancelled") {
             return true;
+        }
+        if superseded.contains(&task.id) {
+            return false;
         }
         let (kind_done, all_done) = match task.kind.as_str() {
             "post" | "remux" => (&post_done, all_members_post_done),
@@ -478,20 +522,31 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
     let post_failed = group_members
         .iter()
         .any(|session| session.post_state == "failed");
+    let mut synthetic_tasks = Vec::new();
+    let retryable: HashSet<_> = draft
+        .tasks
+        .iter()
+        .filter_map(|task| {
+            if !matches!(task.state.as_str(), "failed" | "interrupted") {
+                return None;
+            }
+            let kind = match task.kind.as_str() {
+                "post" | "remux" => "post",
+                "burn" => "burn",
+                _ => return None,
+            };
+            Some((task.session_id.as_deref()?, kind))
+        })
+        .collect();
     let group_clip_count = group_members.len();
-    for member in &group_members {
+    for member in group_members {
         if member.post_state != "failed" {
             continue;
         }
-        let has_retryable_task = draft.tasks.iter().any(|task| {
-            matches!(task.kind.as_str(), "post" | "remux")
-                && matches!(task.state.as_str(), "failed" | "interrupted")
-                && task.session_id.as_deref() == Some(member.id.as_str())
-        });
-        if has_retryable_task {
+        if retryable.contains(&(member.id.as_str(), "post")) {
             continue;
         }
-        draft.tasks.push(TaskView {
+        synthetic_tasks.push(TaskView {
             id: format!("post:{}", member.id),
             kind: "post".into(),
             title: "后处理".into(),
@@ -513,27 +568,22 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
 
     // 烧录是独立派生任务：进程在写库前退出时 burn_state 会由启动恢复标成 failed，
     // 但任务历史可能没有对应行。补一条合成失败任务，保留异常卡与重试入口。
-    for member in &group_members {
+    for member in group_members {
         if member.burn_state != "failed" {
             continue;
         }
-        let has_retryable_task = draft.tasks.iter().any(|task| {
-            task.kind == "burn"
-                && matches!(task.state.as_str(), "failed" | "interrupted")
-                && task.session_id.as_deref() == Some(member.id.as_str())
-        });
-        if has_retryable_task {
+        if retryable.contains(&(member.id.as_str(), "burn")) {
             continue;
         }
-        draft.tasks.push(TaskView {
+        synthetic_tasks.push(TaskView {
             id: format!("burn:{}", member.id),
             kind: "burn".into(),
-            title: "烧录弹幕".into(),
+            title: crate::i18n::text("烧录弹幕", "Danmaku burn-in").into(),
             detail: None,
             state: "failed".into(),
             stage: Some("burn".into()),
             percent: 0,
-            message: member.burn_error.clone(),
+            message: member.burn_error.as_deref().map(crate::i18n::translate),
             session_id: Some(member.id.clone()),
             room_id: Some(member.room_id.clone()),
             started_at: member.ended_at.unwrap_or(member.started_at),
@@ -544,6 +594,8 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
             queued_at: None,
         });
     }
+
+    draft.tasks.extend(synthetic_tasks);
 
     // 收尾可能失败后重试：只认最新一条收尾任务。若用「或」合并，重试成功后
     // 旧的 failed 会永远把收尾阶段钉在失败。
@@ -591,6 +643,28 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
         }
     }
 
+    // 手动任务的 ID 不含片号，用真实所属片段补全详情。
+    let mut group_clips = 0;
+    if group_members.len() > 1 {
+        let indices: HashMap<_, _> = group_members
+            .iter()
+            .map(|member| {
+                let index = (member.clip_index.max(0) as u32).saturating_add(1);
+                (member.id.as_str(), index)
+            })
+            .collect();
+        group_clips = indices
+            .values()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .max(group_members.len() as u32);
+        for task in &mut draft.tasks {
+            if let Some(index) = task.session_id.as_deref().and_then(|id| indices.get(id)) {
+                task.clip_index.get_or_insert(*index);
+            }
+        }
+    }
     draft.tasks.sort_by(|a, b| {
         a.clip_index
             .unwrap_or(u32::MAX)
@@ -598,13 +672,14 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
             .then_with(|| a.started_at.cmp(&b.started_at))
     });
 
-    // 同一 Run 的片段总数 = 最大的片段序号（post 任务从 1 开始编号）。
+    // 分母也包含尚未生成任务的片段。
     let clip_count = draft
         .tasks
         .iter()
         .filter_map(|task| task.clip_index)
         .max()
         .unwrap_or(0)
+        .max(group_clips)
         .max(if draft.tasks.is_empty() { 0 } else { 1 });
     for task in &mut draft.tasks {
         task.clip_count = clip_count;
@@ -815,7 +890,7 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
                     .max()
             })
             .into_iter()
-            .chain(tasks.iter().filter_map(|task| task.finished_at))
+            .chain(latest_task_finished)
             .max()
     };
 
@@ -1027,22 +1102,23 @@ fn build_stages(
     } else {
         "skipped"
     };
-    let burn_detail = members
-        .iter()
-        .find_map(|session| {
-            session
-                .burn_error
-                .clone()
-                .or_else(|| session.burn_path.clone())
-        })
-        .or_else(|| {
-            session.and_then(|session| {
-                session
-                    .burn_error
-                    .clone()
-                    .or_else(|| session.burn_path.clone())
-            })
-        });
+    let burn_detail = match burn_state {
+        "failed" | "cancelled" => members
+            .iter()
+            .filter(|member| member.burn_state == burn_state)
+            .find_map(|member| member.burn_error.as_deref().map(crate::i18n::translate))
+            .or_else(|| {
+                burn_tasks
+                    .iter()
+                    .filter(|task| task.state == burn_state)
+                    .find_map(|task| task.message.clone())
+            }),
+        "done" => members
+            .iter()
+            .filter(|member| member.burn_state == "done")
+            .find_map(|member| member.burn_path.clone()),
+        _ => None,
+    };
 
     let mut stages = vec![
         StageView {
@@ -1463,86 +1539,6 @@ fn parse_task_id(id: &str, kind: &str) -> (Option<u32>, String) {
 }
 
 /// 分割录制的片段共享 group_id（首片段 id）；普通录制回退到自己的 id。
-/// 分页读到足够的已结束场次为止，避免 history*4 的固定上限把长分割场截断。
-///
-/// 一场直播可能有很多片段；固定条数既可能不够，也可能一次读太多。这里按
-/// 唯一 group 数收敛，正常库通常 1–3 页就停。硬上限防止异常数据拖慢 2 秒轮询。
-fn load_sessions(db: &Db, history: usize) -> Result<Vec<RecordSession>, AppError> {
-    const PAGE: usize = 200;
-    const MAX_ROWS: usize = 5_000;
-    let target = history.saturating_add(8);
-    let mut sessions = Vec::new();
-    let mut closed_seen: HashSet<String> = HashSet::new();
-    let mut closed_order: Vec<String> = Vec::new();
-    let mut capped = false;
-    let mut offset = 0usize;
-    loop {
-        let batch = db.list_sessions(None, PAGE, offset)?;
-        if batch.is_empty() {
-            break;
-        }
-        for session in &batch {
-            if session.status != "recording" {
-                let key = session_group_key(session);
-                if closed_seen.insert(key.clone()) {
-                    closed_order.push(key);
-                }
-            }
-        }
-        let fetched = batch.len();
-        sessions.extend(batch);
-        if fetched < PAGE {
-            break;
-        }
-        // 必须多读一个分组：目标分组可能正好跨页，读到下一组才能确认它已经完整。
-        if closed_order.len() > target {
-            break;
-        }
-        if sessions.len() >= MAX_ROWS {
-            capped = true;
-            tracing::warn!(
-                rows = sessions.len(),
-                groups = closed_order.len(),
-                target,
-                "任务中心历史分页达到上限，较早场次可能未纳入"
-            );
-            break;
-        }
-        offset += PAGE;
-    }
-
-    if capped {
-        // 达到行数上限时最后一组可能被截断，宁可少一组，也不要把半场聚合成整场。
-        if let Some(last) = closed_order.last() {
-            sessions.retain(|session| {
-                session.status == "recording" || session_group_key(session) != *last
-            });
-        }
-    } else if closed_order.len() > target {
-        trim_to_target_groups(&mut sessions, target);
-    }
-    Ok(sessions)
-}
-
-/// 只保留最前面的 target 个分组；多读的末尾分组可能不完整，直接丢弃。
-fn trim_to_target_groups(sessions: &mut Vec<RecordSession>, target: usize) {
-    let mut order = Vec::new();
-    let mut seen = HashSet::new();
-    for session in sessions.iter().filter(|s| s.status != "recording") {
-        let key = session_group_key(session);
-        if seen.insert(key.clone()) {
-            order.push(key);
-        }
-    }
-    if order.len() <= target {
-        return;
-    }
-    let keep: HashSet<String> = order.into_iter().take(target).collect();
-    sessions.retain(|session| {
-        session.status == "recording" || keep.contains(&session_group_key(session))
-    });
-}
-
 fn session_group_key(session: &RecordSession) -> String {
     session
         .group_id
@@ -2089,6 +2085,35 @@ mod tests {
     }
 
     #[test]
+    fn successful_ass_export_only_supersedes_errors_for_its_own_clip() {
+        let mut previous = task("old", "danmaku", "failed", None);
+        previous.started_at = 90;
+        let latest = task("new", "danmaku", "done", None);
+        let mut other = task("other", "danmaku", "failed", None);
+        other.session_id = Some("another-clip".into());
+        let run = finish_run(draft(vec![latest, previous, other]), 300);
+        assert!(!run.tasks.iter().any(|task| task.id == "old"));
+        assert!(run.tasks.iter().any(|task| task.id == "other"));
+    }
+
+    #[test]
+    fn failed_burn_stage_uses_the_failed_clips_reason() {
+        let mut first = recorded_session("done");
+        first.burn_state = "done".into();
+        first.burn_path = Some("/test/first.mp4".into());
+        let mut second = first.clone();
+        second.id = "second".into();
+        second.burn_state = "failed".into();
+        second.burn_error = Some("disk full".into());
+        let mut draft = draft(vec![]);
+        draft.sessions = vec![first, second];
+        let run = finish_run(draft, 300);
+        let burn = run.stages.iter().find(|stage| stage.key == "burn").unwrap();
+        assert_eq!(burn.state, "failed");
+        assert_eq!(burn.detail.as_deref(), Some("disk full"));
+    }
+
+    #[test]
     fn successful_burn_retry_hides_the_previous_burn_failure() {
         let mut session = recorded_session("done");
         session.burn_state = "done".into();
@@ -2119,7 +2144,10 @@ mod tests {
             .find(|task| task.kind == "burn")
             .expect("应补一条烧录失败任务");
         assert_eq!(burn.session_id.as_deref(), Some("session-1"));
-        assert_eq!(burn.message.as_deref(), Some("上次烧录被中断"));
+        assert!(matches!(
+            burn.message.as_deref(),
+            Some("上次烧录被中断" | "The previous burn-in was interrupted.")
+        ));
         assert_eq!(run.state, "failed");
     }
 
@@ -2171,6 +2199,43 @@ mod tests {
         let run = finish_run(draft, 20_000);
 
         assert_eq!(run.ended_at, Some(10_000));
+    }
+
+    #[test]
+    fn recent_burn_of_an_old_clip_is_visible_with_full_history() {
+        let root = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(Db::open(Path::new(":memory:")).unwrap());
+        db.exec_batch_for_test(
+            "INSERT INTO room(id,platform,room_key,canonical_url,host_name,title,created_at,updated_at)
+             VALUES ('r','bilibili','1','https://live.bilibili.com/1','host','room',0,0);
+             WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<120)
+             INSERT INTO record_session(id,room_id,started_at,ended_at,status)
+             SELECT 's'||n,'r',n,n+1,'finished' FROM seq;
+             UPDATE record_session SET burn_state='failed', burn_error='disk full' WHERE id='s1';
+             INSERT INTO task_history(id,kind,title,state,session_id,room_id,started_at,finished_at)
+             VALUES ('burn-now','burn','clip','failed','s1','r',unixepoch(),unixepoch());"
+        ).unwrap();
+        let jobs = Jobs::new();
+        jobs.attach_db(db.clone());
+        let recorder = Recorder::new(db.clone(), root.path().to_owned(), None);
+        let center = build(
+            &db,
+            &recorder,
+            &jobs,
+            &Default::default(),
+            Some("ffmpeg"),
+            root.path(),
+            100,
+        )
+        .unwrap();
+        assert_eq!(center.history.len(), 100);
+        assert_eq!(center.history[0].id, "session:s1");
+        assert!(center
+            .incidents
+            .iter()
+            .any(|incident| incident.action == "retry_burn"
+                && incident.task_id.as_deref() == Some("burn-now")));
+        assert!(center.history_has_more);
     }
 
     #[test]
@@ -2285,31 +2350,147 @@ mod tests {
     }
 
     #[test]
-    fn trim_to_target_groups_drops_the_extra_partial_group() {
-        let mut a1 = recorded_session("done");
-        a1.id = "a1".into();
-        a1.group_id = Some("a".into());
-        let mut a2 = recorded_session("done");
-        a2.id = "a2".into();
-        a2.group_id = Some("a".into());
-        let mut b = recorded_session("done");
-        b.id = "b1".into();
-        b.group_id = Some("b".into());
-        let mut c = recorded_session("done");
-        c.id = "c1".into();
-        c.group_id = Some("c".into());
-        let mut c_recording = recorded_session("source");
-        c_recording.id = "c2".into();
-        c_recording.group_id = Some("c".into());
-        c_recording.status = "recording".into();
-        c_recording.ended_at = None;
+    fn group_history_uses_latest_activity_and_all_interleaved_clips() {
+        let root = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(Db::open(Path::new(":memory:")).unwrap());
+        db.exec_batch_for_test(
+            "INSERT INTO room(id,platform,room_key,canonical_url,host_name,title,created_at,updated_at)
+             VALUES ('r','bilibili','1','https://live.bilibili.com/1','host','room',0,0);
+             WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<215)
+             INSERT INTO record_session(id,room_id,started_at,ended_at,status)
+             SELECT 's'||n,'r',10+n,11+n,'finished' FROM seq;
+             INSERT INTO record_session(id,room_id,group_id,clip_index,started_at,ended_at,status)
+             VALUES ('a','r','g',0,2,3,'finished'), ('b','r','g',1,4,5,'finished'),
+                    ('c','r','g',2,220,221,'finished');
+             UPDATE record_session SET file_size=10 WHERE group_id='g';
+             UPDATE record_session SET burn_state='failed',burn_error='disk full' WHERE id='b';
+             INSERT INTO task_history(id,kind,title,state,session_id,room_id,started_at,finished_at)
+             VALUES ('burn-b','burn','clip','failed','b','r',unixepoch()-90001,unixepoch()-90000);"
+        ).unwrap();
+        let jobs = Jobs::new();
+        jobs.attach_db(db.clone());
+        let recorder = Recorder::new(db.clone(), root.path().to_owned(), None);
+        for limit in [100, 300] {
+            let center = build(
+                &db,
+                &recorder,
+                &jobs,
+                &Default::default(),
+                Some("ffmpeg"),
+                root.path(),
+                limit,
+            )
+            .unwrap();
+            let run = &center.history[0];
+            assert_eq!(run.id, "session:g");
+            assert_eq!(run.bytes, 30);
+            assert_eq!(run.state, "failed");
+            let burned = run.tasks.iter().find(|t| t.id == "burn-b").unwrap();
+            assert_eq!(burned.session_id.as_deref(), Some("b"));
+            assert_eq!((burned.clip_index, burned.clip_count), (Some(2), 3));
+            assert!(!center
+                .incidents
+                .iter()
+                .any(|incident| incident.task_id.as_deref() == Some("burn-b")));
+            assert_eq!(center.history.len(), limit.min(216));
+            assert_eq!(center.history_has_more, limit == 100);
+        }
+    }
 
-        let mut sessions = vec![a1, a2, b, c, c_recording];
-        trim_to_target_groups(&mut sessions, 2);
+    #[test]
+    fn empty_history_and_large_group_with_recovered_and_live_jobs() {
+        let root = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(Db::open(Path::new(":memory:")).unwrap());
+        let jobs = Jobs::new();
+        jobs.attach_db(db.clone());
+        let recorder = Recorder::new(db.clone(), root.path().to_owned(), None);
+        let snapshot = |limit| {
+            build(
+                &db,
+                &recorder,
+                &jobs,
+                &Default::default(),
+                Some("ffmpeg"),
+                root.path(),
+                limit,
+            )
+            .unwrap()
+        };
+        let empty = snapshot(1);
+        assert!(empty.history.is_empty() && empty.running.is_empty() && !empty.history_has_more);
+        db.exec_batch_for_test(
+            "INSERT INTO room(id,platform,room_key,canonical_url,host_name,title,created_at,updated_at)
+             VALUES ('room','bilibili','1','https://live.bilibili.com/1','host','room',0,0);
+             WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<6001)
+             INSERT INTO record_session(id,room_id,group_id,clip_index,started_at,ended_at,status,file_size,post_state)
+             SELECT 's'||n,'room','long',n-1,n,n+1,'finished',7,'failed' FROM seq;
+             INSERT INTO record_session(id,room_id,started_at,ended_at,status)
+             VALUES ('a','room',10001,10002,'finished'),('b','room',10001,10002,'finished'),
+                    ('working','room',3,4,'finished');
+             INSERT INTO task_history(id,kind,title,state,session_id,room_id,started_at)
+             VALUES ('left-queued','burn','burn','queued','s3001','room',10);"
+        ).unwrap();
+        jobs.mark_interrupted();
+        jobs.start_external(
+            "live-queued",
+            "burn",
+            "burn",
+            None,
+            Some("working".into()),
+            Some("room".into()),
+        );
+        for limit in [1, 2, 3] {
+            let center = snapshot(limit);
+            assert_eq!(center.running.len(), 1);
+            assert_eq!(center.running[0].id, "session:working");
+            assert_eq!(center.history.len(), limit);
+            assert_eq!(center.history_has_more, limit < 3);
+            let big = &center.history[0];
+            assert_eq!(big.id, "session:long");
+            assert_eq!(big.bytes, 6001 * 7);
+            assert_eq!(big.tasks.len(), 6002);
+            let recovered = big.tasks.iter().find(|t| t.id == "left-queued").unwrap();
+            assert_eq!(recovered.state, "interrupted");
+            assert_eq!(
+                (recovered.clip_index, recovered.clip_count),
+                (Some(3001), 6001)
+            );
+            if limit >= 2 {
+                assert_eq!(center.history[1].id, "session:a");
+            }
+            if limit == 3 {
+                assert_eq!(center.history[2].id, "session:b");
+            }
+        }
+    }
 
-        let ids: Vec<_> = sessions.iter().map(|session| session.id.as_str()).collect();
-        // 两个完整分组保留，多读的 c 丢掉；正在录制的 session 不参与截断。
-        assert_eq!(ids, vec!["a1", "a2", "b1", "c2"]);
+    #[test]
+    fn active_burn_of_only_finished_group_has_no_more_history() {
+        let root = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(Db::open(Path::new(":memory:")).unwrap());
+        db.exec_batch_for_test(
+            "INSERT INTO room(id,platform,room_key,canonical_url,host_name,title,created_at,updated_at)
+             VALUES ('r','bilibili','1','https://live.bilibili.com/1','host','room',0,0);
+             INSERT INTO record_session(id,room_id,started_at,ended_at,status)
+             VALUES ('s','r',1,2,'finished');"
+        ).unwrap();
+        let jobs = Jobs::new();
+        jobs.attach_db(db.clone());
+        let _guard = jobs.begin_for("burn", "clip", None, Some("s".into()), Some("r".into()));
+        let recorder = Recorder::new(db.clone(), root.path().to_owned(), None);
+        let center = build(
+            &db,
+            &recorder,
+            &jobs,
+            &Default::default(),
+            Some("ffmpeg"),
+            root.path(),
+            1,
+        )
+        .unwrap();
+        assert_eq!(center.running.len(), 1);
+        assert!(center.history.is_empty());
+        assert!(!center.history_has_more);
     }
 
     #[test]

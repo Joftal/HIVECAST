@@ -3,7 +3,6 @@
 //! 运行中的任务放在内存里给退出拦截和任务页轮询；每次开始/进度/结束同时写 task_history，
 //! 进程崩溃或强制退出后，下次启动会把遗留的 running 标成 interrupted，不会凭空消失。
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -64,7 +63,6 @@ impl Job {
 #[derive(Default)]
 pub struct Jobs {
     inner: Mutex<Vec<Job>>,
-    next: AtomicU64,
     db: Mutex<Option<Arc<Db>>>,
 }
 
@@ -124,8 +122,7 @@ impl Jobs {
         room_id: Option<String>,
         persist: bool,
     ) -> JobGuard {
-        let seq = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-        let id = format!("job:{seq}");
+        let id = format!("job:{}", uuid::Uuid::new_v4());
         self.insert(
             Job {
                 id: id.clone(),
@@ -341,17 +338,23 @@ impl Jobs {
             .collect()
     }
 
-    /// 运行中 + 最近历史。运行中来自内存，历史来自数据库。
-    pub fn board(&self, history: usize) -> TaskBoard {
-        let running = self
-            .inner
+    pub(crate) fn running_records(&self) -> Vec<TaskRecord> {
+        self.inner
             .lock()
             .map(|guard| guard.iter().map(Job::record).collect())
-            .unwrap_or_default();
-        let history = self
+            .unwrap_or_default()
+    }
+
+    /// 运行中 + 最近历史。运行中来自内存，历史来自数据库。
+    pub fn board(&self, history: usize) -> TaskBoard {
+        let mut running = self.running_records();
+        let mut history = self
             .db()
             .and_then(|db| db.task_history(history).ok())
             .unwrap_or_default();
+        for task in running.iter_mut().chain(&mut history) {
+            crate::i18n::localize_burn_message(&task.kind, &mut task.message);
+        }
         TaskBoard { running, history }
     }
 
@@ -451,6 +454,20 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn separately_initialized_job_boards_keep_both_exports() {
+        let db = Arc::new(Db::open(std::path::Path::new(":memory:")).unwrap());
+        for clip in ["first", "second"] {
+            let jobs = Jobs::new();
+            jobs.attach_db(db.clone());
+            jobs.begin_for("danmaku", clip, None, Some(clip.into()), None)
+                .finish("done", None);
+        }
+        let history = db.task_history(10).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_ne!(history[0].id, history[1].id);
+    }
 
     #[test]
     fn guard_registers_and_unregisters() {

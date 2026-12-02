@@ -19,6 +19,8 @@ fn clip(id: &str, output: &Path, start: u32, end: Option<u32>) -> ManifestClip {
 
 fn receipt(source: &Path, clips: Vec<ManifestClip>) -> SplitManifest {
     SplitManifest {
+        writer_started_ms: None,
+        danmaku_windows: Vec::new(),
         version: 2,
         session_id: "s1".into(),
         room_id: "r1".into(),
@@ -137,14 +139,7 @@ async fn registration_error_reuses_exact_output_and_recovers_chat() {
         .unwrap();
     assert_eq!(db.get_session("s1").unwrap().unwrap().file_size, 0);
     let ass = source.with_extension("ass");
-    let subtitle = std::fs::read_to_string(&ass).unwrap();
-    assert_eq!(
-        subtitle
-            .lines()
-            .filter(|line| line.starts_with("Dialogue:"))
-            .count(),
-        2
-    );
+    assert!(!ass.exists(), "中断录制保留 JSONL，不自动产生新字幕");
     std::fs::write(&ass, b"preserve existing subtitles").unwrap();
     sql.execute_batch("DROP TRIGGER qa_fail").unwrap();
     assert_eq!(recover_parts(&db, &Default::default()).await, (1, 188));
@@ -283,7 +278,7 @@ async fn old_completed_crash_record_repairs_only_the_owned_track_once() {
     std::fs::write(&chat, b"{\"t\":0,\"c\":\"saved\"}\n").unwrap();
     assert_eq!(recover_parts(&db, &Default::default()).await, (1, 18));
     assert_eq!(db.get_session("s1").unwrap().unwrap().danmaku_count, 1);
-    assert!(chat.with_extension("ass").is_file());
+    assert!(!chat.with_extension("ass").exists(), "中断场次只修复计数");
     assert_eq!(recover_parts(&db, &Default::default()).await, (0, 0));
 }
 
@@ -327,12 +322,16 @@ async fn missing_marker_reaps_only_the_matching_live_process() {
                 "lavfi",
                 "-i",
                 "color=size=128x96",
+                "-map",
+                "0:v",
                 "-t",
                 "45",
                 "-c:v",
                 "mpeg2video",
                 "-f",
                 "segment",
+                "-segment_format",
+                "mpegts",
                 "-segment_time",
                 "1",
             ])
@@ -421,4 +420,435 @@ async fn missing_danmaku_track_with_offline_parent_keeps_manifest_for_retry() {
         .is_some_and(|e| e.contains("弹幕")));
     assert_eq!(db.manifest_sessions().unwrap().len(), 1);
     assert!(manifest_path(&source).is_file());
+}
+
+#[tokio::test]
+async fn recovery_uses_the_recorded_export_choice_and_does_not_regenerate_removed_subtitles() {
+    for (at_start, at_restart) in [(true, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("test.flv");
+        let db = Db::open(&dir.path().join("app.db")).unwrap();
+        seed_recovery_session(&db, &source);
+        let mut session = db.get_session("s1").unwrap().unwrap();
+        db.delete_session("s1").unwrap();
+        let track = source.with_extension("jsonl");
+        std::fs::write(&track, b"{\"t\":0,\"c\":\"message\"}\n").unwrap();
+        std::fs::write(&source, b"published").unwrap();
+        session.danmaku_path = Some(track.display().to_string());
+        session.danmaku_count = 1;
+        session.status = "finished".into();
+        db.create_recording_session(&session, at_start).unwrap();
+        db.set_setting(
+            "record.danmaku_auto_ass",
+            if at_restart { "true" } else { "false" },
+        )
+        .unwrap();
+        let mut item = clip("s1", &source, 0, None);
+        item.final_path = Some(source.display().to_string());
+        let mut manifest = receipt(&source, vec![item]);
+        manifest.status = "finished".into();
+        let file = manifest_path(&source);
+        write_manifest(&file, &manifest).unwrap();
+        db.set_split_manifest("s1", file.to_str()).unwrap();
+        assert_eq!(recover_parts(&db, &Default::default()).await.0, 1);
+        let ass = source.with_extension("ass");
+        assert_eq!(ass.is_file(), at_start);
+        if at_start {
+            std::fs::remove_file(&ass).unwrap();
+        }
+        db.exec_batch_for_test(
+            "UPDATE record_session SET status='aborted',reason='app_exit' WHERE id='s1'",
+        )
+        .unwrap();
+        assert_eq!(recover_parts(&db, &Default::default()).await, (0, 0));
+        assert!(!ass.exists());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires ffmpeg and ffprobe"]
+async fn ffmpeg_private_segments_keep_audio_and_video_through_the_recording_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.ts");
+    let status = crate::process::background_async(ffmpeg::binary())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=96x64:rate=8",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440",
+            "-t",
+            "1",
+            "-c:v",
+            "mpeg2video",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&input)
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success());
+    let target = dir.path().join("capture.ts");
+    let result = build_command(&target, input.to_str().unwrap(), &[], 0, 300)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let parts = segment::collect_parts(&target);
+    assert_eq!(parts.len(), 1);
+    let streams = crate::process::background_async(ffmpeg::probe_binary().unwrap())
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&parts[0])
+        .output()
+        .await
+        .unwrap();
+    assert!(streams.status.success());
+    let streams = String::from_utf8(streams.stdout).unwrap();
+    assert!(
+        streams.contains("audio") && streams.contains("video"),
+        "{streams}"
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires ffmpeg"]
+async fn windows_recording_stop_flushes_the_live_segment_before_strict_decoding() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("clean.ts");
+    let generated = crate::process::background_async(ffmpeg::binary())
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=640x360:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440",
+            "-t",
+            "20",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-g",
+            "30",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&input)
+        .status()
+        .await
+        .unwrap();
+    assert!(generated.success());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/live.ts", listener.local_addr().unwrap());
+    let serve = tokio::spawn(async move {
+        let bytes = tokio::fs::read(input).await.unwrap();
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut headers = BufReader::new(&mut client).lines();
+        assert!(headers
+            .next_line()
+            .await
+            .unwrap()
+            .unwrap()
+            .starts_with("GET /live.ts "));
+        while headers
+            .next_line()
+            .await
+            .unwrap()
+            .is_some_and(|line| !line.is_empty())
+        {}
+        client.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).as_bytes()).await.unwrap();
+        for chunk in bytes.chunks(16 * 1024) {
+            if client.write_all(chunk).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(12)).await;
+        }
+    });
+    let output = dir.path().join("room.flv");
+    let mut child = build_command(&output, &url, &[], 0, 300)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let part = PathBuf::from(segment::part_name(&output, 0));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !part.metadata().is_ok_and(|meta| meta.len() >= 524_288) {
+            assert!(child.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut stop = WindowsRecordingStop::default();
+    stop.request(&mut child);
+    let status = tokio::time::timeout(Duration::from_secs(7), async {
+        loop {
+            if let Some(status) = stop.poll(&mut child) {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(status.success(), "FFmpeg did not flush normally: {status}");
+    serve.abort();
+    assert!(segment::merge(&output).await.unwrap() > 0);
+    for file in [part, output] {
+        let decoded = crate::process::background_async(ffmpeg::binary())
+            .args(["-v", "error", "-xerror", "-i"])
+            .arg(file)
+            .args(["-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            decoded.status.success(),
+            "{}",
+            String::from_utf8_lossy(&decoded.stderr)
+        );
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_recording_stop_reaps_a_process_that_ignores_the_request() {
+    let mut child = crate::process::background_async("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 30",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stop = WindowsRecordingStop::default();
+    stop.request(&mut child);
+    let deadline = stop.deadline;
+    stop.request(&mut child);
+    assert_eq!(stop.deadline, deadline);
+    assert!(stop.poll(&mut child).is_none());
+    let status = tokio::time::timeout(Duration::from_secs(7), async {
+        loop {
+            if let Some(status) = stop.poll(&mut child) {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!status.success());
+    assert!(Instant::now() >= deadline.unwrap());
+}
+
+#[tokio::test]
+async fn split_recovery_writes_only_the_reserved_clip_stem_even_for_empty_tracks() {
+    for first_has_events in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("room.ts");
+        let second = dir.path().join("room.clip01.ts");
+        let derived = dir.path().join("room.1.ts");
+        let foreign =
+            ["flv", "jsonl", "ass", "danmaku.profile.json"].map(|ext| derived.with_extension(ext));
+        for path in &foreign {
+            std::fs::write(path, b"other session").unwrap();
+        }
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        seed_recovery_session(&db, &first);
+        let master = first.with_extension("jsonl");
+        let events: &[u8] = if first_has_events {
+            b"{\"t\":300,\"c\":\"first\"}\n{\"t\":1300,\"c\":\"second\"}\n"
+        } else {
+            b"{\"t\":1300,\"c\":\"second\"}\n"
+        };
+        std::fs::write(&master, events).unwrap();
+        crate::postprocess::write_profile_sidecar(&master, &Default::default()).unwrap();
+        for path in [&first, &derived, &second] {
+            std::fs::write(path, b"rendered").unwrap();
+        }
+        let mut a = clip("s1", &first, 0, Some(1));
+        a.final_path = Some(derived.display().to_string());
+        let mut b = clip("s2", &second, 1, None);
+        b.final_path = Some(second.display().to_string());
+        let mut manifest = receipt(&first, vec![a, b]);
+        manifest.version = 3;
+        manifest.status = "finished".into();
+        manifest.writer_started_ms = Some(100_000);
+        manifest.danmaku_windows = vec![(0, 1000), (1000, 2000)];
+        let file = manifest_path(&first);
+        write_manifest(&file, &manifest).unwrap();
+        db.set_split_manifest("s1", file.to_str()).unwrap();
+        slice_recording_tracks(&manifest).unwrap();
+        recover_split_manifest(&db, &file, "s1", true)
+            .await
+            .unwrap();
+        assert!(!file.exists());
+        for path in foreign {
+            assert_eq!(std::fs::read(path).unwrap(), b"other session");
+        }
+        assert_eq!(master.is_file(), first_has_events);
+        let registered = db.get_session("s1").unwrap().unwrap();
+        assert_eq!(
+            registered.danmaku_path.as_deref(),
+            if first_has_events {
+                master.to_str()
+            } else {
+                None
+            }
+        );
+        assert_eq!(db.get_session("s2").unwrap().unwrap().danmaku_count, 1);
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn split_recovery_retries_unreadable_profile_before_removing_the_unique_original() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("room.ts");
+    let second = dir.path().join("room.clip01.ts");
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    seed_recovery_session(&db, &first);
+    let master = first.with_extension("jsonl");
+    let original_profile = crate::postprocess::danmaku_profile_path(&master);
+    let messages = b"{\"t\":1300,\"c\":\"second\"}\n";
+    std::fs::write(&master, messages).unwrap();
+    crate::postprocess::write_profile_sidecar(&master, &Default::default()).unwrap();
+    let original_bytes = std::fs::read(&original_profile).unwrap();
+    let handle = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&original_profile)
+        .unwrap();
+    for path in [&first, &second] {
+        std::fs::write(path, b"rendered").unwrap();
+    }
+    let mut a = clip("s1", &first, 0, Some(1));
+    a.final_path = Some(first.display().to_string());
+    let mut b = clip("s2", &second, 1, None);
+    b.final_path = Some(second.display().to_string());
+    let mut manifest = receipt(&first, vec![a, b]);
+    manifest.version = 3;
+    manifest.status = "finished".into();
+    manifest.writer_started_ms = Some(100_000);
+    manifest.danmaku_windows = vec![(0, 1000), (1000, 2000)];
+    let file = manifest_path(&first);
+    write_manifest(&file, &manifest).unwrap();
+    db.set_split_manifest("s1", file.to_str()).unwrap();
+    recover_split_manifest(&db, &file, "s1", true)
+        .await
+        .unwrap();
+    assert!(original_profile.is_file() && file.is_file());
+    assert_eq!(
+        std::fs::read(first.with_extension("split-src")).unwrap(),
+        messages
+    );
+    assert!(!second.with_extension("danmaku.profile.json").exists());
+    drop(handle);
+    recover_split_manifest(&db, &file, "s1", true)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(second.with_extension("danmaku.profile.json")).unwrap(),
+        original_bytes
+    );
+    assert_eq!(db.get_session("s2").unwrap().unwrap().danmaku_count, 1);
+    assert!(
+        !file.exists() && !first.with_extension("split-src").exists() && !original_profile.exists()
+    );
+}
+
+#[tokio::test]
+async fn interrupted_split_recovers_both_tracks_from_original_and_keeps_edited_ass() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("show.flv");
+    let second = dir.path().join("show.clip01.flv");
+    let db = Db::open(&dir.path().join("app.db")).unwrap();
+    seed_recovery_session(&db, &first);
+    let master = first.with_extension("jsonl");
+    let messages = b"{\"t\":120,\"c\":\"first\"}\n{\"t\":1300,\"c\":\"second\"}\n";
+    std::fs::write(&master, messages).unwrap();
+    crate::postprocess::write_profile_sidecar(&master, &Default::default()).unwrap();
+    for p in [&first, &second] {
+        std::fs::write(p, b"rendered clip").unwrap();
+    }
+    let mut a = clip("s1", &first, 0, Some(1));
+    a.final_path = Some(first.display().to_string());
+    let mut b = clip("s2", &second, 1, None);
+    b.final_path = Some(second.display().to_string());
+    let mut manifest = receipt(&first, vec![a, b]);
+    manifest.version = 3;
+    manifest.status = "finished".into();
+    manifest.writer_started_ms = Some(100_000);
+    manifest.danmaku_windows = vec![(0, 1000), (1000, 2000)];
+    let file = manifest_path(&first);
+    write_manifest(&file, &manifest).unwrap();
+    db.set_split_manifest("s1", file.to_str()).unwrap();
+    db.exec_batch_for_test(
+        "CREATE TRIGGER reject_second_track BEFORE UPDATE OF danmaku_path ON record_session
+                            WHEN NEW.id='s2' BEGIN SELECT RAISE(ABORT,'interrupt'); END;",
+    )
+    .unwrap();
+    recover_split_manifest(&db, &file, "s1", true)
+        .await
+        .unwrap();
+    assert!(file.is_file());
+    assert_eq!(
+        std::fs::read(first.with_extension("split-src")).unwrap(),
+        messages
+    );
+    assert!(std::fs::read_to_string(&master).unwrap().contains("first"));
+    assert!(!std::fs::read_to_string(&master).unwrap().contains("second"));
+    std::fs::write(first.with_extension("ass"), b"user edits").unwrap();
+    std::fs::write(second.with_extension("jsonl"), b"truncated").unwrap();
+    db.exec_batch_for_test("DROP TRIGGER reject_second_track")
+        .unwrap();
+    recover_split_manifest(&db, &file, "s1", true)
+        .await
+        .unwrap();
+    assert!(!file.exists() && !first.with_extension("split-src").exists());
+    assert_eq!(
+        std::fs::read(first.with_extension("ass")).unwrap(),
+        b"user edits"
+    );
+    assert!(second.with_extension("ass").is_file());
+    assert!(second.with_extension("danmaku.profile.json").is_file());
+    for (id, path, at) in [("s1", first, 120), ("s2", second, 300)] {
+        let row = db.get_session(id).unwrap().unwrap();
+        assert_eq!(row.danmaku_count, 1);
+        assert_eq!(
+            row.danmaku_path.as_deref(),
+            path.with_extension("jsonl").to_str()
+        );
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path.with_extension("jsonl")).unwrap()).unwrap();
+        assert_eq!(value["t"], at);
+    }
 }

@@ -781,7 +781,9 @@ pub fn sanitize_output_ext(raw: &str) -> String {
         .take(8)
         .collect::<String>()
         .to_ascii_lowercase();
-    if cleaned.is_empty() {
+    // Media published under these extensions could be mistaken for a recorder
+    // sidecar as soon as a split track, manifest, profile or PID marker is written.
+    if matches!(cleaned.as_str(), "" | "jsonl" | "ass" | "json" | "pid") {
         "mp4".into()
     } else {
         cleaned

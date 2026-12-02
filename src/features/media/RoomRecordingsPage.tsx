@@ -290,6 +290,8 @@ export default function RoomRecordingsPage({
 
   // —— 这个房间的录像 ——
   const [items, setItems] = useState<MediaItem[]>([]);
+  const [theaterGroup, setTheaterGroup] = useState<{ id: string; clips: MediaItem[] } | null>(null);
+  const [libraryRevision, setLibraryRevision] = useState(0);
   const [total, setTotal] = useState(0);
   // 已从服务端消费的片段数。点「+N」补组会往 items 里塞额外片段，
   // 不能用 items.length 当分页 offset，否则会跳过或重复后面的片段。
@@ -346,7 +348,8 @@ export default function RoomRecordingsPage({
   const [danmakuOn, setDanmakuOn] = useState(true);
   const [playPosition, setPlayPosition] = useState(0);
   /** 播放器 onPlay/onPause 回传，回放暂停时冻结 Canvas 动画。 */
-  const [videoPlaying, setVideoPlaying] = useState(true);
+  const [videoPlaying, setVideoPlaying] = useState(false);
+  const [seekRevision, setSeekRevision] = useState(0);
   const playPositionRef = useRef(0);
   playPositionRef.current = playPosition;
 
@@ -358,6 +361,7 @@ export default function RoomRecordingsPage({
   playingRef.current = playing;
   const theaterRef = useRef<HTMLDivElement | null>(null);
   const playingItemId = playing?.item.id;
+  const playingGroupId = playing ? playing.item.groupId || playing.item.id : undefined;
   // 离开页面或请求被后一次点击取代时，迟到的 mediaPlay 结果必须自己停掉，
   // 否则后端回放槽位会一直被占着（文档 196-12）。
   const mountedRef = useRef(true);
@@ -423,8 +427,10 @@ export default function RoomRecordingsPage({
         }
       })
       .finally(() => {
-        danmakuLoadingRef.current = false;
-        if (seq === danmakuSeqRef.current) setDanmakuLoading(false);
+        if (seq === danmakuSeqRef.current) {
+          danmakuLoadingRef.current = false;
+          setDanmakuLoading(false);
+        }
       });
   }, []);
 
@@ -513,6 +519,7 @@ export default function RoomRecordingsPage({
         });
         setLoadedRows((prev) => (offset > 0 ? prev + page.items.length : page.items.length));
         setTotal(page.total);
+        if (offset === 0) setLibraryRevision((revision) => revision + 1);
         return true;
       } catch (err) {
         notify.error(err);
@@ -527,12 +534,37 @@ export default function RoomRecordingsPage({
     [hostId, keyword, range, onlyDanmaku, sort, notify],
   );
 
-  // 分页只按片段返回，一场直播可能只出现在本页一部分；点“+N”补齐整组。
+  // 剧院导航覆盖整场，包括其他分页及不符合列表筛选的片段。
+  useEffect(() => {
+    if (!playingGroupId) {
+      setTheaterGroup(null);
+      return;
+    }
+    let disposed = false;
+    void mediaGroupClips(playingGroupId).then((clips) => {
+      if (disposed) return;
+      const ordered = [...clips].sort((a, b) => a.clipIndex - b.clipIndex || a.startedAt - b.startedAt);
+      setTheaterGroup({ id: playingGroupId, clips: ordered });
+      setPlaying((prev) => {
+        const fresh = prev && ordered.find((clip) => clip.id === prev.item.id);
+        return fresh && prev ? { ...prev, item: fresh } : prev;
+      });
+    }).catch(() => {
+      // 读组失败仍可通过已加载的片段导航；下次媒体库刷新会重试。
+    });
+    return () => { disposed = true; };
+  }, [playingGroupId, libraryRevision]);
+
+  // 无筛选时可以从卡片补齐整组；有筛选时只从筛选结果继续分页。
+  const filtered = Boolean(keyword || range || onlyDanmaku);
   const loadGroupClips = useCallback(
     async (group: MediaGroup) => {
+      if (filtered) return;
+      const seq = loadSeq.current;
       setGroupLoading(group.id);
       try {
         const clips = await mediaGroupClips(group.id);
+        if (seq !== loadSeq.current) return;
         const withThumbs = clips.map((clip) => ({
           ...clip,
           thumbnailUrl: clip.thumbnailUrl ?? thumbsRef.current[clip.id] ?? null,
@@ -545,10 +577,10 @@ export default function RoomRecordingsPage({
       } catch (err) {
         notify.error(err);
       } finally {
-        setGroupLoading(null);
+        setGroupLoading((current) => current === group.id ? null : current);
       }
     },
-    [notify],
+    [filtered, notify],
   );
 
   useEffect(() => {
@@ -688,10 +720,9 @@ export default function RoomRecordingsPage({
     });
   }, [items]);
 
-  // 剧院顶栏的片段导航：只在当前这一组已加载的片段之间走动。
-  const playGroup = playing
-    ? groups.find((group) => group.clips.some((clip) => clip.id === playing.item.id))
-    : undefined;
+  const playGroup = theaterGroup && theaterGroup.id === playingGroupId
+    ? theaterGroup
+    : groups.find((group) => group.id === playingGroupId);
   const playClipIndex = playGroup && playing
     ? playGroup.clips.findIndex((clip) => clip.id === playing.item.id)
     : -1;
@@ -707,12 +738,7 @@ export default function RoomRecordingsPage({
   }, [playing?.item.id]);
 
   const playingPostJob = playing ? postJobs[playing.item.id] : undefined;
-  // 烧录版把弹幕烧进画面；只有这个独立版本关闭 Canvas 叠加。
-  // 旧模型曾把 *.danmaku.mp4 写进 file_path 且 burn_path 为空：这里做一次
-  // 只读防御，避免旧开发库出现“视频内字幕 + Canvas 叠加”双份弹幕。
-  const legacyBurnedMain =
-    playing?.variant === "main" && /\.danmaku(?:\.\d+)?\.mp4$/i.test(playing.item.path);
-  const burnedVariant = playing?.variant === "burn" || legacyBurnedMain;
+  const burnedVariant = playing?.variant === "burn";
   const canRetryPost = Boolean(
     playing && (playing.item.postState === "failed" || playing.item.postState === "cancelled"),
   );
@@ -880,38 +906,8 @@ export default function RoomRecordingsPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hostId, burnDialogOpen]);
 
-  const refreshAll = async () => {
-    const ok = await loadFiles(0);
-    if (!ok) return false;
-    const current = playingRef.current;
-    if (!current) return true;
-    // 列表刷新只取前 60 条；正在播第 61 条以后的录像时，必须单独补回
-    // 当前分组，否则播放器里的 hasBurn/burnState 和片段切换栏会失联。
-    try {
-      const clips = await mediaGroupClips(current.item.groupId || current.item.id);
-      const withThumbs = clips.map((clip) => ({
-        ...clip,
-        thumbnailUrl: clip.thumbnailUrl ?? thumbsRef.current[clip.id] ?? null,
-      }));
-      setItems((prev) => {
-        const byId = new Map(prev.map((item) => [item.id, item]));
-        for (const clip of withThumbs) byId.set(clip.id, clip);
-        return Array.from(byId.values());
-      });
-      const fresh = withThumbs.find((clip) => clip.id === current.item.id);
-      if (fresh) {
-        setPlaying((prev) =>
-          prev && prev.item.id === fresh.id ? { ...prev, item: fresh } : prev,
-        );
-      }
-    } catch {
-      // 当前分组补拉失败不应让整页刷新报错；下一次刷新会再试。
-    }
-    return true;
-  };
-
   const refreshView = async () => {
-    if (await refreshAll()) notify.success(t("media.refreshed"));
+    if (await loadFiles(0)) notify.success(t("media.refreshed"));
   };
 
   const openBurn = (item: MediaItem) => {
@@ -992,13 +988,13 @@ export default function RoomRecordingsPage({
         const result = await sessionBurnDanmaku(item.id, burnOptions);
         await applyBurnSuccess(item, result);
       } else {
-        await sessionExportDanmaku(item.id);
-        notify.success(t("media.exportOne"));
+        const result = await sessionExportDanmaku(item.id);
+        notify.success(t("media.exportOne", { path: result.path }));
       }
-      await refreshAll();
+      await loadFiles(0);
     } catch (err) {
       notify.error(err, t("media.postFailed"));
-      await refreshAll();
+      await loadFiles(0);
     } finally {
       setBusy(null);
     }
@@ -1011,10 +1007,10 @@ export default function RoomRecordingsPage({
     try {
       const result = await postRetry(item.id);
       notify.success(t("media.retryDone", { size: formatSize(result.size) }));
-      await refreshAll();
+      await loadFiles(0);
     } catch (err) {
       notify.error(err, t("media.postFailed"));
-      await refreshAll();
+      await loadFiles(0);
     } finally {
       setBusy(null);
     }
@@ -1027,10 +1023,10 @@ export default function RoomRecordingsPage({
     try {
       const result = await sessionBurnRetry(item.id);
       await applyBurnSuccess(item, result);
-      await refreshAll();
+      await loadFiles(0);
     } catch (err) {
       notify.error(err, t("media.burnFailed"));
-      await refreshAll();
+      await loadFiles(0);
     } finally {
       setBusy(null);
     }
@@ -1064,7 +1060,7 @@ export default function RoomRecordingsPage({
         prev && prev.item.id === item.id ? { ...prev, item: updated } : prev,
       );
       notify.success(t("media.sourceDeleteDone"));
-      await refreshAll();
+      await loadFiles(0);
     } catch (err) {
       notify.error(err);
     } finally {
@@ -1077,9 +1073,9 @@ export default function RoomRecordingsPage({
     setBusy(item.id);
     try {
       // 片段不是独立录像：只删其中一段会让整场缺号。抽屉里的删除也按整场处理。
-      const owner = groups.find((group) => group.clips.some((clip) => clip.id === item.id));
-      const groupId = owner?.id ?? item.groupId ?? item.id;
-      const deleteFile = owner?.hasFile ?? item.hasFile;
+      const groupId = item.groupId || item.id;
+      const clips = theaterGroup?.id === groupId ? theaterGroup.clips : await mediaGroupClips(groupId);
+      const deleteFile = item.hasFile || clips.some((clip) => clip.hasFile);
       if (
         playing &&
         (playing.item.id === item.id || (playing.item.groupId || playing.item.id) === groupId)
@@ -1087,12 +1083,12 @@ export default function RoomRecordingsPage({
         await closePlay();
       }
       await mediaDeleteGroup(groupId, deleteFile);
-      notify.success(t("media.deletedBatch", { n: owner?.clipCount ?? item.clipCount ?? 1 }));
-      await refreshAll();
+      notify.success(t("media.deletedBatch", { n: clips.length || item.clipCount || 1 }));
+      await loadFiles(0);
     } catch (err) {
       notify.error(err);
       // 整场删除是逐段进行的：某一段失败时前面可能已经删掉，重拉一次避免列表残留。
-      await refreshAll();
+      await loadFiles(0);
     } finally {
       setBusy(null);
     }
@@ -1118,10 +1114,15 @@ export default function RoomRecordingsPage({
       }
       const result = await sessionsMerge(ordered.map((clip) => clip.id));
       const size = formatSize(result.size);
-      notify.success(result.shortfallMs != null
+      const completed = result.shortfallMs != null
         ? t("media.mergeDoneShort", { size, seconds: result.shortfallMs / 1000 })
-        : t("media.mergeDone", { size }));
-      await refreshAll();
+        : t("media.mergeDone", { size });
+      if (result.warning) {
+        notify.warning(result.warning, completed + " · " + t("media.mergeChatWarning"));
+      } else {
+        notify.success(completed);
+      }
+      await loadFiles(0);
     } catch (err) {
       notify.error(err, t("media.mergeFailed"));
     } finally {
@@ -1436,7 +1437,7 @@ export default function RoomRecordingsPage({
                             {clip.clipIndex + 1}
                           </button>
                         ))}
-                        {missingClips > 0 ? (
+                        {missingClips > 0 && !filtered ? (
                           <button
                             type="button"
                             disabled={groupLoading === group.id}
@@ -1547,7 +1548,7 @@ export default function RoomRecordingsPage({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
-                  {playGroup && playGroup.clips.length > 1 ? (
+                  {playGroup && playClipIndex >= 0 && playGroup.clips.length > 1 ? (
                     <div className="mr-1 flex h-8 items-center rounded-[7px] border border-white/10 bg-white/[0.06]">
                       <button
                         type="button"
@@ -1622,11 +1623,12 @@ export default function RoomRecordingsPage({
                     onFatal={(detail) => notify.error(detail, t("media.playFailed"))}
                     durationMs={playing.item.durationMs}
                     startMs={playing.playback.startMs}
-                    leadMs={playing.playback.leadMs}
+                    windowMs={playing.playback.windowMs}
                     startAtSec={playing.playback.offsetMs / 1000}
                     onSeek={(positionMs) => void seekTo(playing.item, positionMs)}
                     onPositionChange={setPlayPosition}
                     onPlayingChange={setVideoPlaying}
+                    onSeeked={() => setSeekRevision((value) => value + 1)}
                     hotkeys
                     danmakuEnabled={
                       !burnedVariant &&
@@ -1640,13 +1642,16 @@ export default function RoomRecordingsPage({
                         : undefined
                     }
                     overlay={
-                      danmakuTrack ? (
+                      danmakuTrack ? (readPositionMs) => (
                         <div className="pointer-events-none absolute inset-0">
                           <DanmakuCanvas
                             key={`${playing.item.id}:${playing.variant}`}
                             enabled={!burnedVariant && danmakuOn}
                             messages={danmakuTrack}
                             positionMs={playPosition}
+                            readPositionMs={readPositionMs}
+                            seekRevision={seekRevision}
+                            windowBounds={danmakuWindow ?? undefined}
                             paused={!videoPlaying}
                           />
                         </div>

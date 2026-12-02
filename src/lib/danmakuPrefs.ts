@@ -6,6 +6,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import {
+  describeError,
   danmakuProfileGet,
   danmakuProfileSave,
   isTauri,
@@ -128,9 +129,10 @@ type Store = DanmakuPrefs & {
   hasOverride: boolean;
   /** 是否已经从数据库读过全局默认。 */
   ready: boolean;
+  saveError: string | null;
   /** 播放器面板：写临时覆盖。 */
   set: (patch: Partial<DanmakuPrefs>) => void;
-  /** 设置页：写全局默认并落库（防抖）。 */
+  /** 设置页：写全局默认并按编辑顺序落库。 */
   setGlobal: (patch: Partial<DanmakuPrefs>) => void;
   /** 丢弃当前观看页的临时覆盖。 */
   resetOverride: () => void;
@@ -138,23 +140,25 @@ type Store = DanmakuPrefs & {
   resetGlobal: () => void;
   /** 用数据库/外部快照替换全局默认。 */
   hydrateGlobal: (profile: Partial<DanmakuPrefs>) => void;
-  /** 启动时从数据库 hydrate；首次运行把 localStorage 旧值迁到数据库。 */
+  /** 启动时加载数据库中的全局外观。 */
   loadGlobal: () => Promise<void>;
 };
 
-let saveTimer: ReturnType<typeof setTimeout> | undefined;
-// loadGlobal 是异步的；如果用户在它返回前已经改过全局值，不能被旧快照覆盖。
-let globalEditedBeforeLoad = false;
+// 串行写库；排在慢写入之后的中间草稿可以跳过，只落最新的一次。
+let saveVersion = 0;
+let saving = Promise.resolve();
 
-function scheduleGlobalSave(profile: DanmakuPrefs) {
+function saveGlobal(profile: DanmakuPrefs, failed: (error: string) => void) {
+  const version = ++saveVersion;
   if (!isTauri()) return;
-  if (saveTimer !== undefined) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    saveTimer = undefined;
-    void danmakuProfileSave(profile as DanmakuProfileBinding).catch((err) => {
-      console.warn("保存弹幕外观默认值失败", err);
-    });
-  }, 240);
+  saving = saving.then(async () => {
+    if (version !== saveVersion) return;
+    try {
+      await danmakuProfileSave(profile as DanmakuProfileBinding);
+    } catch (err) {
+      if (version === saveVersion) failed(describeError(err));
+    }
+  });
 }
 
 export const useDanmakuPrefs = create<Store>()(
@@ -165,23 +169,22 @@ export const useDanmakuPrefs = create<Store>()(
       override: {},
       hasOverride: false,
       ready: false,
+      saveError: null,
       set: (patch) =>
         set((state) => {
           const override = { ...state.override, ...sanitizePrefs(patch) };
           return derive(state.global, override);
         }),
       setGlobal: (patch) => {
-        globalEditedBeforeLoad = true;
         const global = fullPrefs({ ...get().global, ...sanitizePrefs(patch) });
-        set((state) => ({ ...derive(global, {}), ready: state.ready }));
-        scheduleGlobalSave(global);
+        set({ ...derive(global, {}), saveError: null });
+        saveGlobal(global, (saveError) => set({ saveError }));
       },
       resetOverride: () => set((state) => derive(state.global, {})),
       resetGlobal: () => {
-        globalEditedBeforeLoad = true;
         const global = { ...DEFAULT_PREFS };
-        set((state) => ({ ...derive(global, {}), ready: state.ready }));
-        scheduleGlobalSave(global);
+        set({ ...derive(global, {}), saveError: null });
+        saveGlobal(global, (saveError) => set({ saveError }));
       },
       hydrateGlobal: (profile) => {
         const global = fullPrefs(profile);
@@ -195,20 +198,12 @@ export const useDanmakuPrefs = create<Store>()(
         }
         try {
           const stored = await danmakuProfileGet();
-          if (globalEditedBeforeLoad) {
+          if (saveVersion > 0) {
             set({ ready: true });
             return;
           }
-          if (stored) {
-            const global = fullPrefs(stored as Partial<DanmakuPrefs>);
-            set((state) => ({ ...derive(global, state.override), ready: true }));
-            return;
-          }
-          // 首次运行：把 localStorage 里的旧全局值迁移到数据库。
-          const migrated = await danmakuProfileSave(
-            get().global as DanmakuProfileBinding,
-          );
-          const global = fullPrefs(migrated as Partial<DanmakuPrefs>);
+          // 空库与录制进程读取同一套内置默认值，无需再写一遍。
+          const global = fullPrefs((stored ?? DEFAULT_PREFS) as Partial<DanmakuPrefs>);
           set((state) => ({ ...derive(global, state.override), ready: true }));
         } catch (err) {
           console.warn("读取弹幕外观默认值失败，继续使用本地缓存", err);

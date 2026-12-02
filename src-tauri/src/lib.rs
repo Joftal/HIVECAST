@@ -9,6 +9,7 @@ mod disk;
 mod douyin_auth;
 mod douyin_ws;
 mod douyu_auth;
+mod emote_frames;
 mod error;
 mod ffmpeg;
 mod filename;
@@ -328,10 +329,24 @@ pub fn run() {
 
             let target = window.clone();
             window.on_window_event(move |event| match event {
-                // 一律先拦下：是隐藏还是退出由设置与任务表决定。
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
-                    crate::lifecycle::on_close_requested(target.app_handle(), tray_ready);
+                    // An external WM_CLOSE may also close Tauri's event window.
+                    // Return from the native callback and drain our work before requesting exit.
+                    #[cfg(target_os = "windows")]
+                    {
+                        let app = target.app_handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            if crate::lifecycle::should_quit_on_close(&app, tray_ready) {
+                                drain_app_tasks(&app).await;
+                                crate::lifecycle::quit_now(&app);
+                            }
+                        });
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    if crate::lifecycle::should_quit_on_close(target.app_handle(), tray_ready) {
+                        crate::lifecycle::quit_now(target.app_handle());
+                    }
                 }
                 tauri::WindowEvent::Resized(_)
                 | tauri::WindowEvent::Moved(_)
@@ -358,11 +373,7 @@ pub fn run() {
                     };
                     term.recv().await;
                     tracing::info!("收到 SIGTERM，开始收尾");
-                    let state = handle.state::<AppState>();
-                    state.recorder.shutdown_all(&handle).await;
-                    state.view.shutdown_all(&handle).await;
-                    state.danmaku.shutdown_all();
-                    crate::post::shutdown().await;
+                    drain_app_tasks(&handle).await;
                     // 走统一出口：置上 force 标记，避免 ExitRequested 再把退出拦下来。
                     crate::lifecycle::quit_now(&handle);
                 });
@@ -416,6 +427,7 @@ pub fn run() {
             commands::room_merge_sessions,
             commands::sessions_merge,
             commands::settings_get,
+            emote_frames::danmaku_emote_frames,
             commands::danmaku_profile_get,
             commands::danmaku_profile_save,
             commands::settings_update,
@@ -506,18 +518,29 @@ pub fn run() {
             // macOS Dock 退出 / terminate() 等路径可能直接触发 RunEvent::Exit 而不经过 ExitRequested，
             // 在此再做一次幂等补写，确保防抖期内或临时写库失败后的窗口几何不丢失。
             crate::window_state::flush_now(handle);
-            if let Some(state) = handle.try_state::<AppState>() {
-                tauri::async_runtime::block_on(async {
-                    state.local.stop_all().await;
-                    state.recorder.shutdown_all(handle).await;
-                    state.view.shutdown_all(handle).await;
-                    state.danmaku.shutdown_all();
-                    // 兜底：非 close_quit_now 的退出路径（系统注销等）也要取消后处理并清临时文件。
-                    crate::post::shutdown().await;
-                });
-            }
+            tauri::async_runtime::block_on(drain_app_tasks(handle));
             logging::shutdown();
             tracing::info!("应用退出收尾完成");
         }
     });
+}
+
+async fn drain_app_tasks(app: &tauri::AppHandle) {
+    static DRAINED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+    DRAINED
+        .get_or_init(|| async {
+            if let Some(state) = app.try_state::<AppState>() {
+                state.recorder.begin_shutdown();
+                state.local.stop_all().await;
+                state.recorder.shutdown_all(app).await;
+                state.view.shutdown_all(app).await;
+                state.danmaku.shutdown_all();
+                crate::post::shutdown().await;
+                // A preflight can already have been admitted without a Jobs row yet.
+                // Once existing commands release their guards all media writes are finished.
+                let _commands = state.media_commands.write().await;
+                tracing::info!("退出前后台任务已收尾");
+            }
+        })
+        .await;
 }
