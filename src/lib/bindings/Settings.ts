@@ -160,6 +160,10 @@ logRetentionDays: number,
  */
 recordDanmaku: boolean,
 /**
+ * 正常录制结束后是否自动导出同名 ASS；已有字幕不覆盖
+ */
+recordDanmakuAutoAss: boolean,
+/**
  * 录像弹幕是否保存礼物事件
  */
 recordDanmakuGift: boolean,

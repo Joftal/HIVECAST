@@ -192,6 +192,7 @@ const SEARCH_INDEX: SearchEntry[] = [
   { page: "record", id: "set-split-size", titleKey: "settings.splitMaxSize", descKey: "settings.splitMaxSizeHint", extra: "分割 大小 体积 size split" },
   { page: "record", id: "set-view-quality", titleKey: "settings.viewQuality", descKey: "settings.viewQualityHint", extra: "观看 画质 quality qn view" },
   { page: "danmaku", id: "set-danmaku-master", titleKey: "settings.danmakuRecord", descKey: "settings.danmakuRecordHint", extra: "弹幕 录制 danmaku record chat" },
+  { page: "danmaku", id: "set-danmaku-auto-ass", titleKey: "settings.danmakuAutoAss", descKey: "settings.danmakuAutoAssHint", extra: "弹幕 ASS 字幕 自动导出 subtitle auto export" },
   { page: "danmaku", id: "set-danmaku-gift", titleKey: "settings.danmakuGift", descKey: "settings.danmakuGiftHint", extra: "礼物 gift 辣条 免费 连击" },
   { page: "danmaku", id: "set-danmaku-super-chat", titleKey: "settings.danmakuSuperChat", descKey: "settings.danmakuSuperChatHint", extra: "醒目留言 sc super chat 付费" },
   { page: "danmaku", id: "set-danmaku-guard", titleKey: "settings.danmakuGuard", descKey: "settings.danmakuGuardHint", extra: "舰长 提督 总督 guard 上舰" },
@@ -776,6 +777,19 @@ export default function SettingsView({
                 checked={settings.recordDanmaku}
                 onChange={(next) => patch({ recordDanmaku: next })}
                 label={t("settings.danmakuRecord")}
+              />
+            </Row>
+            <Row
+              id="set-danmaku-auto-ass"
+              focus={focusId === "set-danmaku-auto-ass"}
+              title={t("settings.danmakuAutoAss")}
+              tip={t("settings.danmakuAutoAssHint")}
+            >
+              <Switch
+                checked={settings.recordDanmakuAutoAss}
+                onChange={(next) => patch({ recordDanmakuAutoAss: next })}
+                disabled={eventsDisabled}
+                label={t("settings.danmakuAutoAss")}
               />
             </Row>
           </Section>

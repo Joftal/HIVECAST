@@ -5,7 +5,7 @@
  */
 export type MediaFile = { sessionId: string, path: string,
 /**
- * main | source | derived
+ * main | source | burn | derived
  */
 role: string, size: number,
 /**

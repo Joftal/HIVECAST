@@ -1000,6 +1000,8 @@ pub struct Settings {
     pub log_retention_days: u32,
     /// 录像是否保存弹幕（关闭后不生成 JSONL/ASS，观看端实时弹幕不受影响）
     pub record_danmaku: bool,
+    /// 正常录制结束后是否自动导出同名 ASS；已有字幕不覆盖
+    pub record_danmaku_auto_ass: bool,
     /// 录像弹幕是否保存礼物事件
     pub record_danmaku_gift: bool,
     /// 录像弹幕是否保存醒目留言（B 站 SC）

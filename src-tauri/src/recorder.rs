@@ -234,6 +234,8 @@ struct Active {
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     /// 开录时快照的后处理配置：中途改设置只影响新会话。
     post: crate::post::PostConfig,
+    /// 开录时快照：正常收尾后是否自动导出同名 ASS。
+    auto_ass: bool,
     /// 单房间通知覆盖，开录时解析成最终布尔值。
     notify_live: bool,
     notify_error: bool,
@@ -1292,6 +1294,7 @@ impl Recorder {
             title_checked: Instant::now(),
             stderr_tail,
             post,
+            auto_ass: settings.record_danmaku_auto_ass,
             notify_live: room.notify_live.unwrap_or(true),
             notify_error: room.notify_error.unwrap_or(true),
         };
@@ -2408,6 +2411,34 @@ impl Recorder {
         }
     }
 
+    /// 正常收尾后按需自动导出 ASS。
+    ///
+    /// 使用 no-clobber 发布：同名 `.ass` 已存在时直接跳过，绝不覆盖用户手动编辑的字幕。
+    /// 单条生成失败只记日志，不影响已经完成的录像。
+    fn auto_export_ass_files(paths: Vec<(PathBuf, i64)>) {
+        for (jsonl, count) in paths {
+            if count <= 0 || !jsonl.is_file() {
+                continue;
+            }
+            match crate::postprocess::write_danmaku_ass(&jsonl, true) {
+                Ok(result) => tracing::info!(
+                    file = %result.path,
+                    count,
+                    bytes = result.size,
+                    "录制收尾自动导出 ASS"
+                ),
+                Err(AppError::Io(err)) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    tracing::debug!(file = %jsonl.display(), "ASS 已存在，跳过自动导出");
+                }
+                Err(err) => tracing::warn!(
+                    file = %jsonl.display(),
+                    %err,
+                    "自动导出 ASS 失败，保留录像与 JSONL"
+                ),
+            }
+        }
+    }
+
     async fn finalize(
         self: &Arc<Self>,
         app: &AppHandle,
@@ -3112,8 +3143,33 @@ impl Recorder {
             }
         }
 
-        // 弹幕存档（.jsonl）随录随写；ASS 只在用户点击「导出 ASS」或烧录时按需生成，
-        // 收尾不再自动写同名 .ass，避免覆盖用户手动编辑的字幕。
+        // 弹幕存档（.jsonl）随录随写；ASS 默认按需生成。开启「录制完成后自动导出 ASS」
+        // 时，只在本场正常收尾、历史全部落库、且确有弹幕时后台补一份同名 ASS。
+        // no-clobber：已有 .ass（尤其是用户手动编辑的字幕）不会被覆盖。
+        if active.auto_ass && final_status == "finished" && history_ok {
+            let targets: Vec<(PathBuf, i64)> = if rendered.len() > 1 {
+                clip_danmaku
+                    .iter()
+                    .filter_map(|entry| {
+                        entry
+                            .as_ref()
+                            .map(|(path, count)| (PathBuf::from(path), *count))
+                    })
+                    .collect()
+            } else {
+                danmaku_path
+                    .as_ref()
+                    .map(|path| (PathBuf::from(path), danmaku_count))
+                    .into_iter()
+                    .collect()
+            };
+            if !targets.is_empty() {
+                // 长录像的 ASS 可能很大：放到 blocking 线程，不拖住收尾与下一场开录。
+                drop(tokio::task::spawn_blocking(move || {
+                    Self::auto_export_ass_files(targets)
+                }));
+            }
+        }
         if final_status == "finished" && history_ok {
             post_job.progress(98, "thumbnail", Some("生成封面缩略图"));
             self.queue_thumb(app, &active.recording.session_id);
@@ -6411,5 +6467,38 @@ mod tests {
         assert!(!recorder.confirm_offline("r1"));
         recorder.clear_offline("r1");
         assert!(!recorder.confirm_offline("r1"));
+    }
+
+    #[test]
+    fn auto_export_ass_never_overwrites_existing_file() {
+        let dir = std::env::temp_dir().join(format!("hivecast-auto-ass-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jsonl = dir.join("clip.jsonl");
+        std::fs::write(
+            &jsonl,
+            r#"{"t":1000,"k":"chat","c":"自动导出测试","col":16777215}"#.to_string() + "\n",
+        )
+        .unwrap();
+
+        Recorder::auto_export_ass_files(vec![(jsonl.clone(), 1)]);
+        let ass = jsonl.with_extension("ass");
+        assert!(ass.is_file(), "开启开关后应生成同名 ASS");
+
+        // 模拟用户手动编辑字幕；再次自动导出必须原样保留。
+        std::fs::write(&ass, "user edited subtitle\n").unwrap();
+        Recorder::auto_export_ass_files(vec![(jsonl.clone(), 1)]);
+        assert_eq!(
+            std::fs::read_to_string(&ass).unwrap(),
+            "user edited subtitle\n",
+            "自动导出不能覆盖已有 ASS"
+        );
+
+        // 0 条弹幕不生成；缺失 JSONL 也不报错。
+        let empty = dir.join("empty.jsonl");
+        std::fs::write(&empty, "").unwrap();
+        Recorder::auto_export_ass_files(vec![(empty.clone(), 0)]);
+        assert!(!empty.with_extension("ass").exists());
+        Recorder::auto_export_ass_files(vec![(dir.join("missing.jsonl"), 10)]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -84,6 +84,7 @@ pub const KEY_LOG_DIR: &str = "log.dir";
 /// 日志保留天数；0 = 不按天清理（当天日志仍按 16 MiB 续段，不设总量上限）。
 pub const KEY_LOG_RETENTION_DAYS: &str = "log.retention_days";
 const KEY_RECORD_DANMAKU: &str = "record.danmaku";
+const KEY_RECORD_DANMAKU_AUTO_ASS: &str = "record.danmaku_auto_ass";
 const KEY_RECORD_DANMAKU_GIFT: &str = "record.danmaku_gift";
 const KEY_RECORD_DANMAKU_SUPER_CHAT: &str = "record.danmaku_super_chat";
 const KEY_RECORD_DANMAKU_GUARD: &str = "record.danmaku_guard";
@@ -165,6 +166,7 @@ fn base_defaults() -> Settings {
         log_dir: String::new(),
         log_retention_days: 7,
         record_danmaku: true,
+        record_danmaku_auto_ass: false,
         record_danmaku_gift: true,
         record_danmaku_super_chat: true,
         record_danmaku_guard: true,
@@ -356,6 +358,9 @@ pub fn load(db: &Db) -> Settings {
     }
     if let Some(value) = read(KEY_RECORD_DANMAKU).and_then(|v| parse_bool(&v)) {
         settings.record_danmaku = value;
+    }
+    if let Some(value) = read(KEY_RECORD_DANMAKU_AUTO_ASS).and_then(|v| parse_bool(&v)) {
+        settings.record_danmaku_auto_ass = value;
     }
     if let Some(value) = read(KEY_RECORD_DANMAKU_GIFT).and_then(|v| parse_bool(&v)) {
         settings.record_danmaku_gift = value;
@@ -630,6 +635,10 @@ pub fn save(db: &Db, input: &Settings) -> Result<Settings, AppError> {
         ),
         (KEY_RECORD_DANMAKU, settings.record_danmaku.to_string()),
         (
+            KEY_RECORD_DANMAKU_AUTO_ASS,
+            settings.record_danmaku_auto_ass.to_string(),
+        ),
+        (
             KEY_RECORD_DANMAKU_GIFT,
             settings.record_danmaku_gift.to_string(),
         ),
@@ -891,6 +900,10 @@ mod tests {
 
         let loaded = load(&db);
         assert!(loaded.record_danmaku, "旧库缺少弹幕键时应保持现状（开启）");
+        assert!(
+            !loaded.record_danmaku_auto_ass,
+            "旧库缺少自动 ASS 键时默认关闭"
+        );
         assert!(loaded.record_danmaku_gift);
         assert!(loaded.record_danmaku_super_chat);
         assert!(loaded.record_danmaku_guard);
@@ -1012,6 +1025,7 @@ mod tests {
                 close_action: CLOSE_QUIT.into(),
                 prevent_sleep: true,
                 record_danmaku: false,
+                record_danmaku_auto_ass: true,
                 record_danmaku_gift: false,
                 record_danmaku_super_chat: true,
                 record_danmaku_guard: false,
@@ -1060,6 +1074,10 @@ mod tests {
         assert_eq!(loaded.close_action, CLOSE_QUIT, "关闭行为应落库并回读");
         assert!(loaded.prevent_sleep, "防休眠开关应落库并回读");
         assert!(!loaded.record_danmaku, "弹幕总开关应原样保存");
+        assert!(
+            loaded.record_danmaku_auto_ass,
+            "自动导出 ASS 开关应原样保存"
+        );
         assert!(!loaded.record_danmaku_gift);
         assert!(loaded.record_danmaku_super_chat);
         assert!(!loaded.record_danmaku_guard);
