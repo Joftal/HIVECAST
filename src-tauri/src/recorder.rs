@@ -2411,6 +2411,42 @@ impl Recorder {
         }
     }
 
+    /// 正常收尾后要自动导出 ASS 的 JSONL 列表。
+    ///
+    /// 只有开关打开、状态为 finished、历史全部落库时才返回；分割录像逐片段返回，
+    /// 单片段使用整场 JSONL。0 条弹幕的片段直接过滤掉。
+    fn auto_ass_targets(
+        enabled: bool,
+        final_status: &str,
+        history_ok: bool,
+        clip_danmaku: &[Option<(String, i64)>],
+        danmaku_path: Option<&str>,
+        danmaku_count: i64,
+    ) -> Vec<(PathBuf, i64)> {
+        if !enabled || final_status != "finished" || !history_ok {
+            return Vec::new();
+        }
+        let targets: Vec<(PathBuf, i64)> = if clip_danmaku.len() > 1 {
+            clip_danmaku
+                .iter()
+                .filter_map(|entry| {
+                    entry
+                        .as_ref()
+                        .map(|(path, count)| (PathBuf::from(path), *count))
+                })
+                .collect()
+        } else {
+            danmaku_path
+                .map(|path| (PathBuf::from(path), danmaku_count))
+                .into_iter()
+                .collect()
+        };
+        targets
+            .into_iter()
+            .filter(|(_, count)| *count > 0)
+            .collect()
+    }
+
     /// 正常收尾后按需自动导出 ASS。
     ///
     /// 使用 no-clobber 发布：同名 `.ass` 已存在时直接跳过，绝不覆盖用户手动编辑的字幕。
@@ -3147,22 +3183,14 @@ impl Recorder {
         // 时，只在本场正常收尾、历史全部落库、且确有弹幕时后台补一份同名 ASS。
         // no-clobber：已有 .ass（尤其是用户手动编辑的字幕）不会被覆盖。
         if active.auto_ass && final_status == "finished" && history_ok {
-            let targets: Vec<(PathBuf, i64)> = if rendered.len() > 1 {
-                clip_danmaku
-                    .iter()
-                    .filter_map(|entry| {
-                        entry
-                            .as_ref()
-                            .map(|(path, count)| (PathBuf::from(path), *count))
-                    })
-                    .collect()
-            } else {
-                danmaku_path
-                    .as_ref()
-                    .map(|path| (PathBuf::from(path), danmaku_count))
-                    .into_iter()
-                    .collect()
-            };
+            let targets = Self::auto_ass_targets(
+                active.auto_ass,
+                final_status,
+                history_ok,
+                &clip_danmaku,
+                danmaku_path.as_deref(),
+                danmaku_count,
+            );
             if !targets.is_empty() {
                 // 长录像的 ASS 可能很大：放到 blocking 线程，不拖住收尾与下一场开录。
                 drop(tokio::task::spawn_blocking(move || {
@@ -6467,6 +6495,88 @@ mod tests {
         assert!(!recorder.confirm_offline("r1"));
         recorder.clear_offline("r1");
         assert!(!recorder.confirm_offline("r1"));
+    }
+
+    #[test]
+    fn auto_ass_targets_require_finished_history_and_nonzero_count() {
+        let clips = vec![
+            Some(("a.jsonl".to_string(), 3)),
+            None,
+            Some(("b.jsonl".to_string(), 0)),
+            Some(("c.jsonl".to_string(), 5)),
+        ];
+        assert!(Recorder::auto_ass_targets(
+            false,
+            "finished",
+            true,
+            &clips,
+            Some("master.jsonl"),
+            10
+        )
+        .is_empty());
+        assert!(
+            Recorder::auto_ass_targets(true, "failed", true, &clips, Some("master.jsonl"), 10)
+                .is_empty()
+        );
+        assert!(Recorder::auto_ass_targets(
+            true,
+            "finished",
+            false,
+            &clips,
+            Some("master.jsonl"),
+            10
+        )
+        .is_empty());
+
+        assert_eq!(
+            Recorder::auto_ass_targets(true, "finished", true, &clips, Some("master.jsonl"), 10),
+            vec![(PathBuf::from("a.jsonl"), 3), (PathBuf::from("c.jsonl"), 5)],
+            "分割录像只导出有弹幕的片段"
+        );
+        assert!(Recorder::auto_ass_targets(
+            true,
+            "finished",
+            true,
+            &[None],
+            Some("master.jsonl"),
+            0
+        )
+        .is_empty());
+        assert_eq!(
+            Recorder::auto_ass_targets(true, "finished", true, &[None], Some("master.jsonl"), 7),
+            vec![(PathBuf::from("master.jsonl"), 7)]
+        );
+    }
+
+    #[test]
+    fn auto_export_ass_handles_multiple_clips_and_keeps_existing() {
+        let dir =
+            std::env::temp_dir().join(format!("hivecast-auto-ass-multi-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("clip0.jsonl");
+        let second = dir.join("clip1.jsonl");
+        for (path, text) in [(&first, "第一条"), (&second, "第二条")] {
+            std::fs::write(
+                path,
+                format!(r#"{{"t":1000,"k":"chat","c":"{text}","col":16777215}}"#) + "\n",
+            )
+            .unwrap();
+        }
+        let first_ass = first.with_extension("ass");
+        std::fs::write(&first_ass, "user edited clip0\n").unwrap();
+
+        Recorder::auto_export_ass_files(vec![(first.clone(), 1), (second.clone(), 1)]);
+
+        assert_eq!(
+            std::fs::read_to_string(&first_ass).unwrap(),
+            "user edited clip0\n",
+            "已有片段字幕不能被覆盖"
+        );
+        assert!(
+            second.with_extension("ass").is_file(),
+            "其它片段仍应正常生成"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
