@@ -9,8 +9,8 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use hivecast_ipc::{
-    DouyinFollow, MediaFile, MediaItem, PlatformCount, QualitySegment, RecordSession, RemovedRoom,
-    RoomRecord, SessionSummary, TaskRecord,
+    BurnOptions, DouyinFollow, MediaFile, MediaItem, PlatformCount, QualitySegment, RecordSession,
+    RemovedRoom, RoomRecord, SessionSummary, TaskRecord,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS douyin_follow (
 CREATE INDEX IF NOT EXISTS idx_douyin_follow_pending
     ON douyin_follow (promoted_room_id, last_checked_at);
 
-CREATE TABLE IF NOT EXISTS record_session (\n    id TEXT PRIMARY KEY,\n    room_id TEXT NOT NULL REFERENCES room(id) ON DELETE CASCADE,\n    started_at INTEGER NOT NULL,\n    ended_at INTEGER,\n    status TEXT NOT NULL,\n    reason TEXT,\n    file_path TEXT,\n    file_size INTEGER NOT NULL DEFAULT 0,\n    duration_ms INTEGER NOT NULL DEFAULT 0,\n    quality TEXT,\n    line TEXT,\n    error TEXT,\n    danmaku_path TEXT,\n    danmaku_count INTEGER NOT NULL DEFAULT 0,\n    -- 分割录制：同一场直播的片段共享 group_id，clip_index 从 0 递增\n    group_id TEXT,\n    clip_index INTEGER NOT NULL DEFAULT 0,\n    split_reason TEXT,\n    split_manifest TEXT,\n    -- 后处理：源封装母带 + 派生文件。source_deleted 只表示源已进回收站。\n    source_path TEXT,\n    post_mode TEXT NOT NULL DEFAULT 'source',\n    post_state TEXT NOT NULL DEFAULT 'done',\n    source_deleted INTEGER NOT NULL DEFAULT 0,\n    post_error TEXT,\n    quality_history TEXT\n);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_room\n    ON record_session (room_id, started_at DESC);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_status\n    ON record_session (status, started_at DESC);\n\n-- 任务中心按开始时间倒序扫全表；没有这个索引时每次轮询都会临时排序。\nCREATE INDEX IF NOT EXISTS idx_record_session_started\n    ON record_session (started_at DESC);\n";
+CREATE TABLE IF NOT EXISTS record_session (\n    id TEXT PRIMARY KEY,\n    room_id TEXT NOT NULL REFERENCES room(id) ON DELETE CASCADE,\n    started_at INTEGER NOT NULL,\n    ended_at INTEGER,\n    status TEXT NOT NULL,\n    reason TEXT,\n    file_path TEXT,\n    file_size INTEGER NOT NULL DEFAULT 0,\n    duration_ms INTEGER NOT NULL DEFAULT 0,\n    quality TEXT,\n    line TEXT,\n    error TEXT,\n    danmaku_path TEXT,\n    danmaku_count INTEGER NOT NULL DEFAULT 0,\n    -- 分割录制：同一场直播的片段共享 group_id，clip_index 从 0 递增\n    group_id TEXT,\n    clip_index INTEGER NOT NULL DEFAULT 0,\n    split_reason TEXT,\n    split_manifest TEXT,\n    -- 后处理：源封装母带 + 派生文件。source_deleted 只表示源已进回收站。\n    source_path TEXT,\n    post_mode TEXT NOT NULL DEFAULT 'source',\n    post_state TEXT NOT NULL DEFAULT 'done',\n    source_deleted INTEGER NOT NULL DEFAULT 0,\n    post_error TEXT,\n    burn_options TEXT,\n    quality_history TEXT\n);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_room\n    ON record_session (room_id, started_at DESC);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_status\n    ON record_session (status, started_at DESC);\n\n-- 任务中心按开始时间倒序扫全表；没有这个索引时每次轮询都会临时排序。\nCREATE INDEX IF NOT EXISTS idx_record_session_started\n    ON record_session (started_at DESC);\n";
 
 /// 后续里程碑追加的表：与初始 SCHEMA 分开，避免每次都要改那一行超长字符串。
 const EXTRA_SCHEMA: &str = "
@@ -1238,6 +1238,39 @@ impl Db {
             }
         }
         conn.commit().map_err(db_err)
+    }
+
+    /// 最近一次烧录参数；用于失败/取消后的重试复现。
+    pub fn set_session_burn_options(
+        &self,
+        id: &str,
+        options: &BurnOptions,
+    ) -> Result<(), AppError> {
+        let raw = serde_json::to_string(&options.sanitized())
+            .map_err(|err| AppError::Internal(format!("烧录参数序列化失败：{err}")))?;
+        self.lock()
+            .execute(
+                "UPDATE record_session SET burn_options = ?2 WHERE id = ?1",
+                params![id, raw],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn session_burn_options(&self, id: &str) -> Result<Option<BurnOptions>, AppError> {
+        let conn = self.lock();
+        let raw = conn
+            .query_row(
+                "SELECT burn_options FROM record_session WHERE id = ?1",
+                params![id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .flatten();
+        Ok(raw
+            .and_then(|value| serde_json::from_str::<BurnOptions>(&value).ok())
+            .map(|options| options.sanitized()))
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<RecordSession>, AppError> {
@@ -3120,6 +3153,10 @@ fn migrate(conn: &Connection) -> Result<(), AppError> {
         (
             "quality_history",
             "ALTER TABLE record_session ADD COLUMN quality_history TEXT",
+        ),
+        (
+            "burn_options",
+            "ALTER TABLE record_session ADD COLUMN burn_options TEXT",
         ),
     ] {
         if !columns.iter().any(|column| column == name) {

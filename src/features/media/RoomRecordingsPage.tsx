@@ -9,6 +9,8 @@ import PageEmpty from "../../components/ui/PageEmpty";
 import EmptyArt from "../../components/ui/EmptyArt";
 import { useNotify } from "../../lib/notify";
 import { useDanmakuPrefs } from "../../lib/danmakuPrefs";
+import { burnOptionsFromSettings } from "../../lib/burnOptions";
+import BurnDialog from "./BurnDialog";
 import { PageBody, PageChip, PageHeader, PageSearch, PageShell, PageToolbar } from "../../components/ui/PageShell";
 import {
   isTauri,
@@ -24,6 +26,7 @@ import {
   mediaRevealSource,
   mediaStop,
   onMediaChanged,
+  settingsGet,
   onMediaThumb,
   onPostProgress,
   postCancel,
@@ -36,8 +39,10 @@ import {
   type MediaFile,
   type MediaItem,
   type Playback,
+  type BurnOptions,
   type PostProgress,
   type RoomRecord,
+  type Settings,
 } from "../../lib/ipc";
 
 const PAGE_SIZE = 60;
@@ -263,6 +268,12 @@ export default function RoomRecordingsPage({
   const { t } = useTranslation();
   // 回放页的临时覆盖只属于本页；离开就恢复全局默认。
   useEffect(() => () => useDanmakuPrefs.getState().resetOverride(), []);
+  useEffect(() => {
+    if (!isTauri()) return;
+    void settingsGet()
+      .then(setBurnSettings)
+      .catch(() => setBurnSettings(null));
+  }, []);
   const hostId = room.id;
 
   // —— 这个房间的录像 ——
@@ -296,6 +307,15 @@ export default function RoomRecordingsPage({
     playback: Playback;
     source: boolean;
   } | null>(null);
+  const [burnDialogOpen, setBurnDialogOpen] = useState(false);
+  const [burnItem, setBurnItem] = useState<MediaItem | null>(null);
+  const [burnSettings, setBurnSettings] = useState<Settings | null>(null);
+  useEffect(() => {
+    if (!playing) {
+      setBurnDialogOpen(false);
+      setBurnItem(null);
+    }
+  }, [playing]);
   const [playBusy, setPlayBusy] = useState<string | null>(null);
   // 剧院右侧详情面板：默认收起，把画面留给视频；顶栏的「详情」随时拉出。
   const [infoOpen, setInfoOpen] = useState(false);
@@ -403,6 +423,11 @@ export default function RoomRecordingsPage({
   useEffect(() => {
     if (playing) setPlayPosition(playing.playback.offsetMs);
   }, [playing?.playback.offsetMs]);
+
+  useEffect(() => {
+    if (!playing) return;
+    setDanmakuOn(!(playing.item.postMode === "burn" && !playing.source));
+  }, [playing?.item.id, playing?.item.postMode, playing?.source]);
 
   // 接近当前窗口的边缘才换窗口；注意 from=0 时不能再用 from+margin
   // 判断，否则开场前 30 秒每一帧都会重载同一段。
@@ -656,6 +681,8 @@ export default function RoomRecordingsPage({
   }, [playing?.item.id]);
 
   const playingPostJob = playing ? postJobs[playing.item.id] : undefined;
+  // 烧录版已经把弹幕烧进画面；回放时默认关闭 Canvas 叠加，避免双份弹幕。
+  const burnedMain = Boolean(playing && !playing.source && playing.item.postMode === "burn");
   const canRetryPost = Boolean(
     playing && (playing.item.postState === "failed" || playing.item.postState === "cancelled"),
   );
@@ -775,7 +802,7 @@ export default function RoomRecordingsPage({
   // Esc 先关回放抽屉，其次退回监控列表。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || burnDialogOpen) return;
       if (playingRef.current) {
         playSeqRef.current += 1;
         desiredPlayRef.current = null;
@@ -789,7 +816,7 @@ export default function RoomRecordingsPage({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hostId]);
+  }, [hostId, burnDialogOpen]);
 
   const refreshAll = async () => {
     return loadFiles(0);
@@ -799,8 +826,21 @@ export default function RoomRecordingsPage({
     if (await refreshAll()) notify.success(t("media.refreshed"));
   };
 
+  const openBurn = (item: MediaItem) => {
+    if (burnSettings && !burnSettings.burnConfirm) {
+      void postOne("burn", item, burnOptionsFromSettings(burnSettings));
+      return;
+    }
+    setBurnItem(item);
+    setBurnDialogOpen(true);
+  };
+
   // 抽屉里的单条后处理：只作用于当前正在回放的这条。
-  const postOne = async (kind: "remux" | "ass" | "burn", item: MediaItem) => {
+  const postOne = async (
+    kind: "remux" | "ass" | "burn",
+    item: MediaItem,
+    burnOptions?: BurnOptions,
+  ) => {
     if (busy) return;
     setBusy(kind);
     try {
@@ -827,7 +867,7 @@ export default function RoomRecordingsPage({
         setPlaying((prev) => (prev && prev.item.id === item.id ? { ...prev, item: updated } : prev));
         notify.success(t("media.remuxOne", { size: formatSize(result.size) }));
       } else if (kind === "burn") {
-        const result = await sessionBurnDanmaku(item.id);
+        const result = await sessionBurnDanmaku(item.id, burnOptions);
         const switched = result.path !== item.path;
         const sourcePath = item.sourcePath ?? (switched ? item.path : null);
         const sourceDeleted = Boolean(item.sourcePath) && item.sourceDeleted;
@@ -1434,11 +1474,13 @@ export default function RoomRecordingsPage({
                     onPositionChange={setPlayPosition}
                     hotkeys
                     danmakuEnabled={
+                      !burnedMain &&
                       danmakuOn &&
                       ((playing.item.danmakuCount ?? 0) > 0 || (danmakuTrack?.length ?? 0) > 0)
                     }
                     onToggleDanmaku={
-                      (playing.item.danmakuCount ?? 0) > 0 || (danmakuTrack?.length ?? 0) > 0
+                      !burnedMain &&
+                      ((playing.item.danmakuCount ?? 0) > 0 || (danmakuTrack?.length ?? 0) > 0)
                         ? () => setDanmakuOn((value) => !value)
                         : undefined
                     }
@@ -1446,7 +1488,7 @@ export default function RoomRecordingsPage({
                       danmakuTrack && danmakuTrack.length > 0 ? (
                         <div className="pointer-events-none absolute inset-0">
                           <DanmakuCanvas
-                            enabled={danmakuOn}
+                            enabled={!burnedMain && danmakuOn}
                             messages={danmakuTrack}
                             positionMs={playPosition}
                           />
@@ -1623,6 +1665,11 @@ export default function RoomRecordingsPage({
                             {baseName(playing.item.danmakuPath)}
                           </span>
                         </button>
+                        {burnedMain ? (
+                          <p className="mt-2 text-[10px] leading-4 text-white/35">
+                            {t("media.danmakuBurned")}
+                          </p>
+                        ) : null}
                       </section>
                     ) : null}
 
@@ -1650,9 +1697,13 @@ export default function RoomRecordingsPage({
                             (playing.item.postMode === "burn" &&
                               (!playing.item.sourcePath || playing.item.sourceDeleted))
                           }
-                          onClick={() => void postOne("burn", playing.item)}
+                          onClick={() => openBurn(playing.item)}
                         >
-                          {t("media.burnDanmaku")}
+                          {t(
+                            burnSettings?.burnConfirm === false
+                              ? "media.burnDanmakuQuick"
+                              : "media.burnDanmaku",
+                          )}
                         </DetailAction>
                         <DetailAction onClick={() => void mediaReveal(playing.item.id).catch((err) => notify.error(err))}>
                           {revealLabel}
@@ -1727,6 +1778,19 @@ export default function RoomRecordingsPage({
             document.body,
           )
         : null}
+
+      <BurnDialog
+        open={burnDialogOpen}
+        item={burnItem}
+        settings={burnSettings}
+        onOpenChange={(open) => {
+          setBurnDialogOpen(open);
+          if (!open) setBurnItem(null);
+        }}
+        onStart={(item, options) => {
+          void postOne("burn", item, options);
+        }}
+      />
     </PageShell>
   );
 }

@@ -5,7 +5,10 @@
 
 use std::path::{Path, PathBuf};
 
-use hivecast_ipc::{DanmakuProfile, Settings};
+use hivecast_ipc::{
+    BurnOptions, DanmakuProfile, Settings, BURN_AUDIOS, BURN_CRF_MAX, BURN_CRF_MIN, BURN_PRESETS,
+    BURN_RESOLUTIONS,
+};
 
 use crate::db::Db;
 use crate::error::AppError;
@@ -45,6 +48,12 @@ pub const KEY_POST_CUSTOM_COMMAND: &str = "post.custom_command";
 pub const KEY_POST_CUSTOM_OUTPUT_EXT: &str = "post.custom_output_ext";
 /// custom 模式的超时秒数。
 pub const KEY_POST_CUSTOM_TIMEOUT: &str = "post.custom_timeout_sec";
+/// 弹幕烧录默认参数。
+const KEY_BURN_RESOLUTION: &str = "burn.resolution";
+const KEY_BURN_CRF: &str = "burn.crf";
+const KEY_BURN_PRESET: &str = "burn.preset";
+const KEY_BURN_AUDIO: &str = "burn.audio";
+const KEY_BURN_CONFIRM: &str = "burn.confirm";
 
 pub const POST_MODE_SOURCE: &str = "source";
 pub const POST_MODE_CONVERT: &str = "convert";
@@ -140,6 +149,11 @@ fn base_defaults() -> Settings {
         post_custom_command: "-i {input} -c copy {output}".into(),
         post_custom_output_ext: "mp4".into(),
         post_custom_timeout_sec: 600,
+        burn_resolution: "source".into(),
+        burn_crf: 20,
+        burn_preset: "medium".into(),
+        burn_audio: "aac192".into(),
+        burn_confirm: true,
         close_action: CLOSE_TRAY.into(),
         prevent_sleep: false,
         monitor_interval_sec: 30,
@@ -187,6 +201,17 @@ pub fn save_danmaku_profile(db: &Db, profile: &DanmakuProfile) -> Result<Danmaku
         .map_err(|err| AppError::Internal(format!("弹幕外观序列化失败：{err}")))?;
     db.set_setting(KEY_DANMAKU_PROFILE, &raw)?;
     Ok(profile)
+}
+
+/// 当前全局默认烧录参数。
+pub fn burn_options(settings: &Settings) -> BurnOptions {
+    BurnOptions {
+        resolution: settings.burn_resolution.clone(),
+        crf: settings.burn_crf,
+        preset: settings.burn_preset.clone(),
+        audio: settings.burn_audio.clone(),
+    }
+    .sanitized()
 }
 
 /// 从库里读出设置；缺失或损坏的项回落到默认值。
@@ -277,6 +302,23 @@ pub fn load(db: &Db) -> Settings {
     if let Some(value) = read(KEY_POST_CUSTOM_TIMEOUT).and_then(|v| v.parse::<u32>().ok()) {
         settings.post_custom_timeout_sec =
             value.clamp(POST_CUSTOM_TIMEOUT_MIN, POST_CUSTOM_TIMEOUT_MAX);
+    }
+    if let Some(value) =
+        read(KEY_BURN_RESOLUTION).filter(|v| BURN_RESOLUTIONS.contains(&v.as_str()))
+    {
+        settings.burn_resolution = value;
+    }
+    if let Some(value) = read(KEY_BURN_CRF).and_then(|v| v.parse::<u32>().ok()) {
+        settings.burn_crf = value.clamp(BURN_CRF_MIN, BURN_CRF_MAX);
+    }
+    if let Some(value) = read(KEY_BURN_PRESET).filter(|v| BURN_PRESETS.contains(&v.as_str())) {
+        settings.burn_preset = value;
+    }
+    if let Some(value) = read(KEY_BURN_AUDIO).filter(|v| BURN_AUDIOS.contains(&v.as_str())) {
+        settings.burn_audio = value;
+    }
+    if let Some(value) = read(KEY_BURN_CONFIRM).and_then(|v| parse_bool(&v)) {
+        settings.burn_confirm = value;
     }
     if let Some(value) = read(KEY_CLOSE_ACTION).filter(|v| v == CLOSE_TRAY || v == CLOSE_QUIT) {
         settings.close_action = value;
@@ -449,6 +491,16 @@ pub fn save(db: &Db, input: &Settings) -> Result<Settings, AppError> {
     settings.post_custom_timeout_sec = settings
         .post_custom_timeout_sec
         .clamp(POST_CUSTOM_TIMEOUT_MIN, POST_CUSTOM_TIMEOUT_MAX);
+    if !BURN_RESOLUTIONS.contains(&settings.burn_resolution.as_str()) {
+        settings.burn_resolution = "source".into();
+    }
+    settings.burn_crf = settings.burn_crf.clamp(BURN_CRF_MIN, BURN_CRF_MAX);
+    if !BURN_PRESETS.contains(&settings.burn_preset.as_str()) {
+        settings.burn_preset = "medium".into();
+    }
+    if !BURN_AUDIOS.contains(&settings.burn_audio.as_str()) {
+        settings.burn_audio = "aac192".into();
+    }
     if settings.post_mode == POST_MODE_CUSTOM {
         crate::post::validate_custom_command(&settings.post_custom_command)
             .map_err(|reason| AppError::User(format!("自定义后处理命令不可用：{reason}")))?;
@@ -548,6 +600,11 @@ pub fn save(db: &Db, input: &Settings) -> Result<Settings, AppError> {
             KEY_POST_CUSTOM_TIMEOUT,
             settings.post_custom_timeout_sec.to_string(),
         ),
+        (KEY_BURN_RESOLUTION, settings.burn_resolution.clone()),
+        (KEY_BURN_CRF, settings.burn_crf.to_string()),
+        (KEY_BURN_PRESET, settings.burn_preset.clone()),
+        (KEY_BURN_AUDIO, settings.burn_audio.clone()),
+        (KEY_BURN_CONFIRM, settings.burn_confirm.to_string()),
         (
             KEY_MONITOR_INTERVAL,
             settings.monitor_interval_sec.to_string(),
@@ -838,6 +895,45 @@ mod tests {
         assert!(loaded.record_danmaku_super_chat);
         assert!(loaded.record_danmaku_guard);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn burn_settings_clamp_and_roundtrip() {
+        let dir =
+            std::env::temp_dir().join(format!("hivecast-burn-settings-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let db = Db::open(&dir.join("test.db")).expect("open db");
+        let media = dir.join("media");
+        let saved = save(
+            &db,
+            &Settings {
+                media_root: media.display().to_string(),
+                burn_resolution: "8k".into(),
+                burn_crf: 99,
+                burn_preset: "ultra".into(),
+                burn_audio: "flac".into(),
+                burn_confirm: false,
+                ..defaults()
+            },
+        )
+        .expect("save settings");
+        assert_eq!(saved.burn_resolution, "source");
+        assert_eq!(saved.burn_crf, BURN_CRF_MAX);
+        assert_eq!(saved.burn_preset, "medium");
+        assert_eq!(saved.burn_audio, "aac192");
+        assert!(!saved.burn_confirm);
+
+        let loaded = load(&db);
+        assert_eq!(loaded.burn_resolution, "source");
+        assert_eq!(loaded.burn_crf, BURN_CRF_MAX);
+        assert_eq!(loaded.burn_preset, "medium");
+        assert_eq!(loaded.burn_audio, "aac192");
+        assert!(!loaded.burn_confirm);
+        assert_eq!(
+            burn_options(&loaded).summary(),
+            "跟随源 · CRF28 · medium · AAC192k"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -96,6 +96,26 @@ postCustomOutputExt: string,
  */
 postCustomTimeoutSec: number,
 /**
+ * 弹幕烧录默认分辨率：source | 2160p | 1440p | 1080p | 720p | 480p
+ */
+burnResolution: string,
+/**
+ * 弹幕烧录默认 CRF：18–28
+ */
+burnCrf: number,
+/**
+ * 弹幕烧录默认编码预设：veryfast | fast | medium | slow
+ */
+burnPreset: string,
+/**
+ * 弹幕烧录默认音频：aac192 | aac128 | copy | none
+ */
+burnAudio: string,
+/**
+ * 点击烧录时是否先弹出参数确认
+ */
+burnConfirm: boolean,
+/**
  * 关闭主窗口时的行为：tray = 最小化到托盘，quit = 退出程序
  */
 closeAction: string,

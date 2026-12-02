@@ -800,6 +800,116 @@ impl DanmakuProfile {
     }
 }
 
+/// 弹幕烧录参数。
+///
+/// 全局默认保存在 `app_setting`；单次烧录可以覆盖；失败重试读取
+/// `record_session.burn_options` 里的快照。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+pub struct BurnOptions {
+    /// source | 2160p | 1440p | 1080p | 720p | 480p
+    pub resolution: String,
+    /// 18–28；越小越清晰、文件越大
+    pub crf: u32,
+    /// veryfast | fast | medium | slow
+    pub preset: String,
+    /// aac192 | aac128 | copy | none
+    pub audio: String,
+}
+
+pub const BURN_RESOLUTIONS: [&str; 6] = ["source", "2160p", "1440p", "1080p", "720p", "480p"];
+pub const BURN_PRESETS: [&str; 4] = ["veryfast", "fast", "medium", "slow"];
+pub const BURN_AUDIOS: [&str; 4] = ["aac192", "aac128", "copy", "none"];
+pub const BURN_CRF_MIN: u32 = 18;
+pub const BURN_CRF_MAX: u32 = 28;
+
+impl Default for BurnOptions {
+    fn default() -> Self {
+        Self {
+            resolution: "source".into(),
+            crf: 20,
+            preset: "medium".into(),
+            audio: "aac192".into(),
+        }
+    }
+}
+
+impl BurnOptions {
+    /// 夹紧所有可手改/旧数据库字段；UI 与后端共用同一套合法值。
+    pub fn sanitized(&self) -> Self {
+        let defaults = Self::default();
+        Self {
+            resolution: if BURN_RESOLUTIONS.contains(&self.resolution.as_str()) {
+                self.resolution.clone()
+            } else {
+                defaults.resolution
+            },
+            crf: self.crf.clamp(BURN_CRF_MIN, BURN_CRF_MAX),
+            preset: if BURN_PRESETS.contains(&self.preset.as_str()) {
+                self.preset.clone()
+            } else {
+                defaults.preset
+            },
+            audio: if BURN_AUDIOS.contains(&self.audio.as_str()) {
+                self.audio.clone()
+            } else {
+                defaults.audio
+            },
+        }
+    }
+
+    /// 任务中心与完成文案用的短摘要。
+    pub fn summary(&self) -> String {
+        let resolution = match self.resolution.as_str() {
+            "2160p" => "4K",
+            "1440p" => "2K",
+            "1080p" => "1080p",
+            "720p" => "720p",
+            "480p" => "480p",
+            _ => "跟随源",
+        };
+        let audio = match self.audio.as_str() {
+            "aac128" => "AAC128k",
+            "copy" => "复制音频",
+            "none" => "无音频",
+            _ => "AAC192k",
+        };
+        format!("{resolution} · CRF{} · {} · {audio}", self.crf, self.preset)
+    }
+}
+
+/// 烧录前预检：前端弹窗用它显示目标文件、磁盘、libass 与阻塞原因。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../src/lib/bindings/")]
+pub struct BurnPreflight {
+    pub source_path: String,
+    pub target_path: String,
+    #[ts(type = "number")]
+    pub duration_ms: i64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    #[ts(type = "number")]
+    pub source_size: i64,
+    #[ts(type = "number | null")]
+    pub free_bytes: Option<u64>,
+    #[ts(type = "number")]
+    pub required_bytes: u64,
+    #[ts(type = "number")]
+    pub estimated_ms: u64,
+    pub libass_ready: bool,
+    pub has_video: bool,
+    pub audio_codec: Option<String>,
+    pub audio_copy_ok: bool,
+    /// no_source | already_burned | recording | no_jsonl | probe_failed |
+    /// no_video | no_libass | audio_not_aac | low_disk
+    pub blocked_code: Option<String>,
+    pub blocked_detail: Option<String>,
+    pub defaults: BurnOptions,
+    pub last_options: Option<BurnOptions>,
+}
+
 /// 全局设置（v1 只有一个作用域，即「全局」）。
 ///
 /// 为什么不用 docs/19 里的四级作用域表：v1 只有单账号单库，
@@ -852,6 +962,16 @@ pub struct Settings {
     pub post_custom_output_ext: String,
     /// custom 模式的超时时间（秒）
     pub post_custom_timeout_sec: u32,
+    /// 弹幕烧录默认分辨率：source | 2160p | 1440p | 1080p | 720p | 480p
+    pub burn_resolution: String,
+    /// 弹幕烧录默认 CRF：18–28
+    pub burn_crf: u32,
+    /// 弹幕烧录默认编码预设：veryfast | fast | medium | slow
+    pub burn_preset: String,
+    /// 弹幕烧录默认音频：aac192 | aac128 | copy | none
+    pub burn_audio: String,
+    /// 点击烧录时是否先弹出参数确认
+    pub burn_confirm: bool,
     /// 关闭主窗口时的行为：tray = 最小化到托盘，quit = 退出程序
     pub close_action: String,
     /// 阻止系统空闲休眠（录制/观看期间保持唤醒）

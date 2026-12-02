@@ -34,6 +34,13 @@ import AccountSection from "./AccountSection";
 import DanmakuSettingsPanel from "../watch/DanmakuSettingsPanel";
 import "../watch/player-controls.css";
 import { AboutSection } from "./AboutSection";
+import {
+  BURN_AUDIO_OPTIONS,
+  BURN_CRF_MAX,
+  BURN_CRF_MIN,
+  BURN_PRESET_OPTIONS,
+  BURN_RESOLUTION_OPTIONS,
+} from "../../lib/burnOptions";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -195,6 +202,11 @@ const SEARCH_INDEX: SearchEntry[] = [
     { page: "record", id: "set-post-custom-command", titleKey: "settings.postCustomCommand", descKey: "settings.postCustomCommandHint", extra: "自定义 ffmpeg 命令 custom command" },
     { page: "record", id: "set-post-custom-ext", titleKey: "settings.postCustomOutputExt", descKey: "settings.postCustomOutputExtHint", extra: "自定义 输出 扩展名 extension" },
     { page: "record", id: "set-post-custom-timeout", titleKey: "settings.postCustomTimeout", descKey: "settings.postCustomTimeoutHint", extra: "自定义 超时 timeout" },
+    { page: "record", id: "set-burn-resolution", titleKey: "settings.burnResolution", descKey: "settings.burnResolutionHint", extra: "烧录 分辨率 4k 2k 1080 720 480 source" },
+    { page: "record", id: "set-burn-crf", titleKey: "settings.burnCrf", descKey: "settings.burnCrfHint", extra: "烧录 画质 crf 质量" },
+    { page: "record", id: "set-burn-preset", titleKey: "settings.burnPreset", descKey: "settings.burnPresetHint", extra: "烧录 编码 预设 速度 x264" },
+    { page: "record", id: "set-burn-audio", titleKey: "settings.burnAudio", descKey: "settings.burnAudioHint", extra: "烧录 音频 aac 复制 静音" },
+    { page: "record", id: "set-burn-confirm", titleKey: "settings.burnConfirm", descKey: "settings.burnConfirmHint", extra: "烧录 确认 弹窗" },
     { page: "storage", id: "set-ffmpeg-path", titleKey: "settings.ffmpegPath", descKey: "settings.ffmpegPathHint", extra: "ffmpeg 工具 路径 tool path" },
     { page: "storage", id: "set-media-root", titleKey: "settings.mediaRoot", descKey: "settings.mediaRootHint", extra: "目录 路径 folder path" },
     { page: "storage", id: "set-log-dir", titleKey: "settings.logDir", descKey: "settings.logDirHint", extra: "日志 log 目录 folder path" },
@@ -1185,6 +1197,95 @@ export default function SettingsView({
                 </span>
               </div>
             </Row>
+          </Section>
+
+          <Section title={t("settings.sectionBurn")} tip={t("settings.sectionBurnDesc")}>
+            <Row
+              id="set-burn-resolution"
+              focus={focusId === "set-burn-resolution"}
+              title={t("settings.burnResolution")}
+              tip={t("settings.burnResolutionHint")}
+            >
+              <StringSelectField
+                value={settings.burnResolution}
+                onChange={(next) => patch({ burnResolution: next })}
+                options={BURN_RESOLUTION_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: t(option.labelKey),
+                }))}
+              />
+            </Row>
+            <Row
+              id="set-burn-crf"
+              focus={focusId === "set-burn-crf"}
+              title={t("settings.burnCrf")}
+              tip={t("settings.burnCrfHint")}
+            >
+              <div className="flex items-center gap-2">
+                <div className="w-[88px]">
+                  <input
+                    type="number"
+                    min={BURN_CRF_MIN}
+                    max={BURN_CRF_MAX}
+                    step={1}
+                    value={settings.burnCrf}
+                    onChange={(event) => patch({ burnCrf: Math.round(Number(event.target.value)) })}
+                    className={FIELD + " font-mono tabular-nums"}
+                  />
+                </div>
+                <span className="whitespace-nowrap text-[11px] text-muted">
+                  {BURN_CRF_MIN}–{BURN_CRF_MAX}
+                </span>
+              </div>
+            </Row>
+            <Row
+              id="set-burn-preset"
+              focus={focusId === "set-burn-preset"}
+              title={t("settings.burnPreset")}
+              tip={t("settings.burnPresetHint")}
+            >
+              <StringSelectField
+                value={settings.burnPreset}
+                onChange={(next) => patch({ burnPreset: next })}
+                options={BURN_PRESET_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: t(option.labelKey),
+                }))}
+              />
+            </Row>
+            <Row
+              id="set-burn-audio"
+              focus={focusId === "set-burn-audio"}
+              title={t("settings.burnAudio")}
+              tip={t("settings.burnAudioHint")}
+            >
+              <StringSelectField
+                value={settings.burnAudio}
+                onChange={(next) => patch({ burnAudio: next })}
+                options={BURN_AUDIO_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: t(option.labelKey),
+                }))}
+              />
+            </Row>
+            <Row
+              id="set-burn-confirm"
+              focus={focusId === "set-burn-confirm"}
+              title={t("settings.burnConfirm")}
+              tip={t("settings.burnConfirmHint")}
+            >
+              <Switch
+                checked={settings.burnConfirm}
+                onChange={(next) => patch({ burnConfirm: next })}
+                label={t("settings.burnConfirm")}
+              />
+            </Row>
+            <StatusStrip>
+              <p>{t("settings.burnFixedHint")}</p>
+              <p className={ffmpeg?.ass ? "text-muted" : "text-rec"}>
+                {t(ffmpeg?.ass ? "settings.ffmpegAssReady" : "settings.ffmpegAssMissing")}
+              </p>
+            </StatusStrip>
           </Section>
         </div>
       );

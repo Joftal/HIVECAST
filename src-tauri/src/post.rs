@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use hivecast_ipc::{PostProgress, Settings, TrashInfo};
+use hivecast_ipc::{BurnOptions, PostProgress, Settings, TrashInfo};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -235,11 +235,16 @@ pub async fn run(
         } else {
             task_kind(id)
         };
+        let detail = if cfg.mode == settings::POST_MODE_BURN {
+            cfg.burn.sanitized().summary()
+        } else {
+            session_id.to_string()
+        };
         jobs.start_external(
             id,
             kind,
             title,
-            Some(session_id.to_string()),
+            Some(detail),
             Some(session_id.to_string()),
             room_id,
         );
@@ -381,6 +386,9 @@ pub struct PostConfig {
     pub custom_command: String,
     pub custom_output_ext: String,
     pub custom_timeout_sec: u32,
+    /// 手动烧录参数；旧 manifest 没有该字段时回落到默认值。
+    #[serde(default)]
+    pub burn: BurnOptions,
 }
 
 impl Default for PostConfig {
@@ -392,6 +400,7 @@ impl Default for PostConfig {
             custom_command: "-i {input} -c copy {output}".into(),
             custom_output_ext: "mp4".into(),
             custom_timeout_sec: DEFAULT_TIMEOUT_SEC,
+            burn: BurnOptions::default(),
         }
     }
 }
@@ -408,6 +417,7 @@ impl PostConfig {
                 settings::POST_CUSTOM_TIMEOUT_MIN,
                 settings::POST_CUSTOM_TIMEOUT_MAX,
             ),
+            burn: settings::burn_options(settings),
         }
     }
 
@@ -588,7 +598,7 @@ fn inject_progress_args(args: &mut Vec<OsString>, output: &Path) {
 }
 
 /// 烧录输出：`foo.danmaku.mp4`；已存在则顺延 `.danmaku.1.mp4`，绝不覆盖。
-fn burn_target(src: &Path) -> PathBuf {
+pub(crate) fn burn_target(src: &Path) -> PathBuf {
     let stem = src
         .file_stem()
         .map(|value| value.to_string_lossy().to_string())
@@ -604,6 +614,12 @@ fn burn_target(src: &Path) -> PathBuf {
 }
 
 /// 烧录要重新编码，产物可能比源封装大；按 2 倍体积 + 512 MiB 预留。
+pub(crate) fn burn_required_bytes(source_size: u64) -> u64 {
+    source_size
+        .saturating_mul(2)
+        .saturating_add(512 * 1024 * 1024)
+}
+
 fn ensure_burn_headroom(src: &Path) -> Result<(), String> {
     let size = std::fs::metadata(src)
         .map(|meta| meta.len())
@@ -611,7 +627,7 @@ fn ensure_burn_headroom(src: &Path) -> Result<(), String> {
     let parent = src.parent().unwrap_or_else(|| Path::new("."));
     let free =
         fs4::available_space(parent).map_err(|err| format!("读取磁盘剩余空间失败：{err}"))?;
-    let need = size * 2 + 512 * 1024 * 1024;
+    let need = burn_required_bytes(size);
     if free < need {
         return Err(format!(
             "磁盘剩余空间不足：烧录约需 {}，当前可用 {}",
@@ -622,9 +638,143 @@ fn ensure_burn_headroom(src: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BurnSourceInfo {
+    pub duration_ms: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub has_video: bool,
+    pub audio_codec: Option<String>,
+}
+
+/// 预检与烧录共用一次 ffprobe：读时长、首路视频尺寸、首路音频编码。
+pub(crate) async fn probe_burn_source(path: &Path) -> Result<BurnSourceInfo, String> {
+    let probe =
+        ffmpeg::probe_binary().ok_or_else(|| "未找到 ffprobe，无法预检烧录源".to_string())?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(20),
+        crate::process::background_async(probe)
+            .arg("-v")
+            .arg("error")
+            .arg("-show_entries")
+            .arg("format=duration:stream=codec_type,codec_name,width,height:stream_disposition=attached_pic")
+            .arg("-of")
+            .arg("json")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output(),
+    )
+    .await
+    .map_err(|_| "读取源文件媒体信息超时".to_string())?
+    .map_err(|err| format!("启动 ffprobe 失败：{err}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .last()
+            .unwrap_or("无法读取媒体信息")
+            .trim()
+            .to_string();
+        return Err(detail);
+    }
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|err| format!("解析 ffprobe 输出失败：{err}"))?;
+    let mut info = BurnSourceInfo::default();
+    if let Some(duration) = value["format"]["duration"].as_str() {
+        if let Ok(seconds) = duration.parse::<f64>() {
+            if seconds.is_finite() && seconds > 0.0 {
+                info.duration_ms = (seconds * 1000.0) as u64;
+            }
+        }
+    }
+    if let Some(streams) = value["streams"].as_array() {
+        for stream in streams {
+            match stream["codec_type"].as_str() {
+                Some("video")
+                    if !info.has_video
+                        && stream["disposition"]["attached_pic"].as_u64().unwrap_or(0) == 0 =>
+                {
+                    info.has_video = true;
+                    info.width = stream["width"].as_u64().map(|v| v as u32);
+                    info.height = stream["height"].as_u64().map(|v| v as u32);
+                }
+                Some("audio") if info.audio_codec.is_none() => {
+                    info.audio_codec = stream["codec_name"].as_str().map(str::to_string);
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(info)
+}
+
+fn burn_speed_factor(preset: &str) -> u64 {
+    match preset {
+        "veryfast" => 3,
+        "fast" => 4,
+        "slow" => 10,
+        _ => 6,
+    }
+}
+
+/// 预估耗时；弹窗显示用，不夹最小值。
+pub(crate) fn burn_estimated_ms(duration_ms: u64, preset: &str) -> u64 {
+    duration_ms.saturating_mul(burn_speed_factor(preset))
+}
+
+/// 预设越慢，编码耗时越长；单位是源时长的倍数。
+fn burn_timeout_secs(duration_ms: u64, preset: &str) -> u32 {
+    (burn_estimated_ms(duration_ms, preset) / 1000).clamp(600, 86_400) as u32
+}
+
+fn burn_resolution_size(resolution: &str) -> Option<(u32, u32)> {
+    match resolution {
+        "2160p" => Some((3840, 2160)),
+        "1440p" => Some((2560, 1440)),
+        "1080p" => Some((1920, 1080)),
+        "720p" => Some((1280, 720)),
+        "480p" => Some((854, 480)),
+        _ => None,
+    }
+}
+
+fn burn_video_filter(resolution: &str, ass_name: &str) -> String {
+    if let Some((width, height)) = burn_resolution_size(resolution) {
+        format!(
+            "scale=w='min({width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,ass={ass_name}"
+        )
+    } else {
+        format!("ass={ass_name}")
+    }
+}
+
+fn burn_audio_args(burn: &BurnOptions, args: &mut Vec<OsString>) {
+    match burn.audio.as_str() {
+        "none" => {}
+        "copy" => {
+            // 预检会挡住非 AAC；这里仍再确认一次，避免直接调用命令时 mux 失败。
+            args.push(OsString::from("-c:a"));
+            args.push(OsString::from("copy"));
+        }
+        "aac128" => {
+            args.push(OsString::from("-c:a"));
+            args.push(OsString::from("aac"));
+            args.push(OsString::from("-b:a"));
+            args.push(OsString::from("128k"));
+        }
+        _ => {
+            args.push(OsString::from("-c:a"));
+            args.push(OsString::from("aac"));
+            args.push(OsString::from("-b:a"));
+            args.push(OsString::from("192k"));
+        }
+    }
+}
+
 /// 手动烧录：JSONL + 旁挂 Profile → 临时 ASS → libx264 重编码 → mp4。
 ///
-/// 使用固定 1080p 预设：只缩小、不放大；音频统一 AAC，保证分享兼容性。
+/// 分辨率默认跟随源；4K/2K/1080p/720p/480p 只缩小不放大。
 async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
     let Some(burn_ffmpeg) = ffmpeg::resolve_for_ass() else {
         return PostOutcome::source_only(
@@ -647,6 +797,27 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
     if let Err(reason) = ensure_burn_headroom(src) {
         return PostOutcome::source_only(src, STATE_FAILED, Some(reason));
     }
+    let burn = cfg.burn.sanitized();
+    let info = match probe_burn_source(src).await {
+        Ok(info) => info,
+        Err(err) => {
+            return PostOutcome::source_only(
+                src,
+                STATE_FAILED,
+                Some(format!("读取源文件媒体信息失败：{err}")),
+            )
+        }
+    };
+    if !info.has_video {
+        return PostOutcome::source_only(src, STATE_FAILED, Some("源文件没有视频流".into()));
+    }
+    if burn.audio == "copy" && info.audio_codec.as_deref() != Some("aac") {
+        return PostOutcome::source_only(
+            src,
+            STATE_FAILED,
+            Some("源音频不是 AAC，不能直接复制；请改用 AAC 192k/128k 或移除音频".into()),
+        );
+    }
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let ass = src.with_file_name(format!(".hivecast-burn-{}.ass", &nonce[..8]));
     if let Err(err) = crate::postprocess::write_danmaku_ass_for_burn(&jsonl, &ass) {
@@ -663,16 +834,11 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
         .unwrap_or_default();
     let target = burn_target(src);
     let temp = temp_path(src, "mp4");
-    let duration = media_duration_ms(src).await;
+    let duration = info.duration_ms;
     let mut burn_cfg = cfg.clone();
-    // 重编码比转封装慢：按 6 倍实时估时，至少 10 分钟，最多 24 小时。
-    // 慢机器上 1080p medium 可能低于 0.5 倍速，不能用 3 倍时长卡死长录像。
-    burn_cfg.custom_timeout_sec =
-        ((duration.unwrap_or(0) / 1000).saturating_mul(6)).clamp(600, 86_400) as u32;
-    let filter = format!(
-        "scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,ass={ass_name}"
-    );
-    let args = vec![
+    burn_cfg.custom_timeout_sec = burn_timeout_secs(duration, &burn.preset);
+    let filter = burn_video_filter(&burn.resolution, &ass_name);
+    let mut args = vec![
         OsString::from("-hide_banner"),
         OsString::from("-nostdin"),
         OsString::from("-loglevel"),
@@ -682,8 +848,12 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
         src.as_os_str().to_os_string(),
         OsString::from("-map"),
         OsString::from("0:v:0"),
-        OsString::from("-map"),
-        OsString::from("0:a?"),
+    ];
+    if burn.audio != "none" {
+        args.push(OsString::from("-map"));
+        args.push(OsString::from("0:a?"));
+    }
+    args.extend([
         OsString::from("-sn"),
         OsString::from("-dn"),
         OsString::from("-vf"),
@@ -691,22 +861,21 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
         OsString::from("-c:v"),
         OsString::from("libx264"),
         OsString::from("-preset"),
-        OsString::from("medium"),
+        OsString::from(burn.preset.clone()),
         OsString::from("-crf"),
-        OsString::from("20"),
+        OsString::from(burn.crf.to_string()),
         OsString::from("-pix_fmt"),
         OsString::from("yuv420p"),
-        OsString::from("-c:a"),
-        OsString::from("aac"),
-        OsString::from("-b:a"),
-        OsString::from("192k"),
+    ]);
+    burn_audio_args(&burn, &mut args);
+    args.extend([
         OsString::from("-movflags"),
         OsString::from("+faststart"),
         OsString::from("-progress"),
         OsString::from("pipe:2"),
         OsString::from("-nostats"),
         temp.as_os_str().to_os_string(),
-    ];
+    ]);
     let outcome = finish_command(
         src,
         &burn_cfg,
@@ -1690,6 +1859,75 @@ mod tests {
         assert_eq!(burn_target(&src), dir.join("live.danmaku.1.mp4"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn burn_options_sanitize_and_filters_follow_resolution() {
+        let invalid = BurnOptions {
+            resolution: "8k".into(),
+            crf: 99,
+            preset: "ultra".into(),
+            audio: "flac".into(),
+        };
+        assert_eq!(
+            invalid.sanitized(),
+            BurnOptions {
+                crf: 28,
+                ..BurnOptions::default()
+            }
+        );
+        assert_eq!(burn_video_filter("source", "a.ass"), "ass=a.ass");
+        assert!(burn_video_filter("2160p", "a.ass").contains("min(3840,iw)"));
+        assert!(burn_video_filter("1440p", "a.ass").contains("min(2560,iw)"));
+        assert!(burn_video_filter("1080p", "a.ass").contains("min(1920,iw)"));
+        assert!(burn_video_filter("720p", "a.ass").contains("min(1280,iw)"));
+        assert!(burn_video_filter("480p", "a.ass").contains("min(854,iw)"));
+        assert_eq!(burn_estimated_ms(1_000, "slow"), 10_000);
+        assert_eq!(burn_estimated_ms(1_000, "veryfast"), 3_000);
+        assert_eq!(burn_timeout_secs(10_000, "veryfast"), 600);
+        assert_eq!(burn_timeout_secs(10 * 3600 * 1000, "slow"), 86_400);
+    }
+
+    #[test]
+    fn burn_audio_options_map_to_expected_args() {
+        let mut args = Vec::new();
+        burn_audio_args(
+            &BurnOptions {
+                audio: "aac128".into(),
+                ..BurnOptions::default()
+            },
+            &mut args,
+        );
+        let text: Vec<String> = args
+            .iter()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(text, ["-c:a", "aac", "-b:a", "128k"]);
+
+        let mut copy = Vec::new();
+        burn_audio_args(
+            &BurnOptions {
+                audio: "copy".into(),
+                ..BurnOptions::default()
+            },
+            &mut copy,
+        );
+        assert_eq!(
+            copy.iter()
+                .map(|arg| arg.to_string_lossy().to_string())
+                .collect::<Vec<_>>(),
+            ["-c:a", "copy"]
+        );
+
+        let mut none = Vec::new();
+        burn_audio_args(
+            &BurnOptions {
+                audio: "none".into(),
+                ..BurnOptions::default()
+            },
+            &mut none,
+        );
+        assert!(none.is_empty());
     }
 
     #[test]

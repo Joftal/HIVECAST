@@ -2,13 +2,13 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use hivecast_ipc::{
-    ActiveTask, AddRoomResult, AppInfo, CredentialInfo, DanmakuMessage, DanmakuProfile,
-    DouyinFollow, DouyinFollowingPage, DouyinPoolAddResult, DouyuFollowingPage, FfmpegStatus,
-    FilenamePreview, FollowingPage, HuyaFollowingPage, ImportFailure, ImportRoomInput,
-    ImportRoomsResult, LineInfo, LiveStatus, LogStatus, MediaFile, MediaItem, MediaPage,
-    MonitorStatus, Playback, PostResult, QrPoll, QrTicket, RecordSession, RecordingUsage,
-    RefreshStatus, RemovedRoom, RoomRecord, RoomView, SessionSummary, Settings, StreamDescriptor,
-    StreamOptions, TaskBoard, TaskCenter, TaskEventSearch, TaskRecord, TrashInfo,
+    ActiveTask, AddRoomResult, AppInfo, BurnOptions, BurnPreflight, CredentialInfo, DanmakuMessage,
+    DanmakuProfile, DouyinFollow, DouyinFollowingPage, DouyinPoolAddResult, DouyuFollowingPage,
+    FfmpegStatus, FilenamePreview, FollowingPage, HuyaFollowingPage, ImportFailure,
+    ImportRoomInput, ImportRoomsResult, LineInfo, LiveStatus, LogStatus, MediaFile, MediaItem,
+    MediaPage, MonitorStatus, Playback, PostResult, QrPoll, QrTicket, RecordSession,
+    RecordingUsage, RefreshStatus, RemovedRoom, RoomRecord, RoomView, SessionSummary, Settings,
+    StreamDescriptor, StreamOptions, TaskBoard, TaskCenter, TaskEventSearch, TaskRecord, TrashInfo,
     UpdateCheckResult, ViewSlotInfo,
 };
 use tauri::{AppHandle, Emitter, State};
@@ -1538,6 +1538,108 @@ pub async fn session_remux(
     })
 }
 
+/// 烧录源选择：优先原始源封装；已烧录且源不存在时拒绝重复烧录。
+fn burn_source_path(session: &RecordSession) -> Result<PathBuf, &'static str> {
+    let original = session
+        .source_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_file());
+    if session.post_mode == crate::settings::POST_MODE_BURN && original.is_none() {
+        return Err("already_burned");
+    }
+    original
+        .or_else(|| session.file_path.as_ref().map(PathBuf::from))
+        .filter(|path| path.is_absolute() && path.is_file())
+        .ok_or("no_source")
+}
+
+/// 烧录预检：弹窗打开/参数变化时调用，返回目标文件、磁盘、libass 与阻塞原因。
+#[tauri::command]
+pub async fn session_burn_preflight(
+    state: State<'_, AppState>,
+    session_id: String,
+    options: Option<BurnOptions>,
+) -> Result<BurnPreflight, AppError> {
+    let session = session_file(&state, &session_id)?;
+    let settings = crate::settings::load(&state.db);
+    let defaults = crate::settings::burn_options(&settings);
+    let selected = options.unwrap_or_else(|| defaults.clone()).sanitized();
+    let last_options = state.db.session_burn_options(&session_id)?;
+    let mut preflight = BurnPreflight {
+        source_path: String::new(),
+        target_path: String::new(),
+        duration_ms: 0,
+        width: None,
+        height: None,
+        source_size: 0,
+        free_bytes: None,
+        required_bytes: 0,
+        estimated_ms: 0,
+        libass_ready: crate::ffmpeg::supports_ass_filter(),
+        has_video: false,
+        audio_codec: None,
+        audio_copy_ok: false,
+        blocked_code: None,
+        blocked_detail: None,
+        defaults,
+        last_options,
+    };
+    if session.status == "recording" {
+        preflight.blocked_code = Some("recording".into());
+        return Ok(preflight);
+    }
+    let source = match burn_source_path(&session) {
+        Ok(path) => path,
+        Err(code) => {
+            preflight.blocked_code = Some(code.into());
+            return Ok(preflight);
+        }
+    };
+    preflight.source_path = source.display().to_string();
+    preflight.target_path = crate::post::burn_target(&source).display().to_string();
+    let source_size = std::fs::metadata(&source)
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    preflight.source_size = source_size as i64;
+    preflight.required_bytes = crate::post::burn_required_bytes(source_size);
+    preflight.free_bytes = source
+        .parent()
+        .and_then(|parent| fs4::available_space(parent).ok());
+    if !source.with_extension("jsonl").is_file() {
+        preflight.blocked_code = Some("no_jsonl".into());
+        return Ok(preflight);
+    }
+    let info = match crate::post::probe_burn_source(&source).await {
+        Ok(info) => info,
+        Err(err) => {
+            preflight.blocked_code = Some("probe_failed".into());
+            preflight.blocked_detail = Some(err);
+            return Ok(preflight);
+        }
+    };
+    preflight.duration_ms = info.duration_ms as i64;
+    preflight.width = info.width;
+    preflight.height = info.height;
+    preflight.has_video = info.has_video;
+    preflight.audio_codec = info.audio_codec.clone();
+    preflight.audio_copy_ok = info.audio_codec.as_deref() == Some("aac");
+    preflight.estimated_ms = crate::post::burn_estimated_ms(info.duration_ms, &selected.preset);
+    if !info.has_video {
+        preflight.blocked_code = Some("no_video".into());
+    } else if !preflight.libass_ready {
+        preflight.blocked_code = Some("no_libass".into());
+    } else if selected.audio == "copy" && !preflight.audio_copy_ok {
+        preflight.blocked_code = Some("audio_not_aac".into());
+    } else if preflight
+        .free_bytes
+        .is_some_and(|free| free < preflight.required_bytes)
+    {
+        preflight.blocked_code = Some("low_disk".into());
+    }
+    Ok(preflight)
+}
+
 /// 手动烧录弹幕：从原始源封装重新编码，输出 `*.danmaku.mp4` 并切换为当前主文件，
 /// 原视频保留为 source_path。失败/取消不会破坏当前可播放文件。
 #[tauri::command]
@@ -1545,38 +1647,39 @@ pub async fn session_burn_danmaku(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
+    options: Option<BurnOptions>,
 ) -> Result<PostResult, AppError> {
     let session = session_file(&state, &session_id)?;
     if session.status == "recording" {
         return Err(AppError::User("这段还在录制，先停下再烧录".into()));
     }
-    let original = session
-        .source_path
-        .as_deref()
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute() && path.is_file());
-    let already_burned = session.post_mode == crate::settings::POST_MODE_BURN;
-    if already_burned && original.is_none() {
-        return Err(AppError::User(
-            "这段已经烧录且没有原始源文件，不能重复烧录".into(),
-        ));
-    }
-    let source = original
-        .or_else(|| session.file_path.as_ref().map(PathBuf::from))
-        .filter(|path| path.is_absolute() && path.is_file())
-        .ok_or_else(|| AppError::User("这段录像没有可烧录的源文件".into()))?;
+    let source = match burn_source_path(&session) {
+        Ok(path) => path,
+        Err("already_burned") => {
+            return Err(AppError::User(
+                "这段已经烧录且没有原始源文件，不能重复烧录".into(),
+            ))
+        }
+        Err(_) => return Err(AppError::User("这段录像没有可烧录的源文件".into())),
+    };
     if !source.with_extension("jsonl").is_file() {
         return Err(AppError::User("这段录像没有弹幕文件，无法烧录".into()));
     }
     let settings = crate::settings::load(&state.db);
+    let selected = options
+        .unwrap_or_else(|| crate::settings::burn_options(&settings))
+        .sanitized();
     let mut cfg = crate::post::PostConfig::from_settings(&settings);
     cfg.mode = crate::settings::POST_MODE_BURN.to_string();
     cfg.convert_format = "mp4".into();
     cfg.delete_source = false;
+    cfg.burn = selected.clone();
+    state.db.set_session_burn_options(&session_id, &selected)?;
     tracing::info!(
         target: "hivecast_lib::commands",
         session_id = %session_id,
         source = %source.display(),
+        options = %selected.summary(),
         "开始弹幕烧录"
     );
     let task_id = format!("manual:burn:{session_id}");
@@ -1629,7 +1732,7 @@ pub async fn session_burn_danmaku(
         size: outcome.size,
         duration_ms: None,
         shortfall_ms: None,
-        message: Some("已按 1080p 预设烧录弹幕视频，原始文件保留".into()),
+        message: Some(format!("已按 {} 烧录，原始文件保留", selected.summary())),
     })
 }
 
@@ -1723,6 +1826,11 @@ pub async fn post_retry(
             | crate::settings::POST_MODE_BURN
     ) {
         cfg.mode = session.post_mode.clone();
+    }
+    if cfg.mode == crate::settings::POST_MODE_BURN {
+        if let Some(options) = state.db.session_burn_options(&session_id)? {
+            cfg.burn = options;
+        }
     }
     let task_id = format!("manual:{session_id}:retry");
     let outcome = crate::post::run(&task_id, &session_id, &source_path, &cfg, Some(&app)).await;
@@ -3022,6 +3130,42 @@ mod tests {
             assert!(!sidecar.exists(), "{} 应被清理", sidecar.display());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_burn_options_roundtrip_and_sanitize() {
+        let db = crate::db::Db::open(Path::new(":memory:")).unwrap();
+        db.exec_batch_for_test(
+            "INSERT INTO room (id, platform, room_key, canonical_url, host_name, title, created_at, updated_at)
+             VALUES ('rm-burn-opts', 'bilibili', '12', 'https://live.bilibili.com/12', '主播', '房间', 0, 0);
+             INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size, duration_ms)
+             VALUES ('s-burn-opts', 'rm-burn-opts', 0, 'finished', '/tmp/old.flv', 1, 1000);",
+        )
+        .unwrap();
+        let options = BurnOptions {
+            resolution: "2160p".into(),
+            crf: 23,
+            preset: "slow".into(),
+            audio: "aac128".into(),
+        };
+        db.set_session_burn_options("s-burn-opts", &options)
+            .unwrap();
+        assert_eq!(
+            db.session_burn_options("s-burn-opts").unwrap(),
+            Some(options)
+        );
+
+        db.exec_batch_for_test(
+            "UPDATE record_session SET burn_options = '{\"resolution\":\"8k\",\"crf\":99,\"preset\":\"ultra\",\"audio\":\"flac\"}' WHERE id = 's-burn-opts';",
+        )
+        .unwrap();
+        assert_eq!(
+            db.session_burn_options("s-burn-opts").unwrap(),
+            Some(BurnOptions {
+                crf: 28,
+                ..BurnOptions::default()
+            })
+        );
     }
 
     #[tokio::test]

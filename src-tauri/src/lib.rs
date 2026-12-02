@@ -403,6 +403,7 @@ pub fn run() {
             commands::view_set_line,
             commands::view_retry,
             commands::session_remux,
+            commands::session_burn_preflight,
             commands::session_burn_danmaku,
             commands::post_retry,
             commands::post_cancel,

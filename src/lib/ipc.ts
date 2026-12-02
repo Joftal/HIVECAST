@@ -21,6 +21,8 @@ import type { QrPoll } from "./bindings/QrPoll";
 import type { QrTicket } from "./bindings/QrTicket";
 import type { RefreshStatus } from "./bindings/RefreshStatus";
 import type { ReleaseEntry } from "./bindings/ReleaseEntry";
+import type { BurnOptions } from "./bindings/BurnOptions";
+import type { BurnPreflight } from "./bindings/BurnPreflight";
 import type { DanmakuBatch } from "./bindings/DanmakuBatch";
 import type { DanmakuMessage } from "./bindings/DanmakuMessage";
 import type { DanmakuProfile } from "./bindings/DanmakuProfile";
@@ -83,6 +85,8 @@ export type {
   QrPoll,
   QrTicket,
   RefreshStatus,
+  BurnOptions,
+  BurnPreflight,
   DanmakuBatch,
   DanmakuMessage,
   DanmakuProfile,
@@ -313,9 +317,20 @@ export async function sessionRemux(sessionId: string): Promise<PostResult> {
   return invoke<PostResult>("session_remux", { sessionId });
 }
 
-/** 手动烧录弹幕：生成 1080p 烧录版并切换为当前主文件，原始源保留。 */
-export async function sessionBurnDanmaku(sessionId: string): Promise<PostResult> {
-  return invoke<PostResult>("session_burn_danmaku", { sessionId });
+/** 烧录前预检：目标文件、磁盘、libass、媒体信息与阻塞原因。 */
+export async function sessionBurnPreflight(
+  sessionId: string,
+  options?: BurnOptions,
+): Promise<BurnPreflight> {
+  return invoke<BurnPreflight>("session_burn_preflight", { sessionId, options });
+}
+
+/** 手动烧录弹幕：按传入参数生成烧录版并切换为当前主文件，原始源保留。 */
+export async function sessionBurnDanmaku(
+  sessionId: string,
+  options?: BurnOptions,
+): Promise<PostResult> {
+  return invoke<PostResult>("session_burn_danmaku", { sessionId, options });
 }
 
 /** 重试一条失败/已取消的后处理。 */
