@@ -1499,7 +1499,7 @@ export default function RoomRecordingsPage({
                       <span className="font-mono tabular-nums">{formatDate(item.startedAt)}</span>
                       <span className="shrink-0 font-mono tabular-nums">{formatSize(group.size)}</span>
                     </div>
-                    {missingClips > 0 && (
+                    {missingClips > 0 && !filtered && (
                       <div className="text-[10.5px] text-faint">
                         {t("media.partialTotals", { loaded: group.clips.length, total: group.clipCount })}
                       </div>

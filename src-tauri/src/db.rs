@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS douyin_follow (
 CREATE INDEX IF NOT EXISTS idx_douyin_follow_pending
     ON douyin_follow (promoted_room_id, last_checked_at);
 
-CREATE TABLE IF NOT EXISTS record_session (\n    id TEXT PRIMARY KEY,\n    room_id TEXT NOT NULL REFERENCES room(id) ON DELETE CASCADE,\n    started_at INTEGER NOT NULL,\n    ended_at INTEGER,\n    status TEXT NOT NULL,\n    reason TEXT,\n    file_path TEXT,\n    file_size INTEGER NOT NULL DEFAULT 0,\n    duration_ms INTEGER NOT NULL DEFAULT 0,\n    quality TEXT,\n    line TEXT,\n    error TEXT,\n    danmaku_path TEXT,\n    danmaku_count INTEGER NOT NULL DEFAULT 0,\n    -- 分割录制：同一场直播的片段共享 group_id，clip_index 从 0 递增\n    group_id TEXT,\n    clip_index INTEGER NOT NULL DEFAULT 0,\n    split_reason TEXT,\n    split_manifest TEXT,\n    -- 后处理：源封装母带 + 派生文件。source_deleted 只表示源已进回收站。\n    source_path TEXT,\n    post_mode TEXT NOT NULL DEFAULT 'source',\n    post_state TEXT NOT NULL DEFAULT 'done',\n    source_deleted INTEGER NOT NULL DEFAULT 0,\n    post_error TEXT,\n    burn_options TEXT,\n    burn_task_id TEXT,\n    burn_path TEXT,\n    burn_state TEXT NOT NULL DEFAULT 'none',\n    burn_error TEXT,\n    quality_history TEXT,\n    auto_ass INTEGER NOT NULL DEFAULT 0\n);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_room\n    ON record_session (room_id, started_at DESC);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_status\n    ON record_session (status, started_at DESC);\n\n-- 任务中心按开始时间倒序扫全表；没有这个索引时每次轮询都会临时排序。\nCREATE INDEX IF NOT EXISTS idx_record_session_started\n    ON record_session (started_at DESC);\n";
+CREATE TABLE IF NOT EXISTS record_session (\n    id TEXT PRIMARY KEY,\n    room_id TEXT NOT NULL REFERENCES room(id) ON DELETE CASCADE,\n    started_at INTEGER NOT NULL,\n    ended_at INTEGER,\n    status TEXT NOT NULL,\n    reason TEXT,\n    file_path TEXT,\n    file_size INTEGER NOT NULL DEFAULT 0,\n    duration_ms INTEGER NOT NULL DEFAULT 0,\n    quality TEXT,\n    line TEXT,\n    error TEXT,\n    danmaku_path TEXT,\n    danmaku_count INTEGER NOT NULL DEFAULT 0,\n    -- 分割录制：同一场直播的片段共享 group_id，clip_index 从 0 递增\n    group_id TEXT,\n    clip_index INTEGER NOT NULL DEFAULT 0,\n    split_reason TEXT,\n    split_manifest TEXT,\n    -- 后处理：源封装母带 + 派生文件。source_deleted 只表示源已进回收站。\n    source_path TEXT,\n    post_mode TEXT NOT NULL DEFAULT 'source',\n    post_state TEXT NOT NULL DEFAULT 'done',\n    source_deleted INTEGER NOT NULL DEFAULT 0,\n    post_error TEXT,\n    burn_options TEXT,\n    burn_task_id TEXT,\n    burn_path TEXT,\n    burn_state TEXT NOT NULL DEFAULT 'none',\n    burn_error TEXT,\n    quality_history TEXT,\n    burn_receipt TEXT,\n    auto_ass INTEGER NOT NULL DEFAULT 0\n);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_room\n    ON record_session (room_id, started_at DESC);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_status\n    ON record_session (status, started_at DESC);\n\n-- 任务中心按开始时间倒序扫全表；没有这个索引时每次轮询都会临时排序。\nCREATE INDEX IF NOT EXISTS idx_record_session_started\n    ON record_session (started_at DESC);\n";
 
 /// 后续里程碑追加的表：与初始 SCHEMA 分开，避免每次都要改那一行超长字符串。
 const EXTRA_SCHEMA: &str = "
@@ -1129,9 +1129,10 @@ impl Db {
                     file_size, duration_ms, quality, line, error,
                     danmaku_path, danmaku_count, group_id, clip_index, split_reason,
                     source_path, post_mode, post_state, source_deleted, post_error,
-                    burn_path, burn_state, burn_error, quality_history
+                    burn_path, burn_state, burn_error, quality_history, auto_ass
                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                          ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+                          ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26,
+                          (SELECT auto_ass FROM record_session WHERE id = ?15))",
             params![
                 session.id,
                 session.room_id,
@@ -4205,6 +4206,108 @@ mod tests {
         assert_eq!(db.session_group_size("s-b1").expect("场次大小"), 2);
         assert_eq!(db.session_group_size("s-b2").expect("片段大小"), 2);
         assert_eq!(db.media_group_items("s-b1").expect("整组查询失败").len(), 2);
+    }
+
+    #[test]
+    fn new_database_schema_includes_burn_receipt() {
+        let (db, _path) = temp_db("schema-burn-receipt");
+        let count: i64 = db
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('record_session') WHERE name='burn_receipt'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn burn_registration_tolerates_cross_volume_timestamp_rounding() {
+        let (db, _path) = temp_db("burn-mtime-tolerance");
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("show.flv");
+        std::fs::write(&source, b"source").unwrap();
+        db.exec_batch_for_test(&format!(
+            "INSERT INTO room (id, platform, room_key, canonical_url, host_name, title, created_at, updated_at)
+             VALUES ('r', 'bilibili', '1', 'https://live.bilibili.com/1', '主播', '房间', 0, 0);
+             INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size, duration_ms)
+             VALUES ('s', 'r', 1, 'finished', '{}', 6, 1000);",
+            source.display()
+        ))
+        .unwrap();
+        db.begin_session_burn("s", &Default::default(), "attempt")
+            .unwrap();
+        db.exec_batch_for_test(
+            "CREATE TRIGGER deny_burn BEFORE UPDATE OF burn_path ON record_session
+             BEGIN SELECT RAISE(ABORT,'injected'); END;",
+        )
+        .unwrap();
+        let staged = dir.path().join("staged.mp4");
+        std::fs::write(&staged, b"burned").unwrap();
+        assert!(db
+            .publish_burn_output("s", "attempt", &source, &staged)
+            .is_err());
+        db.exec_batch_for_test("DROP TRIGGER deny_burn").unwrap();
+
+        let output = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("show.danmaku") && name.ends_with(".mp4"))
+            })
+            .expect("发布的烧录文件");
+        let file = std::fs::File::options().write(true).open(&output).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(modified + std::time::Duration::from_secs(1))
+            .unwrap();
+        drop(file);
+
+        let recovered = db.recover_burn_output("s").unwrap();
+        assert_eq!(recovered.as_deref(), Some(output.as_path()));
+        assert_eq!(db.get_session("s").unwrap().unwrap().burn_state, "done");
+    }
+
+    #[test]
+    fn corrupt_burn_receipt_is_cleared_instead_of_blocking_the_session() {
+        let (db, _path) = temp_db("corrupt-burn-receipt");
+        seed_media(&db);
+        db.lock()
+            .execute(
+                "UPDATE record_session SET burn_receipt='{bad-json', burn_state='failed' WHERE id='s-b1'",
+                [],
+            )
+            .unwrap();
+        assert!(db.recover_burn_output("s-b1").unwrap().is_none());
+        let receipt: Option<String> = db
+            .lock()
+            .query_row(
+                "SELECT burn_receipt FROM record_session WHERE id='s-b1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(receipt.is_none());
+        assert_eq!(
+            db.get_session("s-b1").unwrap().unwrap().burn_state,
+            "failed"
+        );
+    }
+
+    #[test]
+    fn create_clip_inherits_auto_ass_from_the_first_clip() {
+        let (db, _path) = temp_db("clip-auto-ass");
+        seed_media(&db);
+        db.lock()
+            .execute("UPDATE record_session SET auto_ass=1 WHERE id='s-b1'", [])
+            .unwrap();
+        let mut clip = db.get_session("s-b1").unwrap().unwrap();
+        clip.id = "s-b2".into();
+        db.create_clip(&clip, "s-b1", 1, Some("duration")).unwrap();
+        assert!(db.session_auto_ass("s-b2").unwrap());
     }
 
     #[test]

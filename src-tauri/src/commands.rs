@@ -2348,6 +2348,43 @@ async fn finish_merge_registration(
     Ok(pending.result)
 }
 
+/// 启动时清理崩溃遗留的合并锁文件；正在进行的合并不可能在启动阶段存在。
+pub(crate) fn cleanup_stale_merge_locks(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("lock") {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .is_none_or(|modified| {
+                now.duration_since(modified).unwrap_or_default()
+                    >= std::time::Duration::from_secs(24 * 60 * 60)
+            });
+        if stale {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+pub(crate) fn merge_lock_key(ids: &[&str]) -> Result<String, AppError> {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    Ok(
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(
+            serde_json::to_vec(&ids).map_err(|e| AppError::Internal(e.to_string()))?,
+        )),
+    )
+}
+
 async fn run_merge(
     db: &crate::db::Db,
     jobs: &std::sync::Arc<crate::jobs::Jobs>,
@@ -2355,27 +2392,23 @@ async fn run_merge(
     sessions: Vec<RecordSession>,
     app: Option<&AppHandle>,
 ) -> Result<PostResult, AppError> {
-    use sha2::{Digest, Sha256};
     if crate::process::shutting_down() {
         return Err(AppError::User("应用正在退出".into()));
     }
     if sessions.len() < 2 {
         return Err(AppError::User("至少需要两段录像才能合并".into()));
     }
-    let mut ids: Vec<_> = sessions.iter().map(|s| &s.id).collect();
-    ids.sort_unstable();
-    use base64::Engine;
-    let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(
-        serde_json::to_vec(&ids).map_err(|e| AppError::Internal(e.to_string()))?,
-    ));
+    let ids: Vec<_> = sessions.iter().map(|s| s.id.as_str()).collect();
+    let key = merge_lock_key(&ids)?;
     let dir = data_dir.join("pending-merges");
     std::fs::create_dir_all(&dir)?;
+    let lock_path = dir.join(format!("{key}.lock"));
     let lock = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(dir.join(format!("{key}.lock")))?;
+        .open(&lock_path)?;
     lock.try_lock()
         .map_err(|_| AppError::User("合并任务正忙，请稍后重试".into()))?;
     let receipt = dir.join(format!("{key}.json"));
@@ -2391,6 +2424,10 @@ async fn run_merge(
     match &result {
         Ok(merged) => job.finish("done", merged.warning.as_deref()),
         Err(e) => job.finish("failed", Some(&e.to_string())),
+    }
+    drop(lock);
+    if let Err(err) = std::fs::remove_file(&lock_path) {
+        tracing::debug!(file = %lock_path.display(), %err, "清理合并锁文件失败");
     }
     result
 }
@@ -2802,10 +2839,15 @@ mod tests {
             ]
         };
         // Both sorted ID lists hash to the Base64URL prefix "B7".
-        let _ = run_merge(&db, &jobs, dir.path(), records("56"), None).await;
-        let mut locks = std::fs::read_dir(dir.path().join("pending-merges")).unwrap();
-        let lock_path = locks.next().unwrap().unwrap().path();
+        let dir_pending = dir.path().join("pending-merges");
+        std::fs::create_dir_all(&dir_pending).unwrap();
+        let lock_path = dir_pending.join(format!(
+            "{}.lock",
+            merge_lock_key(&["alpha", "56"]).unwrap()
+        ));
         let held = std::fs::File::options()
+            .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(lock_path)

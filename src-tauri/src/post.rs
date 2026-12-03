@@ -712,6 +712,26 @@ pub(crate) fn cleanup_stale_temp_files(root: &Path) -> usize {
                 continue;
             };
             if file_type.is_dir() {
+                let merge_workspace = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| name.strip_prefix(".hivecast-merge-"))
+                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+                if merge_workspace {
+                    let stale = entry
+                        .metadata()
+                        .ok()
+                        .and_then(|meta| meta.modified().ok())
+                        .is_none_or(|modified| {
+                            now.duration_since(modified)
+                                .unwrap_or_default()
+                                .ge(&STALE_TEMP_AGE)
+                        });
+                    if stale && std::fs::remove_dir_all(&path).is_ok() {
+                        tracing::info!(dir = %path.display(), "启动清理：已删除失效的合并暂存目录");
+                    }
+                    continue;
+                }
                 if depth < 4 {
                     stack.push((path, depth + 1));
                 }
@@ -2224,11 +2244,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn supports_display_rotation(ffmpeg: &std::path::Path) -> bool {
+        let Ok(output) = crate::process::background(ffmpeg)
+            .args(["-hide_banner", "-h", "full"])
+            .output()
+        else {
+            return false;
+        };
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+        text.contains("display_rotation")
+    }
+
     #[tokio::test]
-    #[ignore = "requires FFmpeg with libass, libx264, ffprobe and -display_rotation"]
+    #[ignore = "requires FFmpeg with libass, libx264 and ffprobe"]
     async fn burn_1080p_respects_display_matrix() {
         let dir = tempfile::tempdir().unwrap();
         let ffmpeg = ffmpeg::resolve_for_ass().expect("libass FFmpeg");
+        let display_rotation = supports_display_rotation(&ffmpeg);
         let landscape = dir.path().join("landscape.mp4");
         assert!(crate::process::background(&ffmpeg)
             .args([
@@ -2259,14 +2292,21 @@ mod tests {
         cfg.burn.resolution = "1080p".into();
         for angle in ["90", "270"] {
             let phone = dir.path().join(format!("phone-{angle}.mp4"));
-            assert!(crate::process::background(&ffmpeg)
-                .args(["-v", "error", "-display_rotation:v:0", angle, "-i"])
-                .arg(&landscape)
-                .args(["-c", "copy"])
-                .arg(&phone)
-                .status()
-                .unwrap()
-                .success());
+            let mut command = crate::process::background(&ffmpeg);
+            command.args(["-v", "error"]);
+            if display_rotation {
+                // FFmpeg 5.0+ 直接写显示矩阵。
+                command.args(["-display_rotation:v:0", angle, "-i"]);
+            } else {
+                // FFmpeg 4.4 没有 -display_rotation；用 rotate metadata
+                // 写同等的 MP4 display matrix。
+                command.args(["-i"]);
+            }
+            command.arg(&landscape).args(["-c", "copy"]);
+            if !display_rotation {
+                command.args(["-metadata:s:v:0", &format!("rotate={angle}")]);
+            }
+            assert!(command.arg(&phone).status().unwrap().success());
             std::fs::write(phone.with_extension("jsonl"), "{\"t\":0,\"c\":\"test\"}\n").unwrap();
             let input = probe_burn_source(&phone).await.unwrap();
             assert_eq!((input.width, input.height), (Some(1080), Some(1920)));
@@ -2849,12 +2889,24 @@ mod tests {
                 file.set_modified(old).unwrap();
             }
         }
+        let stale_merge = dir.join(format!(".hivecast-merge-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&stale_merge).unwrap();
+        std::fs::write(stale_merge.join("out.mp4"), b"x").unwrap();
+        let stale_dir_aged = std::fs::File::open(&stale_merge)
+            .and_then(|file| file.set_modified(old))
+            .is_ok();
+        let fresh_merge = dir.join(format!(".hivecast-merge-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&fresh_merge).unwrap();
         let removed = cleanup_stale_temp_files(&dir);
         assert_eq!(removed, 2, "只应删除超龄的临时 ASS/MP4");
         assert!(!dir.join(".hivecast-burn-1234abcd.ass").exists());
         assert!(!dir.join(".live.mp4.post-1234abcd.mp4").exists());
         assert!(dir.join(".hivecast-burn-new.ass").exists());
         assert!(dir.join("normal.mp4").exists());
+        if stale_dir_aged {
+            assert!(!stale_merge.exists(), "超龄合并暂存目录应删除");
+        }
+        assert!(fresh_merge.exists(), "新合并暂存目录不能误删");
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]

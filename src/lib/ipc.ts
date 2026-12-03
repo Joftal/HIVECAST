@@ -445,11 +445,11 @@ export async function settingsGet(): Promise<Settings> {
   return invoke<Settings>("settings_get");
 }
 
-/** 全局弹幕外观默认值；None 表示数据库里还没有，前端需要迁移 localStorage。 */
 export function danmakuEmoteFrames(url: string) {
   return invoke<EmoteFrames>("danmaku_emote_frames", { url });
 }
 
+/** 全局弹幕外观默认值；None 表示数据库里还没有，前端需要迁移 localStorage。 */
 export async function danmakuProfileGet(): Promise<DanmakuProfile | null> {
   return invoke<DanmakuProfile | null>("danmaku_profile_get");
 }

@@ -56,6 +56,10 @@ step "Rust 测试"
 cargo test --manifest-path src-tauri/Cargo.toml --locked
 cargo test --manifest-path src-tauri/ipc-types/Cargo.toml --locked
 
+# ts-rs 单测会重写 bindings，去掉可能的行尾空格差异，避免留下脏工作区。
+step "重新生成 TypeScript 绑定"
+pnpm gen:bindings
+
 if ((outdated)); then
   step "前端过期检查"
   pnpm outdated || true

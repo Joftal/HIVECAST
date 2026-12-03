@@ -223,6 +223,33 @@ pub(crate) fn remove_owned_files(
     Ok(freed)
 }
 
+/// 手动导出会生成 `相同 stem.export-1.ass`；它们也属于这场录像的旁挂，
+/// 删除整场或保留策略清理时不能留下无宿主的字幕副本。
+fn export_ass_sidecars(track: &Path) -> Vec<std::path::PathBuf> {
+    let Some(parent) = track.parent() else {
+        return Vec::new();
+    };
+    let Some(stem) = track.file_stem().and_then(|stem| stem.to_str()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{stem}.export-");
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            let number = name.strip_prefix(&prefix)?.strip_suffix(".ass")?;
+            if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            Some(entry.path())
+        })
+        .collect()
+}
+
 /// Only the original recording owns recorder sidecars and segments. A published
 /// derivative owns its exact file, regardless of what another recording calls itself.
 pub(crate) fn owned_files(
@@ -267,8 +294,9 @@ pub(crate) fn owned_files(
         files.extend([
             track.with_extension("ass"),
             crate::postprocess::danmaku_profile_path(&track),
-            track,
         ]);
+        files.extend(export_ass_sidecars(&track));
+        files.push(track);
     }
     let mut seen = HashSet::new();
     files.retain(|path| seen.insert(path.clone()));
@@ -501,10 +529,16 @@ mod tests {
             track.display()
         ))
         .unwrap();
+        let export = track.with_extension("export-1.ass");
+        let export_two = track.with_extension("export-2.ass");
+        std::fs::write(&export, b"x").unwrap();
+        std::fs::write(&export_two, b"x").unwrap();
         let session = db.get_session("s").unwrap().unwrap();
         let files = owned_files(&db, &session).unwrap();
         assert!(files.contains(&split), "split.json 必须清理");
         assert!(files.contains(&part), "残留分片必须清理");
+        assert!(files.contains(&export), "手导 ASS 副本应清理");
+        assert!(files.contains(&export_two), "多份手导 ASS 副本应清理");
         assert!(!files.contains(&source), "已删的源母带不应再次进入删除清单");
     }
 

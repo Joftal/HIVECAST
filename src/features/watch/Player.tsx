@@ -248,10 +248,14 @@ export default function Player({
   const [box, setBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   // 点播（回放）才有进度条；拖动时先用 scrubMs 显示预览位置，松手再决定要不要换窗口。
   const vod = durationMs !== undefined && durationMs > 0;
-  // HLS 尾分片有时越过名义窗口。控件、弹幕和续窗共用录像时间轴上的同一终点。
+  // HLS 的媒体时长可能因关键帧闭合比名义窗口多 1–2 秒。用实际 duration
+  // 作为窗口终点，避免进度条在 180s 冻结、随后又重播尾部的 1.25 秒。
+  const [mediaDuration, setMediaDuration] = useState(0);
   const windowEndMs = Math.min(
     vod ? durationMs : Infinity,
-    windowMs && windowMs > 0 ? startMs + windowMs : Infinity,
+    windowMs && windowMs > 0
+      ? startMs + (mediaDuration > 0 ? mediaDuration * 1000 : windowMs)
+      : Infinity,
   );
   const [positionMs, setPositionMs] = useState(startMs + (startAtSec ?? 0) * 1000);
   const [scrubMs, setScrubMs] = useState<number | null>(null);
@@ -375,6 +379,7 @@ export default function Player({
     // 让音量同步 effect 能把用户设置重新应用上去。
     startingRef.current = false;
     seekFloorRef.current = vod ? startAtRef.current : 0;
+    setMediaDuration(0);
     setPlaying(false);
     playingChangeRef.current?.(false);
     setStats(EMPTY_STATS);
@@ -825,6 +830,14 @@ export default function Player({
         className={fit === "cover" ? "h-full w-full object-cover" : "h-full w-full object-contain"}
         onPlay={() => setPlaying(true)}
         onPlaying={() => onPlayingChange?.(true)}
+        onLoadedMetadata={(event) => {
+          const duration = event.currentTarget.duration;
+          if (Number.isFinite(duration) && duration > 0) setMediaDuration(duration);
+        }}
+        onDurationChange={(event) => {
+          const duration = event.currentTarget.duration;
+          if (Number.isFinite(duration) && duration > 0) setMediaDuration(duration);
+        }}
         onSeeked={(event) => {
           // 关键帧回退时 currentTime 可能比目标略早；先修正进度基准，
           // 否则暂停拖动后进度条会继续按旧 seekFloor 卡住/回弹。
@@ -852,11 +865,16 @@ export default function Player({
           setPositionMs(next);
           onPositionChange?.(next);
         }}
-        onEnded={() => {
+        onEnded={(event) => {
           onPlayingChange?.(false);
           if (!vod || !onSeek || durationMs === undefined) return;
-          // 后端会为下个窗口预留回拖空间，并用 offset 将播放点对准此边界。
-          if (windowEndMs < durationMs) onSeek(windowEndMs);
+          // 用实际媒体时长而不是名义 windowEndMs 续窗，避免 GOP 多出的
+          // 1–2 秒被下一窗口重复播放。末尾贴住录像结尾时按全片时长。
+          const actual = Number.isFinite(event.currentTarget.duration)
+            ? startMs + event.currentTarget.duration * 1000
+            : windowEndMs;
+          const next = Math.min(durationMs, Math.max(windowEndMs, actual));
+          if (next < durationMs) onSeek(next);
         }}
         onClick={() => {
           // 设置浮层/画质菜单打开时，点画面只负责收起，不要顺带暂停或播放。

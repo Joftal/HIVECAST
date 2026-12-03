@@ -224,8 +224,13 @@ fn publish_one(
     size: u64,
     modified: std::time::SystemTime,
 ) -> Result<(), AppError> {
+    let same_timestamp = |meta: &std::fs::Metadata| {
+        meta.modified().is_ok_and(|actual| {
+            crate::fsutil::timestamps_match(actual, modified, crate::fsutil::TIMESTAMP_TOLERANCE)
+        })
+    };
     match std::fs::symlink_metadata(staged) {
-        Ok(meta) if meta.is_file() && meta.len() == size && meta.modified()? == modified => {
+        Ok(meta) if meta.is_file() && meta.len() == size && same_timestamp(&meta) => {
             // The checkpoint owns this file. It must survive *every* failed publication,
             // including Windows denying the attribute change used by TempPath::keep.
             let mut temp = tempfile::TempPath::try_from_path(staged)?;
@@ -243,7 +248,7 @@ fn publish_one(
         }
     }
     let meta = std::fs::symlink_metadata(dest).map_err(|e| AppError::from_io(e, dest))?;
-    if !meta.is_file() || meta.len() != size || meta.modified()? != modified {
+    if !meta.is_file() || meta.len() != size || !same_timestamp(&meta) {
         return Err(AppError::User(format!(
             "待登记成品已改变，请核对文件：{}",
             dest.display()

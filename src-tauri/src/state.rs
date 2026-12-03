@@ -78,6 +78,8 @@ impl AppState {
             AppError::from_io(err, &data_dir)
         })?;
 
+        crate::commands::cleanup_stale_merge_locks(&data_dir.join("pending-merges"));
+
         let db_path = data_dir.join("hivecast.db");
         #[cfg(windows)]
         let new_system_profile = !db_path

@@ -34,9 +34,9 @@
 .spinner { display: block; width: 15px; height: 15px; border: 1.75px solid currentColor; border-right-color: transparent; border-radius: var(--radius-pill); animation: spin .8s linear infinite; }
 
 .copy { position: relative; min-width: 0; flex: 1; font-size: var(--text-sm); letter-spacing: var(--tracking-body); line-height: 20px; }
-.title { position: relative; display: block; font-weight: 500; }
-.line { display: block; }
-.description { display: block; margin-top: 2px; color: var(--text-secondary); }
+.title { position: relative; display: block; font-weight: 500; overflow-wrap: anywhere; }
+.line { display: block; overflow-wrap: anywhere; }
+.description { display: block; margin-top: 2px; color: var(--text-secondary); overflow-wrap: anywhere; }
 
 /* Clips only while its width folds, so the focus ring stays whole at rest. */
 .actionSlot { display: flex; flex: none; justify-content: flex-end; margin-top: -4px; }

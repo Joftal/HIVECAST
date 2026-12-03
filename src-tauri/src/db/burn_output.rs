@@ -107,8 +107,24 @@ impl Db {
         let Some((raw, source, main)) = row else {
             return Ok(None);
         };
-        let receipt: BurnReceipt = serde_json::from_str(&raw)
-            .map_err(|e| AppError::Internal(format!("读取烧录登记单失败：{e}")))?;
+        let receipt: BurnReceipt = match serde_json::from_str(&raw) {
+            Ok(receipt) => receipt,
+            Err(err) => {
+                // 一条损坏的登记单不能让烧录、删除、删源和保留策略永久失败。
+                // 清掉坏 JSON 并留下明确错误，允许用户重新烧录或删除录像。
+                tracing::warn!(id, %err, "烧录登记单损坏，清除并标记失败");
+                self.lock()
+                    .execute(
+                        "UPDATE record_session
+                            SET burn_receipt=NULL, burn_state='failed',
+                                burn_error='烧录登记单损坏，请重新烧录'
+                          WHERE id=?1 AND burn_receipt=?2",
+                        (id, raw),
+                    )
+                    .map_err(db_err)?;
+                return Ok(None);
+            }
+        };
         let mut components = Path::new(&receipt.name).components();
         if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
             return Err(AppError::Path(receipt.name));
@@ -123,7 +139,11 @@ impl Db {
             Ok(meta)
                 if meta.is_file()
                     && meta.len() == receipt.size
-                    && meta.modified()? == receipt.modified =>
+                    && crate::fsutil::timestamps_match(
+                        meta.modified()?,
+                        receipt.modified,
+                        crate::fsutil::TIMESTAMP_TOLERANCE,
+                    ) =>
             {
                 self.finish_session_burn(id, &path.to_string_lossy())?;
                 Ok(Some(path))

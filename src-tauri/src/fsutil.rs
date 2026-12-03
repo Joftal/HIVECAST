@@ -14,8 +14,24 @@
 
 use std::io;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use tempfile::{NamedTempFile, PathPersistError, TempPath};
+
+/// 跨盘复制到 exFAT/FAT/SMB 后，mtime 常被截断到 1–2 秒精度。
+/// 登记单比较不能再用严格相等，否则内容完全相同的成品会被判定为“已改变”。
+pub(crate) const TIMESTAMP_TOLERANCE: Duration = Duration::from_secs(2);
+
+pub(crate) fn timestamps_match(
+    actual: SystemTime,
+    expected: SystemTime,
+    tolerance: Duration,
+) -> bool {
+    actual
+        .duration_since(expected)
+        .or_else(|_| expected.duration_since(actual))
+        .is_ok_and(|diff| diff <= tolerance)
+}
 
 /// `persist_noclobber` 是否因为文件系统不支持原子无覆盖改名而失败。
 #[cfg(unix)]
@@ -75,6 +91,26 @@ pub(crate) fn persist_named_noclobber(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timestamps_allow_cross_volume_rounding() {
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        assert!(timestamps_match(
+            base + Duration::from_millis(1_500),
+            base,
+            TIMESTAMP_TOLERANCE
+        ));
+        assert!(timestamps_match(
+            base,
+            base + Duration::from_millis(1_900),
+            TIMESTAMP_TOLERANCE
+        ));
+        assert!(!timestamps_match(
+            base + Duration::from_secs(5),
+            base,
+            TIMESTAMP_TOLERANCE
+        ));
+    }
 
     #[test]
     fn wrapper_still_refuses_to_overwrite() {

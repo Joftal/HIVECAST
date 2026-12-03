@@ -189,6 +189,10 @@ struct Active {
     child: Child,
     #[cfg(windows)]
     stop: WindowsRecordingStop,
+    /// Unix 没有 Windows 的 `q\n` 控制台通道；发出 SIGINT 后给 FFmpeg
+    /// 4 秒写完尾帧，超时由 poll_exit 强杀，不能无限等 60 秒看门狗。
+    #[cfg(not(windows))]
+    stop_deadline: Option<Instant>,
     /// 用户主动停止 / 平台下播时写入，用于收尾判定
     stop_reason: Option<String>,
     started: Instant,
@@ -284,7 +288,12 @@ impl Active {
         #[cfg(windows)]
         self.stop.request(&mut self.child);
         #[cfg(not(windows))]
-        crate::process::send_graceful(&mut self.child);
+        {
+            if self.stop_deadline.is_none() {
+                self.stop_deadline = Some(Instant::now() + Duration::from_secs(4));
+                crate::process::send_graceful(&mut self.child);
+            }
+        }
     }
 }
 
@@ -1328,6 +1337,8 @@ impl Recorder {
             child,
             #[cfg(windows)]
             stop: WindowsRecordingStop::default(),
+            #[cfg(not(windows))]
+            stop_deadline: None,
             stop_reason: None,
             started: Instant::now(),
             host_name: room.host_name.clone(),
@@ -1660,7 +1671,7 @@ impl Recorder {
                         Some(status)
                     };
                     #[cfg(not(windows))]
-                    let status = rec.kill_and_wait(&room_id).await;
+                    let status = rec.graceful_stop_and_wait(&room_id).await;
                     tracing::info!(room_id, "房间已删除，结束本次录制");
                     rec.finalize(
                         &app,
@@ -1868,6 +1879,25 @@ impl Recorder {
         active.stalls
     }
 
+    /// Unix 删房兜底：先 SIGINT 让 FFmpeg 写完尾帧，4 秒后再强杀。
+    /// Windows 的 request_stop 已经带同样超时，走原分支。
+    #[cfg(not(windows))]
+    async fn graceful_stop_and_wait(&self, room_id: &str) -> Option<std::process::ExitStatus> {
+        {
+            let mut inner = self.inner.lock().expect("录制状态被污染");
+            if let Some(active) = inner.get_mut(room_id) {
+                active.request_stop();
+            }
+        }
+        for _ in 0..45 {
+            if let Some((status, _)) = self.poll_exit(room_id) {
+                return Some(status);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        self.kill_and_wait(room_id).await
+    }
+
     /// 杀掉卡住的 ffmpeg 并等它真的退出：否则续录会和旧进程抢同一批分片。
     async fn kill_and_wait(&self, room_id: &str) -> Option<std::process::ExitStatus> {
         {
@@ -1891,7 +1921,19 @@ impl Recorder {
         #[cfg(windows)]
         let status = active.stop.poll(&mut active.child);
         #[cfg(not(windows))]
-        let status = active.child.try_wait().ok().flatten();
+        let status = {
+            let status = active.child.try_wait().ok().flatten();
+            if status.is_none()
+                && active
+                    .stop_deadline
+                    .is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                active.stop_deadline = None;
+                tracing::warn!("录制 FFmpeg 未及时响应停止请求，强制结束");
+                let _ = active.child.start_kill();
+            }
+            status
+        };
         status.map(|status| (status, active.stop_reason.clone()))
     }
 
@@ -2098,6 +2140,10 @@ impl Recorder {
             #[cfg(windows)]
             {
                 active.stop = WindowsRecordingStop::default();
+            }
+            #[cfg(not(windows))]
+            {
+                active.stop_deadline = None;
             }
             active.stderr_tail = stderr_tail;
             if count_restart {
