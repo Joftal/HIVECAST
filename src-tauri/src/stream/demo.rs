@@ -75,6 +75,7 @@ pub async fn ensure_demo(cache_root: &Path) -> Result<PathBuf, AppError> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| AppError::from_io(err, "ffmpeg"))?;
+    crate::process::track_child(&child);
 
     let output = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output())
         .await

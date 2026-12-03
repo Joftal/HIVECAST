@@ -235,10 +235,18 @@ impl Thumbs {
                 .arg("4")
                 .arg(&out);
         }
-        let output = command
-            .output()
-            .await
+        let child = command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
             .map_err(|err| AppError::Internal(format!("无法启动 ffmpeg：{err}")))?;
+        crate::process::track_child(&child);
+        let output = child
+            .wait_with_output()
+            .await
+            .map_err(|err| AppError::Internal(format!("等待 ffmpeg 失败：{err}")))?;
         if !output.status.success() {
             let text = String::from_utf8_lossy(&output.stderr);
             return Err(AppError::Ffmpeg(format!("缩略图生成失败：{}", text.trim())));

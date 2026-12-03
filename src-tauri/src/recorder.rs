@@ -1200,6 +1200,7 @@ impl Recorder {
                 return Err(AppError::Ffmpeg(format!("启动 ffmpeg 失败：{err}")));
             }
         };
+        crate::process::track_child(&child);
         let stderr_tail = drain_stderr(&mut child);
         if let Err(err) = write_pid_file(&path, child.id()) {
             if child.kill().await.is_ok() && path.metadata().is_ok_and(|m| m.len() == 0) {
@@ -2111,6 +2112,7 @@ impl Recorder {
                 return false;
             }
         };
+        crate::process::track_child(&child);
         let stderr_tail = drain_stderr(&mut child);
         if let Err(err) = write_pid_file(&path, child.id()) {
             tracing::warn!(%err, room_id, "续录无法登记 PID，停止本次子进程");
@@ -2760,6 +2762,7 @@ impl Recorder {
                 danmaku_path.as_deref(),
                 danmaku_count,
                 Some(&message),
+                None,
             ) {
                 tracing::warn!(%err, "登记收尾失败状态失败");
             }
@@ -3028,25 +3031,40 @@ impl Recorder {
         // 后处理结束后还有切弹幕、写库、封面三件收尾事：finalize 任务保持到
         // 它们全部完成，详情时间线才不会在「后处理 100%」后突然断掉。
         post_job.progress(75, "danmaku", Some("切分并导出弹幕"));
-        // 分片容器时长通常比标称 60 秒多出 0.2–0.5 秒，六段累计就能差出几秒。
-        // 切弹幕必须按实际容器时长推进，否则片段越靠后，弹幕相对画面越早。
+        // 无论单段还是分段，收尾都按实际容器时长落库：
+        // - 单段录制受直播 CDN 建连 GOP 缓冲与停录尾帧 flush 影响，实际媒体通常比墙钟长 2–5 秒（R-01）；
+        // - 分片录制多段累计偏移更大，切弹幕也必须按容器真实时长推进。
         let mut actual_durations: Vec<Option<i64>> = Vec::with_capacity(rendered.len());
-        if rendered.len() > 1 {
-            for clip in &rendered {
-                let probe = if clip.source_path.is_file() {
-                    &clip.source_path
+        for clip in &rendered {
+            let probe = if rendered.len() == 1 {
+                if clip.path.is_file() && clip.size > 0 {
+                    Some(&clip.path)
+                } else if clip.source_path.is_file() {
+                    Some(&clip.source_path)
                 } else {
-                    &clip.path
-                };
-                actual_durations.push(
-                    crate::post::media_duration_ms(probe)
-                        .await
-                        .map(|ms| ms as i64)
-                        .filter(|ms| *ms > 0),
-                );
-            }
+                    None
+                }
+            } else if clip.source_path.is_file() {
+                Some(&clip.source_path)
+            } else if clip.path.is_file() && clip.size > 0 {
+                Some(&clip.path)
+            } else {
+                None
+            };
+            let measured = match probe {
+                Some(path) => crate::post::media_duration_ms(path)
+                    .await
+                    .map(|ms| ms as i64)
+                    .filter(|ms| *ms > 0),
+                None => None,
+            };
+            actual_durations.push(measured);
         }
-        let clip_windows = clip_windows(&actual_durations);
+        let clip_windows = if rendered.len() > 1 {
+            clip_windows(&actual_durations)
+        } else {
+            None
+        };
         let first = rendered.first().cloned().unwrap_or(RenderedClip {
             source_path: source_path.clone(),
             path: source_path.clone(),
@@ -3123,6 +3141,7 @@ impl Recorder {
             .as_ref()
             .map(|windows| first.started_at + (windows[0].1 + 999) / 1000)
             .unwrap_or(first.ended_at);
+        let first_duration_ms = actual_durations.first().copied().flatten();
         match self.db.finish_session_with_post(
             &active.recording.session_id,
             final_status,
@@ -3138,6 +3157,7 @@ impl Recorder {
             db_danmaku_path.as_deref(),
             db_danmaku_count,
             error.as_deref(),
+            first_duration_ms,
         ) {
             Ok(()) => {
                 delete_source_after_commit(
@@ -4514,6 +4534,10 @@ async fn recover_split_manifest(
                 continue;
             }
         };
+        let measured_duration = crate::post::media_duration_ms(&final_path)
+            .await
+            .map(|ms| ms as i64)
+            .filter(|ms| *ms > 0);
         let source_text = source_path.as_ref().map(|path| path.display().to_string());
         let db_result = if let Some(existing) = existing.as_ref() {
             // 每个片段都要补分组：旧库/早期版本可能只有首片段写了 group_id，
@@ -4599,6 +4623,7 @@ async fn recover_split_manifest(
                 danmaku_path.as_deref(),
                 count,
                 manifest.error.as_deref(),
+                measured_duration,
             )
         } else {
             let session = RecordSession {
@@ -4610,7 +4635,8 @@ async fn recover_split_manifest(
                 reason: Some(manifest.reason.clone()),
                 file_path: Some(final_path.display().to_string()),
                 file_size: size,
-                duration_ms: (clip.ended_at - clip.started_at).max(0) * 1000,
+                duration_ms: measured_duration
+                    .unwrap_or_else(|| (clip.ended_at - clip.started_at).max(0) * 1000),
                 quality: manifest.quality.clone(),
                 quality_history: manifest.quality_history.clone(),
                 line: manifest.line.clone(),

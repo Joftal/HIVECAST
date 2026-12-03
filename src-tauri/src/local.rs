@@ -33,6 +33,9 @@ const MAX_ACTIVE: usize = 3;
 pub const WINDOW_MS: i64 = 180_000;
 /// 窗口起点相对播放点的提前量：往回拖一点不必重开窗口。
 pub const LEAD_MS: i64 = 45_000;
+/// 尾窗给 ffmpeg `-t` 的余量：避免 `-ss` 往前贴齐关键帧或容器尾差把最后几帧截断，
+/// 同时仍对损坏文件保持上限约束。
+const TAIL_WINDOW_MARGIN_MS: i64 = 10_000;
 
 /// 本地回放的三个独立版本：主文件、源封装、烧录派生版。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +72,7 @@ struct Active {
     child: Child,
     /// 打开时的实际文件；转封装/二次烧录后路径可能变化，命中缓存前必须比对。
     path: PathBuf,
+    duration_ms: i64,
     start_ms: i64,
     window_ms: i64,
     /// 回放期间一直持有的会话读锁。删除/删源要等它释放，避免 Windows 上
@@ -153,25 +157,55 @@ impl LocalPlayer {
             )
         })?;
 
-        let mut duration_ms = session.duration_ms.max(0);
-        if duration_ms <= 0 {
-            // 旧库/异常收尾可能留下 duration_ms=0。前端会把它当成直播，
-            // 进度条、拖动和 3 分钟换窗全部不可用；回放前用 ffprobe 补一次。
-            if let Some(measured) = crate::post::media_duration_ms(Path::new(&path)).await {
-                if measured > 0 {
-                    duration_ms = i64::try_from(measured).unwrap_or(i64::MAX);
-                    tracing::info!(
-                        session_id,
-                        variant = variant.slot(),
-                        duration_ms,
-                        "本地回放：duration_ms 缺失，已从文件探测"
-                    );
+        let wanted_path = PathBuf::from(&path);
+        // 若同一槽位已在播放同一文件，直接沿用已探测时长，避免窗口内跳转或换窗重复 ffprobe。
+        let cached_duration = {
+            let guard = self.current.lock().expect("本地回放状态被污染");
+            guard
+                .get(&slot)
+                .filter(|active| active.path == wanted_path)
+                .map(|active| active.duration_ms)
+        };
+        let duration_ms = match cached_duration {
+            Some(ms) => ms,
+            None => {
+                let mut duration_ms = session.duration_ms.max(0);
+                // 旧库或墙钟收尾可能留下 duration_ms=0 或偏小值（P0-02 / R-01），
+                // 首次打开时按文件实际容器时长校准，避免片尾被 HLS 窗口截断。
+                if let Some(measured) = crate::post::media_duration_ms(Path::new(&path)).await {
+                    if measured > 0 {
+                        let measured = i64::try_from(measured).unwrap_or(i64::MAX);
+                        let should_persist = variant == PlaybackVariant::Main
+                            && (session.duration_ms <= 0
+                                || (measured - session.duration_ms).abs() >= 500);
+                        if measured != duration_ms {
+                            tracing::info!(
+                                session_id,
+                                variant = variant.slot(),
+                                stored_duration_ms = duration_ms,
+                                actual_duration_ms = measured,
+                                "本地回放：已按文件实际时长校准 duration_ms"
+                            );
+                            duration_ms = measured;
+                        }
+                        if should_persist {
+                            if let Err(err) = db.update_session_duration(session_id, duration_ms) {
+                                tracing::debug!(
+                                    session_id,
+                                    duration_ms,
+                                    error = %err,
+                                    "回写校准后的 duration_ms 失败"
+                                );
+                            }
+                        }
+                    }
                 }
+                if self.closed.load(Ordering::SeqCst) {
+                    return Err(AppError::User("应用正在退出".into()));
+                }
+                duration_ms
             }
-            if self.closed.load(Ordering::SeqCst) {
-                return Err(AppError::User("应用正在退出".into()));
-            }
-        }
+        };
         let wanted = position_ms.unwrap_or(0).clamp(0, duration_ms);
         let title = db
             .get_room(&session.room_id)?
@@ -181,7 +215,6 @@ impl LocalPlayer {
         // 已经在放同一条、且目标位置在窗口内：复用现成的 HLS，别重复转封装。
         let stale = {
             let mut guard = self.current.lock().expect("本地回放状态被污染");
-            let wanted_path = PathBuf::from(&path);
             match guard.get(&slot) {
                 Some(active) if active.path == wanted_path && active.contains(wanted) => {
                     tracing::debug!(
@@ -195,7 +228,7 @@ impl LocalPlayer {
                         self.server.playlist_url(&active.key),
                         session_id,
                         &title,
-                        duration_ms,
+                        active.duration_ms,
                         active.start_ms,
                         active.window_ms,
                         wanted - active.start_ms,
@@ -239,7 +272,8 @@ impl LocalPlayer {
             AppError::from_io(err, &dir)
         })?;
 
-        let mut child = match spawn_window(Path::new(&path), &dir, start_ms, window_ms) {
+        let mut child = match spawn_window(Path::new(&path), &dir, start_ms, window_ms, duration_ms)
+        {
             Ok(child) => child,
             Err(err) => {
                 tracing::warn!(session_id, file = %path, error = %err, "本地回放：启动 ffmpeg 失败");
@@ -319,7 +353,8 @@ impl LocalPlayer {
                     key: key.clone(),
                     dir,
                     child,
-                    path: PathBuf::from(&path),
+                    path: wanted_path,
+                    duration_ms,
                     start_ms,
                     window_ms,
                     _media: media,
@@ -414,8 +449,23 @@ pub fn window_for(position_ms: i64, duration_ms: i64) -> (i64, i64) {
     (start, window_ms)
 }
 
-fn spawn_window(path: &Path, dir: &Path, start_ms: i64, window_ms: i64) -> Result<Child, AppError> {
+fn ffmpeg_window_duration_ms(start_ms: i64, window_ms: i64, duration_ms: i64) -> i64 {
+    if duration_ms > 0 && start_ms.saturating_add(window_ms) >= duration_ms {
+        window_ms.saturating_add(TAIL_WINDOW_MARGIN_MS)
+    } else {
+        window_ms
+    }
+}
+
+fn spawn_window(
+    path: &Path,
+    dir: &Path,
+    start_ms: i64,
+    window_ms: i64,
+    duration_ms: i64,
+) -> Result<Child, AppError> {
     let mut command = crate::process::background_async(ffmpeg::binary());
+    let limit_ms = ffmpeg_window_duration_ms(start_ms, window_ms, duration_ms);
     command
         .arg("-hide_banner")
         .arg("-nostdin")
@@ -432,7 +482,7 @@ fn spawn_window(path: &Path, dir: &Path, start_ms: i64, window_ms: i64) -> Resul
         .arg("-i")
         .arg(path)
         .arg("-t")
-        .arg(format!("{:.3}", window_ms as f64 / 1000.0))
+        .arg(format!("{:.3}", limit_ms as f64 / 1000.0))
         .arg("-map")
         .arg("0:v:0")
         .arg("-map")
@@ -457,9 +507,11 @@ fn spawn_window(path: &Path, dir: &Path, start_ms: i64, window_ms: i64) -> Resul
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
 
-    command
+    let child = command
         .spawn()
-        .map_err(|err| AppError::Ffmpeg(format!("启动本地回放失败：{err}")))
+        .map_err(|err| AppError::Ffmpeg(format!("启动本地回放失败：{err}")))?;
+    crate::process::track_child(&child);
+    Ok(child)
 }
 
 fn playback(
@@ -563,6 +615,71 @@ mod tests {
         assert!(contains(255_000, WINDOW_MS, 434_999));
         assert!(!contains(255_000, WINDOW_MS, 435_000));
         assert!(!contains(255_000, WINDOW_MS, 254_999));
+    }
+
+    #[test]
+    fn tail_window_adds_margin_while_mid_window_stays_exact() {
+        assert_eq!(ffmpeg_window_duration_ms(0, WINDOW_MS, 600_000), WINDOW_MS);
+        assert_eq!(
+            ffmpeg_window_duration_ms(420_000, WINDOW_MS, 600_000),
+            WINDOW_MS + TAIL_WINDOW_MARGIN_MS
+        );
+        assert_eq!(
+            ffmpeg_window_duration_ms(0, 76_766, 76_766),
+            76_766 + TAIL_WINDOW_MARGIN_MS
+        );
+        assert_eq!(ffmpeg_window_duration_ms(0, WINDOW_MS, 0), WINDOW_MS);
+    }
+
+    #[tokio::test]
+    #[ignore = "需要本机 FFmpeg"]
+    async fn replay_calibrates_short_stored_duration_and_persists_it() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let clip = root.join("video.mp4");
+        assert!(Command::new(ffmpeg::binary())
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=160x120:duration=5",
+                "-c:v",
+                "libx264",
+            ])
+            .arg(&clip)
+            .status()
+            .await
+            .unwrap()
+            .success());
+        let database = root.join("local.sqlite");
+        let db = Db::open(&database).unwrap();
+        let clip_sql = clip.display().to_string().replace('\'', "''");
+        // 模拟 R-01：库内按墙钟写入了非零但偏小的 2000ms，文件实际为 5000ms。
+        db.exec_batch_for_test(&format!(
+            "INSERT INTO room (id,platform,room_key,canonical_url,host_name,title,created_at,updated_at) VALUES ('r','bilibili','1','test','a','t',0,0);
+             INSERT INTO record_session (id,room_id,started_at,status,file_path,file_size,duration_ms) VALUES ('s','r',1,'finished','{clip_sql}',1000,2000);"
+        ))
+        .unwrap();
+        let player = LocalPlayer::new(root.join("cache"), StreamServer::start().await.unwrap());
+        let playback = player
+            .open(&db, "s", Some(0), PlaybackVariant::Main)
+            .await
+            .unwrap();
+        assert!(
+            playback.duration_ms >= 4_500,
+            "偏小的非零 duration_ms 必须按文件实际时长校准，实际={}",
+            playback.duration_ms
+        );
+        assert_eq!(playback.window_ms, playback.duration_ms);
+        assert_eq!(
+            db.get_session("s").unwrap().unwrap().duration_ms,
+            playback.duration_ms,
+            "主文件校准后的真实时长应持久化回数据库"
+        );
+        player.stop("s").await;
+        std::fs::remove_dir_all(&root).ok();
     }
     #[tokio::test]
     #[ignore = "需要本机 FFmpeg"]

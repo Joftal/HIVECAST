@@ -802,6 +802,7 @@ impl ViewManager {
                 );
                 AppError::Ffmpeg(format!("启动转封装失败：{err}"))
             })?;
+            crate::process::track_child(&child);
             self.server.register(&session_id, dir.clone());
             state.child = Some(child);
             state.session_id = Some(session_id.clone());

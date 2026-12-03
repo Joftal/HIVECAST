@@ -1386,6 +1386,7 @@ async fn finish_command(
             );
         }
     };
+    crate::process::track_child(&child);
     let tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
     let reader = child
         .stderr

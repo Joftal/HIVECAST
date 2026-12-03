@@ -1176,6 +1176,7 @@ impl Db {
     }
 
     /// 收尾并提交后处理结果：路径可能从源封装变成派生文件，所以一并更新。
+    /// 若已探测到容器真实毫秒时长，经 `duration_ms` 写入；否则退回墙钟估算。
     #[allow(clippy::too_many_arguments)]
     pub fn finish_session_with_post(
         &self,
@@ -1193,13 +1194,15 @@ impl Db {
         danmaku_path: Option<&str>,
         danmaku_count: i64,
         error: Option<&str>,
+        duration_ms: Option<i64>,
     ) -> Result<(), AppError> {
+        let measured_duration = duration_ms.filter(|ms| *ms > 0);
         let mut guard = self.lock();
         let conn = guard.transaction().map_err(db_err)?;
         conn.execute(
             "UPDATE record_session SET
                     status = ?2, reason = ?3, ended_at = ?4, file_path = ?5,
-                    file_size = ?6, duration_ms = MAX(0, (?4 - started_at) * 1000),
+                    file_size = ?6, duration_ms = COALESCE(?15, MAX(0, (?4 - started_at) * 1000)),
                     source_path = ?7, post_mode = ?8, post_state = ?9,
                     source_deleted = ?10, post_error = ?11,
                     danmaku_path = ?12, danmaku_count = ?13, error = ?14
@@ -1218,7 +1221,8 @@ impl Db {
                 post_error,
                 danmaku_path,
                 danmaku_count,
-                error
+                error,
+                measured_duration
             ],
         )
         .map_err(db_err)?;
@@ -1233,6 +1237,20 @@ impl Db {
             .map_err(db_err)?;
         refresh_room_last_session(&conn, &room_id).map_err(db_err)?;
         conn.commit().map_err(db_err)
+    }
+
+    /// 校准录像真实时长（例如回放首次 ffprobe 发现旧库 duration_ms=0 或墙钟偏小）。
+    pub fn update_session_duration(&self, id: &str, duration_ms: i64) -> Result<(), AppError> {
+        if duration_ms <= 0 {
+            return Ok(());
+        }
+        self.lock()
+            .execute(
+                "UPDATE record_session SET duration_ms = ?2 WHERE id = ?1",
+                params![id, duration_ms],
+            )
+            .map_err(db_err)?;
+        Ok(())
     }
 
     /// 源已经移进回收站后单独打标；失败只影响展示，不影响播放。
@@ -4425,6 +4443,7 @@ mod tests {
             None,
             0,
             None,
+            None,
         )
         .expect("提交后处理结果失败");
         let committed = db
@@ -4434,6 +4453,35 @@ mod tests {
         assert!(committed.source_deleted, "移入回收站后应标记源已删");
         assert_eq!(committed.status, "finished");
         assert_eq!(committed.duration_ms, 100_000);
+        // 显式传入容器真实毫秒时长时应覆盖墙钟估算，且 update_session_duration 可独立校准（R-01）。
+        db.finish_session_with_post(
+            "s-post",
+            "finished",
+            "stream_ended",
+            1_100,
+            &derived.display().to_string(),
+            13,
+            Some(&source.display().to_string()),
+            "convert",
+            "done",
+            true,
+            None,
+            None,
+            0,
+            None,
+            Some(104_567),
+        )
+        .expect("提交真实时长失败");
+        assert_eq!(
+            db.get_session("s-post").unwrap().unwrap().duration_ms,
+            104_567
+        );
+        db.update_session_duration("s-post", 108_900)
+            .expect("校准时长失败");
+        assert_eq!(
+            db.get_session("s-post").unwrap().unwrap().duration_ms,
+            108_900
+        );
         let items = db.media_group_items("s-post").expect("整组查询失败");
         assert!(!items[0].has_source, "源已删标记要同步到媒体库");
     }

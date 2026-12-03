@@ -748,6 +748,18 @@ export default function RoomRecordingsPage({
       ? playing.playback.durationMs
       : playing.item.durationMs
     : 0;
+  // 按当前播放版本展示对应文件大小（主文件/源封装/烧录版），避免顶栏与详情文件区矛盾（R-02）。
+  const playingSize = useMemo(() => {
+    if (!playing) return 0;
+    const matched = detailFiles.find(
+      (file) =>
+        file.role === playing.variant &&
+        file.state === "present" &&
+        file.exists &&
+        file.size > 0,
+    );
+    return matched ? matched.size : playing.item.size;
+  }, [playing, detailFiles]);
   const burnedVariant = playing?.variant === "burn";
   const canRetryPost = Boolean(
     playing && (playing.item.postState === "failed" || playing.item.postState === "cancelled"),
@@ -814,7 +826,18 @@ export default function RoomRecordingsPage({
     try {
       const playback = await mediaPlay(item.id, null, variant);
       if (!acceptPlayback(item, variant, seq)) return;
-      setPlaying({ item, playback, variant });
+      const syncedItem =
+        variant === "main" && playback.durationMs > 0 && playback.durationMs !== item.durationMs
+          ? { ...item, durationMs: playback.durationMs }
+          : item;
+      if (syncedItem !== item) {
+        setItems((prev) =>
+          prev.map((entry) =>
+            entry.id === item.id ? { ...entry, durationMs: playback.durationMs } : entry,
+          ),
+        );
+      }
+      setPlaying({ item: syncedItem, playback, variant });
     } catch (err) {
       notify.error(err, t("media.playFailed"));
     } finally {
@@ -839,7 +862,28 @@ export default function RoomRecordingsPage({
     try {
       const playback = await mediaPlay(item.id, null, variant);
       if (!acceptPlayback(item, variant, seq)) return;
-      setPlaying({ item, playback, variant });
+      const syncedItem =
+        variant === "main" && playback.durationMs > 0 && playback.durationMs !== item.durationMs
+          ? { ...item, durationMs: playback.durationMs }
+          : item;
+      if (syncedItem !== item) {
+        setItems((prev) =>
+          prev.map((entry) =>
+            entry.id === item.id ? { ...entry, durationMs: playback.durationMs } : entry,
+          ),
+        );
+        setTheaterGroup((prev) =>
+          prev
+            ? {
+                ...prev,
+                clips: prev.clips.map((clip) =>
+                  clip.id === item.id ? { ...clip, durationMs: playback.durationMs } : clip,
+                ),
+              }
+            : prev,
+        );
+      }
+      setPlaying({ item: syncedItem, playback, variant });
       await mediaStop(previous).catch(() => undefined);
     } catch (err) {
       if (seq === playSeqRef.current) desiredPlayRef.current = prevDesired;
@@ -1578,7 +1622,7 @@ export default function RoomRecordingsPage({
                     <span aria-hidden>·</span>
                     <span className="shrink-0 font-mono tabular-nums">{formatDuration(playingDurationMs)}</span>
                     <span aria-hidden>·</span>
-                    <span className="shrink-0 font-mono tabular-nums">{formatSize(playing.item.size)}</span>
+                    <span className="shrink-0 font-mono tabular-nums">{formatSize(playingSize)}</span>
                     {playing.item.clipCount > 1 ? (
                       <>
                         <span aria-hidden>·</span>
@@ -1728,7 +1772,7 @@ export default function RoomRecordingsPage({
                           value={t("platformName." + playing.item.platform, { defaultValue: playing.item.platform })}
                         />
                         <DetailRow label={t("media.colDuration")} value={formatDuration(playingDurationMs)} mono />
-                        <DetailRow label={t("media.colSize")} value={formatSize(playing.item.size)} mono />
+                        <DetailRow label={t("media.colSize")} value={formatSize(playingSize)} mono />
                         <DetailRow label={t("media.colDate")} value={formatDate(playing.item.startedAt)} mono />
                         {playing.item.clipCount > 1 ? (
                           <DetailRow

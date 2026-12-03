@@ -26,12 +26,116 @@ pub(crate) fn shutting_down() -> bool {
     *SHUTDOWN.borrow()
 }
 
+pub(crate) fn subscribe_shutdown() -> watch::Receiver<bool> {
+    SHUTDOWN.subscribe()
+}
+
 pub(crate) fn stop_probes() {
     PROBE_STOP.send_replace(true);
 }
 
 pub(crate) fn probes_stopped() -> bool {
     *PROBE_STOP.borrow()
+}
+
+/// Windows 子进程作业对象兜底：父进程崩溃或被强杀时由内核统一回收托管的 ffmpeg/ffprobe 子进程。
+#[cfg(windows)]
+mod win_job {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use std::ptr;
+    use std::sync::OnceLock;
+
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    pub(super) struct ProcessJob {
+        handle: OwnedHandle,
+    }
+
+    // OwnedHandle wrapping a Win32 Job Object handle is safe to share across threads for assignment.
+    unsafe impl Send for ProcessJob {}
+    unsafe impl Sync for ProcessJob {}
+
+    impl ProcessJob {
+        pub(super) fn create() -> std::io::Result<Self> {
+            let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+            if raw.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = unsafe {
+                SetInformationJobObject(
+                    raw,
+                    JobObjectExtendedLimitInformation,
+                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if ok == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(Self { handle })
+        }
+
+        pub(super) fn assign_raw(&self, process: HANDLE) -> std::io::Result<()> {
+            use std::os::windows::io::AsRawHandle;
+            let ok = unsafe { AssignProcessToJobObject(self.handle.as_raw_handle(), process) };
+            if ok == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+    }
+
+    static CHILD_JOB: OnceLock<Option<ProcessJob>> = OnceLock::new();
+
+    fn global_job() -> Option<&'static ProcessJob> {
+        CHILD_JOB
+            .get_or_init(|| match ProcessJob::create() {
+                Ok(job) => Some(job),
+                Err(err) => {
+                    tracing::warn!(%err, "初始化 Windows 子进程 Job Object 失败");
+                    None
+                }
+            })
+            .as_ref()
+    }
+
+    pub(super) fn track_handle(process: HANDLE) {
+        if let Some(job) = global_job() {
+            if let Err(err) = job.assign_raw(process) {
+                tracing::debug!(%err, "绑定子进程到 Windows Job Object 失败（可能已退出）");
+            }
+        }
+    }
+}
+
+/// 将托管子进程（ffmpeg/ffprobe 等）纳入生命周期托管；Windows 上绑定到 `KILL_ON_JOB_CLOSE` Job Object。
+pub(crate) fn track_child(child: &Child) {
+    #[cfg(windows)]
+    if let Some(handle) = child.raw_handle() {
+        win_job::track_handle(handle);
+    }
+    #[cfg(not(windows))]
+    let _ = child;
+}
+
+pub(crate) fn track_std_child(child: &std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        win_job::track_handle(child.as_raw_handle());
+    }
+    #[cfg(not(windows))]
+    let _ = child;
 }
 
 /// Keep console applications invisible when launched from the Windows GUI.
@@ -86,6 +190,7 @@ fn wait_for_tool(
         return Err(io::ErrorKind::Interrupted.into());
     }
     let mut child = cmd.stdin(Stdio::null()).spawn()?;
+    track_std_child(&child);
     let started = Instant::now();
     let error = loop {
         match child.try_wait() {
@@ -116,7 +221,14 @@ async fn media_probe_until(
     if *stop.borrow() {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    let mut child = cmd.kill_on_drop(true).spawn()?;
+    // 强制由底层统一收口管道，避免调用方漏设 Stdio::piped() 导致静默返回空输出（P0-01 / R-04）。
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    track_child(&child);
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     async fn read_pipe(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> io::Result<Vec<u8>> {
@@ -252,6 +364,71 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert_reaped(dir.path());
+    }
+
+    const ECHO_FIXTURE: &str = "HIVECAST_MEDIA_PROBE_ECHO";
+
+    #[test]
+    fn child_writes_stdout_and_stderr() {
+        if std::env::var_os(ECHO_FIXTURE).is_none() {
+            return;
+        }
+        println!("probe-stdout-marker");
+        eprintln!("probe-stderr-marker");
+    }
+
+    #[tokio::test]
+    async fn media_probe_forces_piped_stdout_and_stderr() {
+        let (_stop, signal) = watch::channel(false);
+        let mut cmd: tokio::process::Command = background(std::env::current_exe().unwrap()).into();
+        cmd.args([
+            "--exact",
+            "process::tests::child_writes_stdout_and_stderr",
+            "--nocapture",
+        ])
+        .env(ECHO_FIXTURE, "1");
+        // 故意不设 stdout/stderr，验证 media_probe_until 内部强制管道化（R-04）。
+        let output = media_probe_until(&mut cmd, Duration::from_secs(5), signal)
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("probe-stdout-marker"),
+            "stdout must be captured even when caller omitted Stdio::piped()"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("probe-stderr-marker"),
+            "stderr must be captured even when caller omitted Stdio::piped()"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_job_object_kills_child_when_handle_closes() {
+        use std::os::windows::io::AsRawHandle;
+
+        let dir = tempfile::tempdir().unwrap();
+        let job = win_job::ProcessJob::create().unwrap();
+        let mut child = fixture(dir.path()).stdin(Stdio::null()).spawn().unwrap();
+        job.assign_raw(child.as_raw_handle()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !dir.path().join("started").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(dir.path().join("started").exists(), "fixture did not start");
+
+        // 关闭 Job Object 句柄模拟父进程崩溃/被强杀：内核必须立即终止子进程。
+        drop(job);
+        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() && Instant::now() < wait_deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            child.try_wait().unwrap().is_some(),
+            "closing the Windows Job Object must terminate tracked children"
+        );
         assert_reaped(dir.path());
     }
 }

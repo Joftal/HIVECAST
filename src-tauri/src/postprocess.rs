@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hivecast_ipc::{DanmakuProfile, PostProgress, PostResult};
 use tauri::{AppHandle, Emitter};
@@ -236,11 +236,16 @@ fn flv_packet_mismatch(line: &str) -> bool {
         && values.next().is_none()
 }
 
-async fn run_merge_ffmpeg(
+async fn run_merge_ffmpeg_until(
+    binary: &str,
     args: Vec<OsString>,
     progress: Option<&Progress<'_>>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<bool, AppError> {
-    let mut command = crate::process::background_async(ffmpeg::binary());
+    if *shutdown.borrow() {
+        return Err(AppError::User("应用正在退出，合并已取消".into()));
+    }
+    let mut command = crate::process::background_async(binary);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -254,6 +259,7 @@ async fn run_merge_ffmpeg(
             .stdout(Stdio::piped());
     }
     let mut child = command.spawn()?;
+    crate::process::track_child(&child);
     use tokio::io::AsyncReadExt;
     let mut stream = child.stderr.take().expect("stderr configured as piped");
     let stderr_task = tokio::spawn(async move {
@@ -272,20 +278,16 @@ async fn run_merge_ffmpeg(
         }
         _ => None,
     };
-    let started = Instant::now();
-    let status = loop {
-        if crate::process::shutting_down() {
+    let status = match tokio::select! {
+        _ = shutdown.wait_for(|stopped| *stopped) => Err(AppError::User("应用正在退出，合并已取消".into())),
+        _ = tokio::time::sleep(TASK_TIMEOUT) => Err(AppError::Ffmpeg("合并超时".into())),
+        status = child.wait() => status.map_err(AppError::from),
+    } {
+        Ok(status) => status,
+        Err(err) => {
             // Release the output handle before MergeArtifacts removes the file on Windows.
-            child.kill().await?;
-            return Err(AppError::User("应用正在退出，合并已取消".into()));
-        }
-        if started.elapsed() >= TASK_TIMEOUT {
-            child.kill().await?;
-            return Err(AppError::Ffmpeg("合并超时".into()));
-        }
-        match child.try_wait()? {
-            Some(status) => break status,
-            None => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            let _ = child.kill().await;
+            return Err(err);
         }
     };
     let stderr = stderr_task
@@ -503,6 +505,26 @@ pub(crate) async fn merge_into(
     expected: Option<MergeDurationExpectation>,
     progress: Option<&Progress<'_>>,
 ) -> Result<PostResult, AppError> {
+    let binary = ffmpeg::binary();
+    merge_into_until(
+        &binary,
+        out,
+        sources,
+        expected,
+        progress,
+        crate::process::subscribe_shutdown(),
+    )
+    .await
+}
+
+async fn merge_into_until(
+    binary: &str,
+    out: PathBuf,
+    sources: &[PathBuf],
+    expected: Option<MergeDurationExpectation>,
+    progress: Option<&Progress<'_>>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<PostResult, AppError> {
     let list_path = out.with_extension("concat.txt");
     let mut list_file = std::fs::File::create_new(&list_path).map_err(|err| {
         let _ = std::fs::remove_file(&out);
@@ -559,7 +581,7 @@ pub(crate) async fn merge_into(
         out.as_os_str().to_os_string(),
     ];
     let started = std::time::Instant::now();
-    if run_merge_ffmpeg(args, progress).await? {
+    if run_merge_ffmpeg_until(binary, args, progress, shutdown).await? {
         tokio::time::timeout(TASK_TIMEOUT, verify_merge_packets(sources, &out))
             .await
             .map_err(|_| AppError::Ffmpeg("核对合并成品超时".into()))??;
@@ -1830,11 +1852,10 @@ fn escape_text(text: &str) -> String {
 mod tests {
     use super::*;
 
-    /// P1-01 模拟补测：让“FFmpeg”永久挂起，再广播退出信号。
-    /// 旧实现会一直等 `-c copy` 的子进程；新实现必须在 2 秒内杀进程并返回。
+    /// P1-01 / R-05：让“FFmpeg”永久挂起，再向局部退出通道发送停止信号。
+    /// 不修改全局 SHUTDOWN 或 ffmpeg 路径配置，可与其他测试并行运行。
     #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "会广播全局退出信号，需单独运行"]
     async fn p1_01_shutdown_cancels_a_hanging_merge() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1856,12 +1877,14 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        ffmpeg::set_configured_path(Some(fake.clone()));
 
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let task = tokio::spawn({
             let out = out.clone();
+            let fake_bin = fake.display().to_string();
             async move {
-                merge_into(
+                merge_into_until(
+                    &fake_bin,
                     out,
                     &[first, second],
                     Some(MergeDurationExpectation {
@@ -1869,6 +1892,7 @@ mod tests {
                         min_clip_ms: Some(1_000),
                     }),
                     None,
+                    shutdown_rx,
                 )
                 .await
             }
@@ -1887,7 +1911,7 @@ mod tests {
             .unwrap();
 
         let started = std::time::Instant::now();
-        crate::process::begin_shutdown();
+        shutdown_tx.send_replace(true);
         let result = tokio::time::timeout(std::time::Duration::from_secs(5), task)
             .await
             .expect("退出信号后合并仍不返回")
@@ -1904,8 +1928,11 @@ mod tests {
         );
         let alive = unsafe { libc::kill(pid, 0) } == 0;
         assert!(!alive, "假 ffmpeg 进程 {pid} 没有被杀掉");
+        assert!(
+            !crate::process::shutting_down(),
+            "测试不应污染全局 SHUTDOWN 状态"
+        );
 
-        ffmpeg::set_configured_path(None);
         std::fs::remove_dir_all(&dir).ok();
     }
 

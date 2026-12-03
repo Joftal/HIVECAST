@@ -2169,18 +2169,15 @@ fn room_merge_candidate(session: &RecordSession) -> bool {
     }
 }
 
-/// 把某个房间已完成的分段按时间顺序合并成一个 mp4。
-#[tauri::command]
-pub async fn room_merge_sessions(
-    state: State<'_, AppState>,
-    room_id: String,
-) -> Result<PostResult, AppError> {
-    let _command = state.admit_media_command().await?;
+fn list_room_merge_candidates(
+    db: &crate::db::Db,
+    room_id: &str,
+) -> Result<Vec<RecordSession>, AppError> {
     // 合并要覆盖整个房间的历史，分页读完（list_sessions 单页上限 500）。
     let mut all_sessions = Vec::new();
     let mut offset = 0;
     loop {
-        let page = state.db.list_sessions(Some(&room_id), 500, offset)?;
+        let page = db.list_sessions(Some(room_id), 500, offset)?;
         let count = page.len();
         all_sessions.extend(page);
         if count < 500 {
@@ -2189,28 +2186,44 @@ pub async fn room_merge_sessions(
         offset += count;
     }
     all_sessions.retain(|s| s.status != "recording" && s.reason.as_deref() != Some("merge"));
-    let candidate_ids: Vec<String> = all_sessions
+    all_sessions.retain(room_merge_candidate);
+    Ok(all_sessions)
+}
+
+fn verify_locked_room_merge_snapshot(
+    db: &crate::db::Db,
+    room_id: &str,
+    locked_ids: &[String],
+) -> Result<Vec<RecordSession>, AppError> {
+    let locked: std::collections::BTreeSet<&str> = locked_ids.iter().map(String::as_str).collect();
+    let fresh = list_room_merge_candidates(db, room_id)?;
+    let fresh_ids: std::collections::BTreeSet<&str> =
+        fresh.iter().map(|session| session.id.as_str()).collect();
+    if fresh_ids != locked {
+        return Err(AppError::User("录像列表已变化，请刷新媒体库后重试".into()));
+    }
+    Ok(fresh)
+}
+
+/// 把某个房间已完成的分段按时间顺序合并成一个 mp4。
+#[tauri::command]
+pub async fn room_merge_sessions(
+    state: State<'_, AppState>,
+    room_id: String,
+) -> Result<PostResult, AppError> {
+    let _command = state.admit_media_command().await?;
+    let mut candidate_ids: Vec<String> = list_room_merge_candidates(&state.db, &room_id)?
         .into_iter()
-        .filter(room_merge_candidate)
         .map(|session| session.id)
         .collect();
+    candidate_ids.sort();
     let mut _media = Vec::with_capacity(candidate_ids.len());
     for id in &candidate_ids {
         _media.push(state.db.use_media(id)?);
     }
-    // 加锁后重新读取整场快照：初读与加锁之间可能新增片段或完成收尾。
-    // 继续使用初读快照会少合并一段，或者把仍在收尾的场次交给 run_merge。
-    let mut sessions = Vec::with_capacity(candidate_ids.len());
-    for id in &candidate_ids {
-        let session = state
-            .db
-            .get_session(id)?
-            .ok_or_else(|| AppError::User("录像不存在".into()))?;
-        if !room_merge_candidate(&session) {
-            return Err(AppError::User("录像状态已变化，请刷新媒体库后重试".into()));
-        }
-        sessions.push(session);
-    }
+    // 加锁后重新扫描整场候选集并比对 ID 集合：初读与加锁之间若新增已完成片段
+    // 或既有片段状态变化，直接拒绝并提示刷新，避免静默少合并或漏锁（R-03）。
+    let sessions = verify_locked_room_merge_snapshot(&state.db, &room_id, &candidate_ids)?;
     ensure_merge_finalized(&state.db, &sessions)?;
     run_merge(
         &state.db,
@@ -2907,6 +2920,34 @@ mod tests {
         row.status = "finished".into();
         assert!(room_merge_candidate(&row));
         assert_eq!(merge_plan(vec![row]).missing.len(), 1);
+    }
+
+    #[test]
+    fn room_merge_snapshot_rejects_newly_finished_clip_after_initial_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(Path::new(":memory:")).unwrap();
+        db.exec_batch_for_test("INSERT INTO room (id,platform,room_key,canonical_url,host_name,title,created_at,updated_at) VALUES ('room','bilibili','1','test','a','t',0,0)").unwrap();
+        let clip_a = dir.path().join("a.flv");
+        let clip_b = dir.path().join("b.flv");
+        std::fs::write(&clip_a, b"aaa").unwrap();
+        std::fs::write(&clip_b, b"bbb").unwrap();
+        db.create_session(&session("a", 10, clip_a)).unwrap();
+        let initial: Vec<String> = list_room_merge_candidates(&db, "room")
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(initial, vec!["a"]);
+        assert_eq!(
+            verify_locked_room_merge_snapshot(&db, "room", &initial)
+                .unwrap()
+                .len(),
+            1
+        );
+        // 模拟初读与加锁之间新增完成片段 b：不能静默少合并，必须拒绝并提示刷新（R-03）。
+        db.create_session(&session("b", 20, clip_b)).unwrap();
+        let err = verify_locked_room_merge_snapshot(&db, "room", &initial).unwrap_err();
+        assert!(err.to_string().contains("刷新媒体库"), "{err}");
     }
 
     #[tokio::test]
