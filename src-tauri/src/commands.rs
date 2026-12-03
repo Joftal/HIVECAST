@@ -2425,10 +2425,11 @@ async fn run_merge(
         Ok(merged) => job.finish("done", merged.warning.as_deref()),
         Err(e) => job.finish("failed", Some(&e.to_string())),
     }
+    // 不要在 drop(lock) 后立即 unlink 锁文件：Unix flock 绑定在 inode 上，
+    // 并发任务可能在释放锁与删文件之间拿到旧 inode 的锁，删路径后第三个任务
+    // 会建出新 inode 并发进入 execute_merge。旧锁统一由启动期单实例下的
+    // cleanup_stale_merge_locks 清理。
     drop(lock);
-    if let Err(err) = std::fs::remove_file(&lock_path) {
-        tracing::debug!(file = %lock_path.display(), %err, "清理合并锁文件失败");
-    }
     result
 }
 
@@ -2594,7 +2595,10 @@ fn merge_danmaku_files(
         });
     if export_ass {
         if let Some(track) = &chat.path {
-            if let Err(e) = postprocess::write_danmaku_ass_if_missing(track) {
+            let canvas = crate::post::probe_display_size_sync(video)
+                .map(|(width, height)| postprocess::AssCanvas::new(width, height))
+                .unwrap_or_default();
+            if let Err(e) = postprocess::write_danmaku_ass_if_missing_for_canvas(track, canvas) {
                 chat.warnings.push(e.to_string());
             }
         }
@@ -4888,12 +4892,6 @@ pub async fn media_delete_group(
     if sessions.is_empty() {
         return Err(AppError::User("录像不存在".into()));
     }
-    if delete_file {
-        for session in &sessions {
-            state.db.recover_burn_output(&session.id)?;
-        }
-        sessions = state.db.group_sessions(&group_id)?;
-    }
     if sessions.iter().any(|session| session.status == "recording") {
         return Err(AppError::User("这场直播还在录制，先停下再删除".into()));
     }
@@ -4905,6 +4903,13 @@ pub async fn media_delete_group(
             "片段 {} 还有烧录或后处理在运行，先取消再删除",
             busy.id
         )));
+    }
+    // 确认整场均非录制中且无活跃后处理后再补登记烧录，避免被拒绝的删除请求改动库状态。
+    if delete_file {
+        for session in &sessions {
+            state.db.recover_burn_output(&session.id)?;
+        }
+        sessions = state.db.group_sessions(&group_id)?;
     }
 
     let mut removed = 0u32;

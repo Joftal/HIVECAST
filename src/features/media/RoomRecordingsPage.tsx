@@ -743,6 +743,11 @@ export default function RoomRecordingsPage({
   }, [playing?.item.id]);
 
   const playingPostJob = playing ? postJobs[playing.item.id] : undefined;
+  const playingDurationMs = playing
+    ? playing.playback.durationMs > 0
+      ? playing.playback.durationMs
+      : playing.item.durationMs
+    : 0;
   const burnedVariant = playing?.variant === "burn";
   const canRetryPost = Boolean(
     playing && (playing.item.postState === "failed" || playing.item.postState === "cancelled"),
@@ -813,7 +818,7 @@ export default function RoomRecordingsPage({
     } catch (err) {
       notify.error(err, t("media.playFailed"));
     } finally {
-      setPlayBusy(null);
+      if (seq === playSeqRef.current) setPlayBusy(null);
     }
   };
 
@@ -825,6 +830,7 @@ export default function RoomRecordingsPage({
       return;
     }
     const previous = playing.item.id;
+    const prevDesired = desiredPlayRef.current;
     const variant = variantForClip(item);
     setPlayBusy(item.id);
     setConfirmSourceDelete(false);
@@ -836,6 +842,7 @@ export default function RoomRecordingsPage({
       setPlaying({ item, playback, variant });
       await mediaStop(previous).catch(() => undefined);
     } catch (err) {
+      if (seq === playSeqRef.current) desiredPlayRef.current = prevDesired;
       notify.error(err, t("media.playFailed"));
     } finally {
       if (seq === playSeqRef.current) setPlayBusy(null);
@@ -848,6 +855,7 @@ export default function RoomRecordingsPage({
     if (!playing || playing.variant === variant) return;
     const item = playing.item;
     const previousVariant = playing.variant;
+    const prevDesired = desiredPlayRef.current;
     const positionMs = playPositionRef.current;
     setPlayBusy(item.id);
     setConfirmSourceDelete(false);
@@ -859,6 +867,7 @@ export default function RoomRecordingsPage({
       setPlaying({ item, playback, variant });
       await mediaStopVariant(item.id, previousVariant).catch(() => undefined);
     } catch (err) {
+      if (seq === playSeqRef.current) desiredPlayRef.current = prevDesired;
       notify.error(err, t("media.playFailed"));
     } finally {
       if (seq === playSeqRef.current) setPlayBusy(null);
@@ -1567,7 +1576,7 @@ export default function RoomRecordingsPage({
                     <span aria-hidden>·</span>
                     <span className="shrink-0 font-mono tabular-nums">{formatDate(playing.item.startedAt)}</span>
                     <span aria-hidden>·</span>
-                    <span className="shrink-0 font-mono tabular-nums">{formatDuration(playing.item.durationMs)}</span>
+                    <span className="shrink-0 font-mono tabular-nums">{formatDuration(playingDurationMs)}</span>
                     <span aria-hidden>·</span>
                     <span className="shrink-0 font-mono tabular-nums">{formatSize(playing.item.size)}</span>
                     {playing.item.clipCount > 1 ? (
@@ -1655,7 +1664,7 @@ export default function RoomRecordingsPage({
                     volume={volume}
                     onVolumeChange={changeVolume}
                     onFatal={(detail) => notify.error(detail, t("media.playFailed"))}
-                    durationMs={playing.item.durationMs}
+                    durationMs={playingDurationMs}
                     startMs={playing.playback.startMs}
                     windowMs={playing.playback.windowMs}
                     startAtSec={playing.playback.offsetMs / 1000}
@@ -1718,7 +1727,7 @@ export default function RoomRecordingsPage({
                           label={t("media.colPlatform")}
                           value={t("platformName." + playing.item.platform, { defaultValue: playing.item.platform })}
                         />
-                        <DetailRow label={t("media.colDuration")} value={formatDuration(playing.item.durationMs)} mono />
+                        <DetailRow label={t("media.colDuration")} value={formatDuration(playingDurationMs)} mono />
                         <DetailRow label={t("media.colSize")} value={formatSize(playing.item.size)} mono />
                         <DetailRow label={t("media.colDate")} value={formatDate(playing.item.startedAt)} mono />
                         {playing.item.clipCount > 1 ? (

@@ -1,11 +1,12 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { Checkbox } from "../../components/arc/checkbox/checkbox";
 import { Button, Segmented, cx } from "../../components/ui/Controls";
 import { SelectMenu } from "../../components/ui/SelectMenu";
 import DanmakuFontPreview from "./DanmakuFontPreview";
 import {
+  flushPendingDanmakuSave,
   snapArea,
   useDanmakuPrefs,
   type DanmakuFontFamily,
@@ -97,6 +98,10 @@ export default function DanmakuSettingsPanel({ scope = "session", embedded = fal
   const { t } = useTranslation();
   const prefs = useDanmakuPrefs();
   const [advanced, setAdvanced] = useState(false);
+  useEffect(
+    () => (scope === "global" ? () => flushPendingDanmakuSave() : undefined),
+    [scope],
+  );
   const apply = (patch: Parameters<typeof prefs.set>[0]) => {
     if (scope === "global") prefs.setGlobal(patch);
     else prefs.set(patch);
@@ -106,7 +111,7 @@ export default function DanmakuSettingsPanel({ scope = "session", embedded = fal
   const saveError = scope === "global" && prefs.saveError ? (
     <div role="alert" className="flex items-center gap-2 px-3 py-2 text-xs text-rec">
       <span>{t("settings.saveFailed")} · {prefs.saveError}</span>
-      <button type="button" className="underline" onClick={() => prefs.setGlobal({})}>
+      <button type="button" className="underline" onClick={() => prefs.retrySave()}>
         {t("media.retry")}
       </button>
     </div>

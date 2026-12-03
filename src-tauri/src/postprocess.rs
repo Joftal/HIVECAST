@@ -332,7 +332,9 @@ async fn packet_counts(probe: &str, path: &Path, source: bool) -> Result<PacketC
                 "json",
             ])
             .arg(path)
-            .stdin(Stdio::null()),
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
         Duration::from_secs(120),
     )
     .await
@@ -1075,7 +1077,8 @@ impl ScLayout {
         let body_fs = px(SC_BODY_FONT_PX);
         let radius = px(SC_RADIUS_PX);
         let gap = px(SC_GAP_PX);
-        let slot_step = top_h + bottom_min_h + 2 * line_h + gap;
+        let max_card_h = top_h + (2 * pad_y + SC_MAX_LINES as i64 * line_h).max(bottom_min_h);
+        let slot_step = max_card_h + gap;
         let bottom_px = if canvas.height < 420 {
             SC_BOTTOM_PX * 0.72
         } else {
@@ -1222,10 +1225,6 @@ pub(crate) fn danmaku_to_ass_for_canvas(
     write_danmaku_ass(jsonl, AssName::NextAvailable, canvas)
 }
 
-pub fn write_danmaku_ass_if_missing(jsonl: &Path) -> Result<PostResult, AppError> {
-    write_danmaku_ass_if_missing_for_canvas(jsonl, AssCanvas::default())
-}
-
 pub(crate) fn write_danmaku_ass_if_missing_for_canvas(
     jsonl: &Path,
     canvas: AssCanvas,
@@ -1347,11 +1346,15 @@ fn render_danmaku_ass(jsonl: &Path, canvas: AssCanvas) -> Result<String, AppErro
     let name_alpha_tag = format!("\\alpha&H{name_alpha:02X}&");
     let font_name = ass_font_family(&profile.font_family);
     let bold = if profile.bold { 1 } else { 0 };
-    let (outline, shadow) = match profile.outline.as_str() {
+    let (outline_px, shadow_px) = match profile.outline.as_str() {
         "outline" => (2.5, 0.0),
         "shadow45" => (0.0, 1.5),
         _ => (2.0, 1.0),
     };
+    // ScaledBorderAndShadow=yes 会按 canvas.height / PLAY_RES_Y 放大描边与阴影；
+    // 这里按 unit 换算成 PlayRes 单位，避免 1440p/4K 描边膨胀成黑块。
+    let outline = outline_px * unit;
+    let shadow = shadow_px * unit;
     let sc_layout = ScLayout::new(canvas, font_scale, profile.scale_with_screen);
 
     let mut ass = String::new();
@@ -1374,7 +1377,7 @@ fn render_danmaku_ass(jsonl: &Path, canvas: AssCanvas) -> Result<String, AppErro
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
     );
 
-    let mut lane_free = vec![0i64; lane_count];
+    let mut scroll_lanes: Vec<Option<ScrollLane>> = vec![None; lane_count];
     // 顶部/底部固定弹幕各占半屏，和 Canvas / B 站的 area=50 一致；
     // 不能乘 profile.area，显示区域只限制滚动弹幕。
     let fixed_lane_count = (((PLAY_RES_Y - 2 * lane_top) as f64 * 0.5) / lane_height as f64)
@@ -1438,7 +1441,7 @@ fn render_danmaku_ass(jsonl: &Path, canvas: AssCanvas) -> Result<String, AppErro
                     sc_layout.body_fs as f64,
                     sc_layout.card_w as f64 - 2.0 * sc_layout.pad_x as f64,
                 );
-                let y = slot_bottom - sc_layout.card_height(lines.len());
+                let y = (slot_bottom - sc_layout.card_height(lines.len())).max(0);
                 sc_free[slot] = at + hold;
                 sc_cards.push((slot, at, at + hold, y, line));
                 continue;
@@ -1470,12 +1473,15 @@ fn render_danmaku_ass(jsonl: &Path, canvas: AssCanvas) -> Result<String, AppErro
             ));
             continue;
         }
-        // ASS 不能延迟事件；overlap=false 时轨道满只能丢弃这一条，
-        // 不能复用仍在显示的轨道叠字。
-        let lane = if let Some(lane) = lane_free.iter().position(|until| *until <= at) {
+        // ASS 不能延迟事件；固定时长下长弹幕比短弹幕快，复用轨道必须同时
+        // 满足「尾离右缘 + 24 CSS px」且「前条离场前不会被后条追尾」。
+        // overlap=false 时轨道满只能跳过；overlap=true 时所有轨道都不可用再兜底叠放。
+        let lane = if let Some(lane) = scroll_lanes.iter().position(|last| {
+            scroll_lane_accepts(*last, at, width as i64, play_res_x, scroll_duration)
+        }) {
             lane
         } else if profile.overlap {
-            pick_lane(&lane_free, at)
+            pick_scroll_lane(&scroll_lanes)
         } else {
             continue;
         };
@@ -1485,7 +1491,10 @@ fn render_danmaku_ass(jsonl: &Path, canvas: AssCanvas) -> Result<String, AppErro
         let lane_ms = ((width as f64 + lane_gap) / (play_res_x + width as i64) as f64
             * scroll_duration as f64)
             .round() as i64;
-        lane_free[lane] = at + lane_ms.max(1);
+        scroll_lanes[lane] = Some(ScrollLane {
+            at,
+            free_at: at + lane_ms.max(1),
+        });
         ass.push_str(&format!(
             "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\move({play_res_x},{y},-{width},{y}){text_alpha_tag}\\c{colour}}}{body}\n",
             ass_time(at),
@@ -1501,7 +1510,8 @@ fn render_danmaku_ass(jsonl: &Path, canvas: AssCanvas) -> Result<String, AppErro
             play_res_x - sc_layout.margin - sc_layout.card_w
         } else {
             sc_layout.margin
-        };
+        }
+        .clamp(0, (play_res_x - sc_layout.card_w).max(0));
         ass.push_str(&render_sc_card(
             at,
             end,
@@ -1644,13 +1654,18 @@ fn incomplete_ass_at(track: &Path, path: &Path, count: i64) -> Result<bool, AppE
             }
         }
     }
-    let expected = render_danmaku_ass(track, AssCanvas::default())?;
+    let canvas = crate::post::probe_track_display_size(track)
+        .map(|(width, height)| AssCanvas::new(width, height))
+        .unwrap_or_default();
+    let expected = render_danmaku_ass(track, canvas)?;
     if reader.get_ref().metadata()?.len() >= expected.len() as u64 {
         return Ok(false);
     }
     reader.rewind()?;
     reader.read_to_end(&mut bytes)?;
-    if !expected.as_bytes().starts_with(&bytes) {
+    let matches_expected = expected.as_bytes().starts_with(&bytes)
+        || (bytes.starts_with(LEGACY_HEADER) && bytes.contains(&b'\n') && !bytes.ends_with(b"\n"));
+    if !matches_expected {
         return Ok(false);
     }
     // An edited subtitle can legitimately end after any complete event. Older
@@ -1700,7 +1715,10 @@ pub(crate) fn recover_danmaku_ass(track: &Path, count: i64) -> Result<(), AppErr
         }
         tracing::warn!(path = %saved.display(), "旧版不完整字幕已留存");
     }
-    match write_danmaku_ass_if_missing(track) {
+    let canvas = crate::post::probe_track_display_size(track)
+        .map(|(width, height)| AssCanvas::new(width, height))
+        .unwrap_or_default();
+    match write_danmaku_ass_if_missing_for_canvas(track, canvas) {
         Ok(_) => Ok(()),
         Err(AppError::Io(err))
             if err.kind() == std::io::ErrorKind::AlreadyExists
@@ -1712,6 +1730,48 @@ pub(crate) fn recover_danmaku_ass(track: &Path, count: i64) -> Result<(), AppErr
     }
 }
 
+#[derive(Clone, Copy)]
+struct ScrollLane {
+    at: i64,
+    free_at: i64,
+}
+
+/// 检查新滚动弹幕能否安全复用该轨道（与前端 Canvas 的追尾判定同源）：
+/// 1. 前一条的尾巴已离开右边界并留出 `lane_gap` 间隙；
+/// 2. 固定滚动时长下长弹幕速度更快，前一条完全离开左边界（`last.at + scroll_duration`）
+///    时，新弹幕的左边缘仍须 `>= 0`，否则会在画面中途追尾相撞。
+fn scroll_lane_accepts(
+    last: Option<ScrollLane>,
+    at: i64,
+    new_width: i64,
+    play_res_x: i64,
+    scroll_duration: i64,
+) -> bool {
+    let Some(last) = last else {
+        return true;
+    };
+    if at < last.free_at {
+        return false;
+    }
+    let remaining = last.at + scroll_duration - at;
+    if remaining <= 0 {
+        return true;
+    }
+    let new_speed = (play_res_x + new_width) as f64 / scroll_duration as f64;
+    let new_left_at_old_exit = play_res_x as f64 - remaining as f64 * new_speed;
+    new_left_at_old_exit >= 0.0
+}
+
+fn pick_scroll_lane(lanes: &[Option<ScrollLane>]) -> usize {
+    lanes
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, lane)| lane.map_or(i64::MIN, |item| item.free_at))
+        .map(|(index, _)| index)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
 fn pick_lane(free: &[i64], at: i64) -> usize {
     if let Some(index) = free.iter().position(|until| *until <= at) {
         return index;
@@ -1723,7 +1783,8 @@ fn pick_lane(free: &[i64], at: i64) -> usize {
         .unwrap_or(0)
 }
 
-/// 粗略估宽：中日韩字符按字宽算，ASCII 折半。
+/// 粗略估宽：中日韩字符按字宽算，ASCII 折半；下限随当前字号缩放，
+/// 避免 4K 下 `unit = 1/3` 时硬编码 40 PlayRes 单位把短文本估宽 3 倍。
 fn estimate_width(text: &str, font_size: f64) -> u32 {
     let mut width = 0.0f64;
     for ch in text.chars() {
@@ -1733,7 +1794,7 @@ fn estimate_width(text: &str, font_size: f64) -> u32 {
             font_size
         };
     }
-    width.max(40.0) as u32
+    width.max((font_size * 1.2).max(1.0)).round() as u32
 }
 
 fn ass_time(ms: i64) -> String {
@@ -2647,8 +2708,8 @@ mod tests {
         .unwrap();
         let result = danmaku_to_ass(&file).unwrap();
         let text = std::fs::read_to_string(&result.path).unwrap();
-        // 三行卡片高 175（56 顶栏 + 119 正文），槽位步长 179。
-        // 自底向上依次为 461、282、103；三张卡不能重叠。
+        // 三行卡片高 175（56 顶栏 + 119 正文），槽位步长 187（175 + 12 间距）。
+        // 自底向上依次为 461、274、87；三张卡不能重叠。
         let mut ys: Vec<i64> = text
             .match_indices("\\pos(25,")
             .filter_map(|(index, marker)| {
@@ -2663,9 +2724,9 @@ mod tests {
             .collect();
         ys.sort_unstable();
         ys.dedup();
-        assert_eq!(ys, vec![103, 282, 461], "三张 SC 槽位不能重叠：{text}");
-        assert_eq!(ys[1] - ys[0], 179, "槽位步长：{ys:?}");
-        assert_eq!(ys[2] - ys[1], 179, "槽位步长：{ys:?}");
+        assert_eq!(ys, vec![87, 274, 461], "三张 SC 槽位不能重叠：{text}");
+        assert_eq!(ys[1] - ys[0], 187, "槽位步长：{ys:?}");
+        assert_eq!(ys[2] - ys[1], 187, "槽位步长：{ys:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2716,7 +2777,7 @@ mod tests {
         assert!(text.contains("PlayResX: 405"));
         assert!(text.contains("PlayResY: 720"));
         // 1920 高时 Canvas 字号上限 40px，换算成 720 单位是 15。
-        assert!(text.contains("Style: Danmaku,PingFang SC,15.0,"));
+        assert!(text.contains(&format!("Style: Danmaku,{},15.0,", danmaku_font())));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2796,7 +2857,7 @@ mod tests {
                 "{w}x{h} PlayResX"
             );
             assert!(
-                text.contains(&format!("Style: Danmaku,PingFang SC,{font},")),
+                text.contains(&format!("Style: Danmaku,{},{font},", danmaku_font())),
                 "{w}x{h} font: {text}"
             );
             assert!(
@@ -2814,5 +2875,146 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn packet_counts_captures_stdout_and_rejects_stderr_via_media_probe() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ok_probe = dir.path().join("ffprobe-ok");
+        std::fs::write(
+            &ok_probe,
+            "#!/bin/sh\nprintf '%s' '{\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"h264\",\"nb_read_packets\":\"1025\"},{\"codec_type\":\"audio\",\"codec_name\":\"aac\",\"nb_read_packets\":\"2048\"}]}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&ok_probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let counts = packet_counts(
+            ok_probe.to_str().unwrap(),
+            &dir.path().join("clip.flv"),
+            true,
+        )
+        .await
+        .expect("media_probe 必须捕获 ffprobe 的 stdout JSON");
+        assert_eq!(counts.get("video"), Some(&("h264".to_string(), 1025)));
+        assert_eq!(counts.get("audio"), Some(&("aac".to_string(), 2048)));
+
+        let err_probe = dir.path().join("ffprobe-err");
+        std::fs::write(
+            &err_probe,
+            "#!/bin/sh\nprintf '%s' '{\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"h264\",\"nb_read_packets\":\"10\"}]}'\necho 'corrupt packet' >&2\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&err_probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            packet_counts(
+                err_probe.to_str().unwrap(),
+                &dir.path().join("clip.flv"),
+                false,
+            )
+            .await
+            .is_err(),
+            "非空 stderr 必须被捕获并拒绝"
+        );
+    }
+
+    #[test]
+    fn ass_scroll_prevents_fast_long_danmaku_from_catching_short_danmaku() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("catchup.jsonl");
+        std::fs::write(
+            &jsonl,
+            concat!(
+                "{\"t\":0,\"c\":\"哈哈\",\"col\":16777215,\"k\":\"chat\",\"p\":\"scroll\"}\n",
+                "{\"t\":500,\"c\":\"这是一条很长的滚动弹幕用来验证固定时长追尾重叠问题\",\"col\":16777215,\"k\":\"chat\",\"p\":\"scroll\"}\n"
+            ),
+        )
+        .unwrap();
+        let profile = DanmakuProfile {
+            overlap: false,
+            ..Default::default()
+        };
+        write_profile_sidecar(&jsonl, &profile).unwrap();
+        let ass = dir.path().join("catchup.ass");
+        write_danmaku_ass_for_burn(&jsonl, &ass, AssCanvas::new(1280, 720)).unwrap();
+        let text = std::fs::read_to_string(&ass).unwrap();
+        let ys: Vec<i64> = text
+            .lines()
+            .filter(|line| line.starts_with("Dialogue: 0,"))
+            .filter_map(|line| {
+                let start = line.find("\\move(")? + 6;
+                line[start..].split(',').nth(1)?.parse().ok()
+            })
+            .collect();
+        assert_eq!(
+            ys,
+            vec![4, 35],
+            "长弹幕会追尾短弹幕，必须排入下一轨道：{text}"
+        );
+    }
+
+    #[test]
+    fn ass_outline_and_shadow_scale_with_canvas_unit_for_4k() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("4k.jsonl");
+        std::fs::write(
+            &jsonl,
+            "{\"t\":0,\"c\":\"4K描边\",\"col\":16777215,\"k\":\"chat\",\"p\":\"scroll\"}\n",
+        )
+        .unwrap();
+        let profile = DanmakuProfile {
+            outline: "outline".into(),
+            ..Default::default()
+        };
+        write_profile_sidecar(&jsonl, &profile).unwrap();
+        let ass_4k = dir.path().join("4k.ass");
+        write_danmaku_ass_for_burn(&jsonl, &ass_4k, AssCanvas::new(3840, 2160)).unwrap();
+        let text_4k = std::fs::read_to_string(&ass_4k).unwrap();
+        // 4K 下 unit = 720/2160 = 1/3：outline 2.5 * 1/3 = 0.8，libass 放大 3x 后回落约 2.4px。
+        assert!(
+            text_4k.contains(",1,0.8,0.0,7,"),
+            "4K 描边必须按 unit 缩小避免膨胀：{text_4k}"
+        );
+        let ass_1080 = dir.path().join("1080.ass");
+        write_danmaku_ass_for_burn(&jsonl, &ass_1080, AssCanvas::new(1920, 1080)).unwrap();
+        let text_1080 = std::fs::read_to_string(&ass_1080).unwrap();
+        assert!(
+            text_1080.contains(",1,1.7,0.0,7,"),
+            "1080p 描边按 unit 换算：{text_1080}"
+        );
+    }
+
+    #[test]
+    fn sc_layout_handles_4k_portrait_and_tiny_canvas_without_negative_or_overlap() {
+        // 4K 竖屏 + 关缩放 + 小字号：slot_step 必须 >= card_height(3) + gap
+        let portrait_4k = ScLayout::new(AssCanvas::new(2160, 3840), 0.85, false);
+        assert!(
+            portrait_4k.slot_step >= portrait_4k.card_height(SC_MAX_LINES),
+            "4K 竖屏 3 行 SC 卡片步长不能小于卡片高度"
+        );
+
+        // 极小画面 + 1.6x 字号：SC 卡片 x/y 不能为负数
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("tiny.jsonl");
+        std::fs::write(
+            &jsonl,
+            r##"{"t":100,"k":"super_chat","u":"观众","c":"[100 元] 这是一条三行测试留言用来验证小画布下不会出现负坐标","col":0,"sc":{"price":100,"message":"这是一条三行测试留言用来验证小画布下不会出现负坐标","backgroundColor":"#2EA7E0","backgroundColorStart":"#2EA7E0","backgroundColorEnd":"#2EA7E0","backgroundBottomColor":"#1D7FBD","backgroundPriceColor":"#FFFFFF","messageFontColor":"#FFFFFF","nameColor":"#FFFFFF"}}"##,
+        )
+        .unwrap();
+        let profile = DanmakuProfile {
+            font_scale: 1.6,
+            sc_side: "right".into(),
+            ..Default::default()
+        };
+        write_profile_sidecar(&jsonl, &profile).unwrap();
+        let ass = dir.path().join("tiny.ass");
+        write_danmaku_ass_for_burn(&jsonl, &ass, AssCanvas::new(320, 180)).unwrap();
+        let text = std::fs::read_to_string(&ass).unwrap();
+        assert!(
+            !text.contains("\\pos(-") && !text.contains(",-"),
+            "极小画布 SC 坐标不能为负：{text}"
+        );
     }
 }

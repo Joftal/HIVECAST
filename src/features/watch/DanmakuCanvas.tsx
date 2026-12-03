@@ -254,13 +254,24 @@ export default function DanmakuCanvas({
   // 暂停/恢复时由 effect 外部触发一帧重绘；暂停时不再保留 60fps rAF。
   const redrawRef = useRef<(() => void) | null>(null);
   // 表情图集缓存跨外观 effect 存活：拖字号/透明度不能销毁已下载的动图。
+  // cleanup 必须置空 ref 并在挂载/绘制 effect 按需重建，否则 React StrictMode
+  // 首次清理调用 dispose() 后，重挂载会继续拿到已销毁的实例。
   const replayEmotesRef = useRef<ReplayEmotes | null>(null);
-  if (!replayEmotesRef.current) {
-    replayEmotesRef.current = new ReplayEmotes(() => {
-      if (pausedRef.current) redrawRef.current?.();
-    });
-  }
-  useEffect(() => () => replayEmotesRef.current?.dispose(), []);
+  const ensureReplayEmotes = () => {
+    if (!replayEmotesRef.current) {
+      replayEmotesRef.current = new ReplayEmotes(() => {
+        if (pausedRef.current) redrawRef.current?.();
+      });
+    }
+    return replayEmotesRef.current;
+  };
+  useEffect(() => {
+    ensureReplayEmotes();
+    return () => {
+      replayEmotesRef.current?.dispose();
+      replayEmotesRef.current = null;
+    };
+  }, []);
   const scSessionRef = useRef("");
   const opacity = useDanmakuPrefs((state) => state.opacity);
   const fontScale = useDanmakuPrefs((state) => state.fontScale);
@@ -319,8 +330,7 @@ export default function DanmakuCanvas({
     let raf = 0;
     let disposed = false;
     // 表情图集缓存跨 effect 存活；只有静态 <img> 缓存随绘制循环清理。
-    const replayEmotes = replayEmotesRef.current;
-    if (!replayEmotes) return;
+    const replayEmotes = ensureReplayEmotes();
     const images = new Map<string, HTMLImageElement>();
     const failedEmotes = new Set<string>();
     const loadingEmotes = new Set<string>();
@@ -443,10 +453,12 @@ export default function DanmakuCanvas({
       // B 站 fullScreenSync：字号随播放器高度分档，而不是随宽度线性缩放。
       fontSize = bilibiliFontSize(height, fontScale, scaleWithScreen);
       font = danmakuFontOf(fontSize, fontFamily, bold);
-      // 尺寸变了就把在飞的滚动/固定弹幕清掉，避免坐标错位。
+      // 尺寸变了就把在飞的滚动/固定弹幕清掉，避免坐标错位；
+      // 排队中尚未上屏的弹幕也要清掉按旧字号缓存的排版，避免缩放/全屏后字画错位。
       // SC 卡片只存消息与进入时间，坐标每帧重算，所以保留下来重新排版。
       items.length = 0;
       fixedItems.length = 0;
+      for (const entry of queue) entry.laid = undefined;
       replayLastPos = null;
       clearAnimated();
     };

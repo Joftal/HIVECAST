@@ -52,10 +52,55 @@ fn noreplace_unsupported(err: &io::Error) -> bool {
     err.kind() == io::ErrorKind::Unsupported
 }
 
-fn destination_absent(dest: &Path) -> bool {
-    match dest.try_exists() {
-        Ok(exists) => !exists,
-        Err(_) => false,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DestState {
+    Absent,
+    Exists,
+    Unknown,
+}
+
+/// 用 `symlink_metadata` 检查目标本身是否存在（不跟随符号链接）：
+/// 悬空符号链接也属于已占用的路径，绝不能被回退 rename 覆盖。
+fn destination_state(dest: &Path) -> DestState {
+    match std::fs::symlink_metadata(dest) {
+        Ok(_) => DestState::Exists,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => DestState::Absent,
+        Err(_) => DestState::Unknown,
+    }
+}
+
+fn persist_path_fallback(err: PathPersistError, dest: &Path) -> Result<(), PathPersistError> {
+    if !noreplace_unsupported(&err.error) {
+        return Err(err);
+    }
+    match destination_state(dest) {
+        // 普通 rename 允许覆盖；上面的目标存在检查与调用方的命名锁共同
+        // 保证这里不会静默替换另一个成品。
+        DestState::Absent => err.path.persist(dest),
+        // exFAT/FAT32/SMB 目标已存在时，RENAME_EXCL 也会直接返回 ENOTSUP：
+        // 必须还原成 AlreadyExists，调用方的换名重试（如 .export-1.ass）才能继续。
+        DestState::Exists => Err(PathPersistError {
+            error: io::Error::from(io::ErrorKind::AlreadyExists),
+            path: err.path,
+        }),
+        DestState::Unknown => Err(err),
+    }
+}
+
+fn persist_named_fallback(
+    err: tempfile::PersistError,
+    dest: &Path,
+) -> Result<std::fs::File, tempfile::PersistError> {
+    if !noreplace_unsupported(&err.error) {
+        return Err(err);
+    }
+    match destination_state(dest) {
+        DestState::Absent => err.file.persist(dest),
+        DestState::Exists => Err(tempfile::PersistError {
+            error: io::Error::from(io::ErrorKind::AlreadyExists),
+            file: err.file,
+        }),
+        DestState::Unknown => Err(err),
     }
 }
 
@@ -65,12 +110,7 @@ fn destination_absent(dest: &Path) -> bool {
 pub(crate) fn persist_noclobber(temp: TempPath, dest: &Path) -> Result<(), PathPersistError> {
     match temp.persist_noclobber(dest) {
         Ok(()) => Ok(()),
-        Err(err) if noreplace_unsupported(&err.error) && destination_absent(dest) => {
-            // 普通 rename 允许覆盖；上面的目标存在检查与调用方的命名锁共同
-            // 保证这里不会静默替换另一个成品。
-            err.path.persist(dest)
-        }
-        Err(err) => Err(err),
+        Err(err) => persist_path_fallback(err, dest),
     }
 }
 
@@ -81,10 +121,7 @@ pub(crate) fn persist_named_noclobber(
 ) -> Result<std::fs::File, tempfile::PersistError> {
     match file.persist_noclobber(dest) {
         Ok(file) => Ok(file),
-        Err(err) if noreplace_unsupported(&err.error) && destination_absent(dest) => {
-            err.file.persist(dest)
-        }
-        Err(err) => Err(err),
+        Err(err) => persist_named_fallback(err, dest),
     }
 }
 
@@ -174,5 +211,74 @@ mod tests {
         persist_noclobber(staged.into_temp_path(), &dest).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"exfat");
         std::fs::remove_file(dest).unwrap();
+    }
+
+    #[test]
+    fn fallback_translates_existing_target_to_already_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("existing.ass");
+        std::fs::write(&dest, b"old").unwrap();
+
+        let staged = tempfile::Builder::new()
+            .prefix(".hivecast-test-")
+            .tempfile_in(dir.path())
+            .unwrap();
+        let err = persist_named_fallback(
+            tempfile::PersistError {
+                error: io::Error::from(io::ErrorKind::Unsupported),
+                file: staged,
+            },
+            &dest,
+        )
+        .unwrap_err();
+        assert_eq!(err.error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+
+        let staged_path = tempfile::Builder::new()
+            .prefix(".hivecast-test-")
+            .tempfile_in(dir.path())
+            .unwrap()
+            .into_temp_path();
+        let err = persist_path_fallback(
+            PathPersistError {
+                error: io::Error::from(io::ErrorKind::Unsupported),
+                path: staged_path,
+            },
+            &dest,
+        )
+        .unwrap_err();
+        assert_eq!(err.error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_never_overwrites_dangling_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("dangling.mp4");
+        std::os::unix::fs::symlink(dir.path().join("missing-target"), &dest).unwrap();
+        assert_eq!(destination_state(&dest), DestState::Exists);
+
+        let staged = tempfile::Builder::new()
+            .prefix(".hivecast-test-")
+            .tempfile_in(dir.path())
+            .unwrap()
+            .into_temp_path();
+        let err = persist_path_fallback(
+            PathPersistError {
+                error: io::Error::from(io::ErrorKind::Unsupported),
+                path: staged,
+            },
+            &dest,
+        )
+        .unwrap_err();
+        assert_eq!(err.error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(
+            std::fs::symlink_metadata(&dest)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "悬空符号链接不能被覆盖"
+        );
     }
 }

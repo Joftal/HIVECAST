@@ -17,7 +17,10 @@ type ProbeCache<T> = Option<(T, Instant)>;
 static ASS_FFMPEG: OnceLock<RwLock<ProbeCache<Option<PathBuf>>>> = OnceLock::new();
 /// ffprobe 候选扫描也可能很慢（独立 ffmpeg、PATH 很长）；同样缓存。
 static PROBE_BINARY: OnceLock<RwLock<ProbeCache<Option<String>>>> = OnceLock::new();
-/// 配置代际：并发扫描期间路径被改掉时，旧探测结果不能回写缓存。
+/// 配置写入序号：用于 `set_configured_path` 并发调用的“最后写入生效”判定。
+static CONFIG_SEQ: AtomicU64 = AtomicU64::new(0);
+/// 缓存代际：每次失效探测缓存或实际写入 `CONFIGURED` 后递增，
+/// 防止 `is_runnable` 阻塞期间的并发 `cached_probe` 把旧路径结果回写进缓存。
 static CONFIG_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// 负结果只缓存很短时间：用户运行期安装 ffmpeg-full 后，下一次预检应自动发现。
 const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -38,23 +41,25 @@ fn probe_binary_slot() -> &'static RwLock<ProbeCache<Option<String>>> {
     PROBE_BINARY.get_or_init(|| RwLock::new(None))
 }
 
-/// 设置页保存的手动路径；传 None 恢复自动检测。
-///
-/// 这里不因为配置失效就清空它：设置页仍要显示用户填了什么，
-/// 运行时由 `resolve` 回退到 PATH / 常见安装位置。
-pub fn set_configured_path(path: Option<PathBuf>) {
-    // 先递增代际再清缓存/探测：并发 cached_probe 只要看到旧代际就不能回写。
-    // 同时让慢调用的旧 `is_runnable` 在返回后发现自己已经过期，不能覆盖后一次
-    // 设置——否则“慢 A 后完成”会把用户刚选的 B 又改回 A。
-    let generation = CONFIG_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    // 先让所有探测缓存失效，再去做可能持续数秒的 `is_runnable`；
-    // 否则这段时间里 ass/probe 查询仍会命中旧路径。
+fn clear_probe_caches() {
+    CONFIG_GENERATION.fetch_add(1, Ordering::SeqCst);
     *ass_ffmpeg_slot()
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     *probe_binary_slot()
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// 设置页保存的手动路径；传 None 恢复自动检测。
+///
+/// 这里不因为配置失效就清空它：设置页仍要显示用户填了什么，
+/// 运行时由 `resolve` 回退到 PATH / 常见安装位置。
+pub fn set_configured_path(path: Option<PathBuf>) {
+    // 先登记本次写入序号并清空探测缓存：并发 cached_probe 只要看到旧代际就不能回写。
+    // 同时让慢调用的旧 `is_runnable` 在返回后发现自己已经过期，不能覆盖后一次设置。
+    let seq = CONFIG_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    clear_probe_caches();
     let normalized = path.map(|path| selection_candidate(&path));
     if let Some(candidate) = normalized.as_ref() {
         if is_runnable(candidate) {
@@ -66,14 +71,17 @@ pub fn set_configured_path(path: Option<PathBuf>) {
             );
         }
     }
-    if CONFIG_GENERATION.load(Ordering::SeqCst) != generation {
-        tracing::debug!("ffmpeg 配置已被更新的设置覆盖，丢弃本次探测结果");
-        return;
-    }
     let mut slot = configured_slot()
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if CONFIG_SEQ.load(Ordering::SeqCst) != seq {
+        tracing::debug!("ffmpeg 配置已被更新的设置覆盖，丢弃本次探测结果");
+        return;
+    }
     *slot = normalized;
+    // 写入新路径后必须再次递增代际并清缓存：否则在 is_runnable 阻塞期间启动的
+    // cached_probe 可能按旧 CONFIGURED 探出旧结果并写进新代际缓存。
+    clear_probe_caches();
 }
 
 /// 手动配置的路径（已归一化为可执行文件，不是目录）。

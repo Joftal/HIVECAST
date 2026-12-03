@@ -1508,6 +1508,10 @@ export default function TasksPage({
     if (task.kind === "burn") {
       if (burnRetryRef.current.has(task.id)) return;
       burnRetryRef.current.add(task.id);
+      notify.info(t("tasks.retryRequested"));
+      window.setTimeout(() => {
+        if (mountedRef.current) void load();
+      }, 250);
       void sessionBurnRetry(task.sessionId)
         .then(() => {
           if (!mountedRef.current) return;

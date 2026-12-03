@@ -248,17 +248,22 @@ export default function Player({
   const [box, setBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   // 点播（回放）才有进度条；拖动时先用 scrubMs 显示预览位置，松手再决定要不要换窗口。
   const vod = durationMs !== undefined && durationMs > 0;
-  // HLS 的媒体时长可能因关键帧闭合比名义窗口多 1–2 秒。用实际 duration
-  // 作为窗口终点，避免进度条在 180s 冻结、随后又重播尾部的 1.25 秒。
+  // HLS 的媒体时长可能因关键帧闭合比名义窗口多 1–2 秒；但渐进切片初期
+  // duration 可能只有几秒，部分封装也可能略短于 180s。取名义窗口与实际
+  // duration 的较大值：既允许 GOP 溢出消除尾部冻结/重播，又避免初期倒退
+  // 或短窗续窗命中后端 contains() 原窗口导致永久卡死。
   const [mediaDuration, setMediaDuration] = useState(0);
   const windowEndMs = Math.min(
     vod ? durationMs : Infinity,
     windowMs && windowMs > 0
-      ? startMs + (mediaDuration > 0 ? mediaDuration * 1000 : windowMs)
+      ? startMs + Math.max(windowMs, mediaDuration * 1000)
       : Infinity,
   );
   const [positionMs, setPositionMs] = useState(startMs + (startAtSec ?? 0) * 1000);
   const [scrubMs, setScrubMs] = useState<number | null>(null);
+  // 正在拖进度条期间，窗口内上一次 seek 的延迟 seeked 事件不能清掉 scrubMs，
+  // 否则用户从窗口内连续拖向窗口外时滑块会弹回并吞掉跨窗跳转。
+  const scrubbingRef = useRef(false);
   // 控制条：音量滑杆展开、观看时长（对齐 B 站直播控制条的信息位）。
   const [volOpen, setVolOpen] = useState(false);
   const [elapsed, setElapsed] = useState(0);
@@ -452,6 +457,7 @@ export default function Player({
     // seekFloorRef 会把进度条和弹幕冻结几十秒。
     let stopWaiting: (() => void) | undefined;
     const onLoaded = () => {
+      stopWaiting?.();
       const target = vod ? startAtRef.current : 0;
       if (target <= 0) {
         startPlayback(video);
@@ -500,7 +506,7 @@ export default function Player({
       video.addEventListener("loadedmetadata", tryStart);
       tryStart();
     };
-    video.addEventListener("loadedmetadata", onLoaded);
+    video.addEventListener("loadedmetadata", onLoaded, { once: true });
     video.src = url;
     return () => {
       stopWaiting?.();
@@ -512,15 +518,31 @@ export default function Player({
 
   // 同窗复用：后端可能返回同一个 url、只更新 offsetMs。此时 hls 不会重建，
   // 必须由 startAtSec 变化把 local currentTime 拉到新位置。
+  // 仅在 url 未变时触发，避免新 url 首次起播时与 hls.js / Safari onLoaded 竞态。
+  const lastStartUrlRef = useRef(url);
   useEffect(() => {
+    const sameUrl = lastStartUrlRef.current === url;
+    lastStartUrlRef.current = url;
     const video = videoRef.current;
-    if (!video || !vod || startAtSec === undefined || startAtSec <= 0) return;
+    if (!sameUrl || !video || !vod || startAtSec === undefined || startAtSec < 0) return;
     const target = startAtSec;
     if (Math.abs(video.currentTime - target) < 0.5) return;
     let cancelled = false;
     let applied = false;
+    let timer = 0;
+    let stop = 0;
+    const cleanup = () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.clearTimeout(stop);
+    };
     const apply = () => {
       if (cancelled) return;
+      if (Math.abs(video.currentTime - target) < 0.5) {
+        applied = true;
+        cleanup();
+        return;
+      }
       const ranges = video.seekable;
       const end = ranges.length > 0 ? ranges.end(ranges.length - 1) : 0;
       if (end + 0.25 < target) return;
@@ -531,20 +553,17 @@ export default function Player({
       } catch {
         return;
       }
-      cancelled = true;
+      cleanup();
     };
     apply();
-    const timer = window.setInterval(apply, 150);
-    const stop = window.setTimeout(() => {
-      cancelled = true;
-      window.clearInterval(timer);
-      if (!applied) seekFloorRef.current = video.currentTime;
-    }, 8_000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      window.clearTimeout(stop);
-    };
+    if (!cancelled) {
+      timer = window.setInterval(apply, 150);
+      stop = window.setTimeout(() => {
+        cleanup();
+        if (!applied) seekFloorRef.current = video.currentTime;
+      }, 8_000);
+    }
+    return cleanup;
   }, [startAtSec, vod, url]);
 
   // 统计信息每秒刷新一次，不参与 React 的高频路径。
@@ -622,6 +641,7 @@ export default function Player({
   };
 
   const commitScrub = () => {
+    scrubbingRef.current = false;
     const target = scrubMs;
     setScrubMs(null);
     if (target !== null && onSeek && !withinWindow(target)) onSeek(target);
@@ -714,7 +734,7 @@ export default function Player({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hotkeys, vod, positionMs, scrubMs, startMs, durationMs, onSeek, onPositionChange, onToggleDanmaku, volume]);
+  }, [hotkeys, vod, positionMs, scrubMs, startMs, windowMs, mediaDuration, durationMs, onSeek, onPositionChange, onToggleDanmaku, volume]);
 
   const muted = volume === 0;
   const pipSupported = typeof document !== "undefined" && document.pictureInPictureEnabled !== false;
@@ -848,7 +868,7 @@ export default function Player({
           const position = readPositionMs(event.currentTarget);
           if (position === undefined) return;
           setPositionMs(position);
-          setScrubMs(null);
+          if (!scrubbingRef.current) setScrubMs(null);
           onPositionChange?.(position);
           onSeeked?.();
         }}
@@ -868,8 +888,8 @@ export default function Player({
         onEnded={(event) => {
           onPlayingChange?.(false);
           if (!vod || !onSeek || durationMs === undefined) return;
-          // 用实际媒体时长而不是名义 windowEndMs 续窗，避免 GOP 多出的
-          // 1–2 秒被下一窗口重复播放。末尾贴住录像结尾时按全片时长。
+          // 用名义窗口终点与实际媒体时长的较大值续窗：GOP 多出 1–2 秒时
+          // 跳过已播尾帧，略短于 180s 时仍越过后端 contains() 边界进入下一窗口。
           const actual = Number.isFinite(event.currentTarget.duration)
             ? startMs + event.currentTarget.duration * 1000
             : windowEndMs;
@@ -987,9 +1007,17 @@ export default function Player({
               max={durationMs ?? 0}
               step={1000}
               value={Math.round(Math.min(scrubMs ?? positionMs, durationMs ?? 0))}
+              onPointerDown={() => {
+                scrubbingRef.current = true;
+              }}
+              onKeyDown={() => {
+                scrubbingRef.current = true;
+              }}
               onChange={(event) => scrub(Number(event.target.value))}
               onPointerUp={commitScrub}
+              onPointerCancel={commitScrub}
               onKeyUp={commitScrub}
+              onBlur={commitScrub}
               aria-label={t("media.progress")}
               className="absolute inset-x-0 h-3 w-full cursor-pointer appearance-none bg-transparent opacity-0"
             />

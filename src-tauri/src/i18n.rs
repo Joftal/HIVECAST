@@ -167,6 +167,14 @@ fn exact(msg: &str) -> Option<&'static str> {
         "录像状态已变化，请刷新媒体库后重试" => {
             "The recording state changed. Refresh the library and try again."
         }
+        "烧录登记单损坏，请重新烧录" => {
+            "The burn-in receipt is corrupted. Please burn again."
+        }
+        "无法确定烧录输出尺寸，请检查源视频分辨率" => {
+            "Could not determine the burn-in output size. Check the source video resolution."
+        }
+        "应用正在退出，合并已取消" => "The app is exiting; the merge was cancelled.",
+        "烧录版已不存在" => "The burned-in video no longer exists.",
         "这段正在烧录，请等当前任务结束或先取消" => "Burn-in is already in progress. Wait for it to finish or cancel it first.",
         "这段正在烧录，先取消烧录再操作" => "Cancel the current burn-in before continuing.",
         "这段还有后处理任务在运行，先取消再操作" => "Cancel the active post-processing task before continuing.",
@@ -529,6 +537,14 @@ fn dynamic(msg: &str) -> Option<String> {
             }
         }
     }
+    if let Some(rest) = msg.strip_prefix("片段 ") {
+        if let Some(clip_id) = rest.strip_suffix(" 还有烧录或后处理在运行，先取消再删除")
+        {
+            return Some(format!(
+                "Clip {clip_id} still has a burn-in or post-processing task running. Cancel it before deleting."
+            ));
+        }
+    }
     // 平台层错误。
     if let Some(value) = after(msg, "不支持的平台或输入：") {
         let value = translate_embedded(value).unwrap_or_else(|| value.to_string());
@@ -614,6 +630,14 @@ mod tests {
         );
         assert!(translate("录像正在清理，请稍后重试").contains("cleaned up"));
         assert!(translate("合并暂存文件已改变").contains("staged merge"));
+        assert!(translate("烧录登记单损坏，请重新烧录").contains("corrupted"));
+        assert!(translate("无法确定烧录输出尺寸，请检查源视频分辨率").contains("output size"));
+        assert!(translate("应用正在退出，合并已取消").contains("merge was cancelled"));
+        assert!(translate("烧录版已不存在").contains("no longer exists"));
+        assert_eq!(
+            translate("片段 clip-1 还有烧录或后处理在运行，先取消再删除"),
+            "Clip clip-1 still has a burn-in or post-processing task running. Cancel it before deleting."
+        );
         for (source, expected) in [
             ("上次烧录被中断", "The previous burn-in was interrupted."),
             ("上次烧录已取消", "The previous burn-in was cancelled."),

@@ -1132,7 +1132,7 @@ impl Db {
                     burn_path, burn_state, burn_error, quality_history, auto_ass
                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
                           ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26,
-                          (SELECT auto_ass FROM record_session WHERE id = ?15))",
+                          COALESCE((SELECT auto_ass FROM record_session WHERE id = ?15), 0))",
             params![
                 session.id,
                 session.room_id,

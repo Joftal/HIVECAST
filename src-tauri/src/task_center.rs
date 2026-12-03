@@ -511,7 +511,13 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
                 && matches!(task.kind.as_str(), "post" | "remux" | "danmaku" | "burn")
         })
         .collect();
-    attempts.sort_by_key(|task| std::cmp::Reverse((task.started_at, is_active(task))));
+    attempts.sort_by_key(|task| {
+        std::cmp::Reverse((
+            task.started_at,
+            is_active(task),
+            task.finished_at.unwrap_or(0),
+        ))
+    });
     let mut newest_by_key: HashMap<(String, String), String> = HashMap::new();
     let mut superseded = HashSet::new();
     let mut superseded_done = HashSet::new();

@@ -829,7 +829,7 @@ fn parse_sample_aspect_ratio(stream: &serde_json::Value) -> f64 {
     let (Ok(num), Ok(den)) = (num.trim().parse::<f64>(), den.trim().parse::<f64>()) else {
         return 1.0;
     };
-    if num <= 0.0 || den <= 0.0 {
+    if !num.is_finite() || !den.is_finite() || num <= 0.0 || den <= 0.0 {
         1.0
     } else {
         (num / den).clamp(0.1, 10.0)
@@ -914,16 +914,21 @@ fn burn_source_info_from_ffprobe(value: &serde_json::Value) -> BurnSourceInfo {
                         stream["width"].as_u64().map(|v| v as u32),
                         stream["height"].as_u64().map(|v| v as u32),
                     ) {
+                        if coded_w == 0 || coded_h == 0 {
+                            continue;
+                        }
                         // ffprobe 报的是编码宽高；ASS/libass 和播放器按显示宽高工作。
                         // SAR 4:3 的 1440×1080 必须按 1920×1080 处理，否则烧录字幕会横向拉伸。
                         let sar = parse_sample_aspect_ratio(stream);
                         info.sar = Some(sar);
                         let mut width = (coded_w as f64 * sar).round().max(1.0) as u32;
-                        let mut height = coded_h.max(1);
-                        // ffmpeg autorotates before applying the burn filter.
+                        let mut height = coded_h;
+                        // ffmpeg autorotates before applying the burn filter (approx ±90°/±270°).
                         let rotation = probe_rotation(stream);
                         info.rotation = rotation;
-                        if rotation.is_some_and(|angle| angle.rem_euclid(180.0) == 90.0) {
+                        if rotation.is_some_and(|angle| {
+                            angle.is_finite() && (angle.rem_euclid(180.0) - 90.0).abs() < 1.0
+                        }) {
                             std::mem::swap(&mut width, &mut height);
                         }
                         info.width = Some(width);
@@ -2565,15 +2570,20 @@ mod tests {
             .status()
             .unwrap()
             .success());
+        let display_rotation = supports_display_rotation(&ffmpeg);
         let phone = dir.path().join("phone.mp4");
-        assert!(crate::process::background(&ffmpeg)
-            .args(["-v", "error", "-i"])
-            .arg(&landscape)
-            .args(["-c", "copy", "-metadata:s:v:0", "rotate=90"])
-            .arg(&phone)
-            .status()
-            .unwrap()
-            .success());
+        let mut command = crate::process::background(&ffmpeg);
+        command.args(["-v", "error"]);
+        if display_rotation {
+            command.args(["-display_rotation:v:0", "90", "-i"]);
+        } else {
+            command.args(["-i"]);
+        }
+        command.arg(&landscape).args(["-c", "copy"]);
+        if !display_rotation {
+            command.args(["-metadata:s:v:0", "rotate=90"]);
+        }
+        assert!(command.arg(&phone).status().unwrap().success());
         std::fs::write(
             phone.with_extension("jsonl"),
             "{\"t\":0,\"c\":\"竖屏测试\",\"col\":16777215}\n",
@@ -3263,6 +3273,31 @@ mod tests {
         assert_eq!(probe_rotation(&tag), Some(90.0));
         let none = serde_json::json!({});
         assert_eq!(probe_rotation(&none), None);
+
+        // P2-08 / P3-04: 0x0 视频流不能钳位成 1x1 绕过校验；非整旋转角与 NaN/inf SAR 正确处理。
+        let zero_stream = serde_json::json!({
+            "streams": [{ "codec_type": "video", "width": 0, "height": 0 }]
+        });
+        let zero_info = burn_source_info_from_ffprobe(&zero_stream);
+        assert!(zero_info.has_video);
+        assert_eq!((zero_info.width, zero_info.height), (None, None));
+        assert_eq!(
+            burn_output_size("source", zero_info.width, zero_info.height),
+            None
+        );
+
+        let approx_rot = serde_json::json!({
+            "streams": [{
+                "codec_type": "video",
+                "width": 1920,
+                "height": 1080,
+                "sample_aspect_ratio": "NaN:1",
+                "side_data_list": [{ "rotation": 89.9999 }]
+            }]
+        });
+        let rot_info = burn_source_info_from_ffprobe(&approx_rot);
+        assert_eq!((rot_info.width, rot_info.height), (Some(1080), Some(1920)));
+        assert_eq!(rot_info.sar, Some(1.0));
     }
 
     #[test]

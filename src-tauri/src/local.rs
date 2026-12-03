@@ -168,6 +168,9 @@ impl LocalPlayer {
                     );
                 }
             }
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(AppError::User("应用正在退出".into()));
+            }
         }
         let wanted = position_ms.unwrap_or(0).clamp(0, duration_ms);
         let title = db
@@ -209,6 +212,9 @@ impl LocalPlayer {
                 "本地回放换窗口，先收掉旧转封装"
             );
             teardown(self.server.as_ref(), active).await;
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(AppError::User("应用正在退出".into()));
+            }
         }
 
         {
