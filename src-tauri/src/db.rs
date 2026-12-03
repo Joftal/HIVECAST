@@ -2041,25 +2041,33 @@ impl Db {
         conn.commit().map_err(db_err)
     }
 
-    /// 保留策略用：已收尾且有文件的会话，按开始时间倒序。
+    /// 保留策略用：已收尾且有文件的“整场”录像，按最早片段开始时间倒序。
+    ///
+    /// 分割录像的片段共享 group_id，必须作为一个整体淘汰：单删 Clip 0 会让
+    /// Clip 1 的 group_id 指向不存在的行。容量也按整组合计，否则红线落在
+    /// 两个片段之间时会只删掉首段。
     pub fn retention_rows(&self) -> Result<Vec<(String, String, i64, i64)>, AppError> {
         let conn = self.lock();
         let mut stmt = conn
             .prepare(
                 // 容量按 media_file 汇总：源封装母带、派生文件都要算，不能只看主文件。
-                "SELECT id, file_path,
-                        COALESCE((SELECT SUM(size) FROM media_file
+                "SELECT COALESCE(group_id,id) AS gid,
+                        MIN(file_path),
+                        COALESCE(SUM(COALESCE((SELECT SUM(size) FROM media_file
                                    WHERE session_id = record_session.id AND state <> 'deleted'),
-                                 file_size),
-                        started_at
+                                 file_size)), 0),
+                        MIN(started_at)
                    FROM record_session
                   WHERE file_path IS NOT NULL AND file_path <> '' AND status <> 'recording'
-                    AND burn_state <> 'running'
-                    AND burn_receipt IS NULL
-                    AND post_state NOT IN ('recording','sealed','posting','validating','committing')
-                    AND COALESCE(group_id,id) NOT IN (SELECT COALESCE(group_id,id)
-                        FROM record_session WHERE status = 'recording' OR split_manifest IS NOT NULL)
-                  ORDER BY started_at DESC",
+                    AND COALESCE(group_id,id) NOT IN (
+                        SELECT COALESCE(group_id,id) FROM record_session
+                         WHERE status = 'recording'
+                            OR split_manifest IS NOT NULL
+                            OR burn_state = 'running'
+                            OR burn_receipt IS NOT NULL
+                            OR post_state IN ('recording','sealed','posting','validating','committing'))
+                  GROUP BY COALESCE(group_id,id)
+                  ORDER BY MIN(started_at) DESC",
             )
             .map_err(db_err)?;
         let rows = stmt
@@ -5646,5 +5654,51 @@ mod tests {
                 .unwrap(),
             new.join("Recording").to_string_lossy()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_burn_publication_clears_the_receipt() {
+        let (db, _path) = temp_db("burn-rollback");
+        let dir =
+            std::env::temp_dir().join(format!("hivecast-burn-rollback-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("show.flv");
+        std::fs::write(&source, b"source").unwrap();
+        db.exec_batch_for_test(&format!(
+            "INSERT INTO room (id, platform, room_key, canonical_url, host_name, title, created_at, updated_at)
+             VALUES ('r', 'bilibili', '1', 'https://live.bilibili.com/1', '主播', '房间', 0, 0);
+             INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size, duration_ms)
+             VALUES ('s', 'r', 1, 'finished', '{}', 6, 1000);",
+            source.display()
+        ))
+        .unwrap();
+        db.begin_session_burn("s", &Default::default(), "attempt")
+            .unwrap();
+        let staged = dir.join("staged.mp4");
+        std::fs::write(&staged, b"burned").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        let result = db.publish_burn_output("s", "attempt", &source, &staged);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(result.is_err(), "只读目录下发布必须失败");
+        let receipt: Option<String> = db
+            .lock()
+            .query_row(
+                "SELECT burn_receipt FROM record_session WHERE id='s'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(receipt.is_none(), "发布失败后不能留下悬空 burn_receipt");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

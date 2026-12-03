@@ -29,6 +29,11 @@ pub enum AppError {
     /// 平台侧错误：code 直接沿用 platform 层的错误码，前端按 code 分支。
     #[error("{message}")]
     Platform { code: &'static str, message: String },
+
+    /// 成品已经发布到磁盘，但数据库登记失败。调用方必须保留补登记信息，
+    /// 不能被退出/取消路径改写成“后处理已取消”。
+    #[error("烧录成品已保存到 {path}，重试或重启可补登记：{message}")]
+    Published { path: String, message: String },
 }
 
 impl AppError {
@@ -42,6 +47,7 @@ impl AppError {
             AppError::User(_) => "user",
             AppError::Db(_) => "db",
             AppError::Platform { code, .. } => code,
+            AppError::Published { .. } => "user",
         }
     }
 

@@ -64,11 +64,56 @@ pub(super) fn staged_checkpoint(dir: &Path) -> Result<Option<PendingMerge>, AppE
     }
 }
 
-pub(super) fn was_removed(parent: &Path, pending: &PendingMerge) -> Result<bool, AppError> {
+/// 续跑一个未完成的合并登记单时该做什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Resume {
+    /// 成品已经发布，或暂存 out.mp4 还在：继续登记/发布。
+    Publish,
+    /// 成品和暂存文件都不在了：这次暂存已失效，重新合并。
+    Restart,
+}
+
+fn resume_paths(dest_exists: bool, staged_exists: bool) -> Resume {
+    if dest_exists || staged_exists {
+        Resume::Publish
+    } else {
+        Resume::Restart
+    }
+}
+
+/// 检查 ready.json 指向的成品与暂存文件是否仍然存在。
+///
+/// `d81fae6` 只比较“work_dir 是否还在”：用户在发布失败后手动删掉未入库的
+/// `合并-*.mp4`，work_dir 仍在，重试就会永久报 `NotFound`。这里把“成品与
+/// out.mp4 都不存在”视为暂存已失效，允许清理后重新合并。
+pub(super) fn resume(parent: &Path, pending: &PendingMerge) -> Result<Resume, AppError> {
     let dest = parent.join(basename(&pending.result.path)?);
-    Ok(parent.is_dir()
-        && matches!(dest.symlink_metadata(), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
-        && !work_dir(parent, &pending.session.id)?.try_exists()?)
+    let dest_exists = match dest.symlink_metadata() {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    let staged = work_dir(parent, &pending.session.id)?.join("out.mp4");
+    let staged_exists = match staged.symlink_metadata() {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    Ok(resume_paths(dest_exists, staged_exists))
+}
+
+/// 丢弃一次已失效的暂存：先删私有工作目录，再删登记单。
+pub(super) fn discard(receipt: &Path, parent: &Path, session_id: &str) -> Result<(), AppError> {
+    let dir = work_dir(parent, session_id)?;
+    match std::fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        result => result?,
+    }
+    match std::fs::remove_file(receipt) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        result => result?,
+    }
+    Ok(())
 }
 
 pub(super) fn work_dir(parent: &Path, id: &str) -> Result<PathBuf, AppError> {
@@ -185,7 +230,7 @@ fn publish_one(
             // including Windows denying the attribute change used by TempPath::keep.
             let mut temp = tempfile::TempPath::try_from_path(staged)?;
             temp.disable_cleanup(true);
-            temp.persist_noclobber(dest)
+            crate::fsutil::persist_noclobber(temp, dest)
                 .map_err(|e| AppError::from_io(e.error, dest))?;
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -269,6 +314,14 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_destination_and_staging_restarts_instead_of_deadlocking() {
+        assert_eq!(resume_paths(false, false), Resume::Restart);
+        assert_eq!(resume_paths(true, false), Resume::Publish);
+        assert_eq!(resume_paths(false, true), Resume::Publish);
+        assert_eq!(resume_paths(true, true), Resume::Publish);
+    }
 
     #[test]
     fn retry_cleans_aborted_writes_only_inside_the_merge_workspace() {

@@ -70,6 +70,9 @@ struct Active {
     path: PathBuf,
     start_ms: i64,
     window_ms: i64,
+    /// 回放期间一直持有的会话读锁。删除/删源要等它释放，避免 Windows 上
+    /// 播放器句柄未关就删文件，或删除后又被新回放抢开同一个视频。
+    _media: tokio::sync::OwnedRwLockReadGuard<()>,
 }
 
 impl Active {
@@ -109,6 +112,9 @@ impl LocalPlayer {
             return Err(AppError::User("应用正在退出".into()));
         }
 
+        // 从打开到停止回放一直持有；命中缓存时新守卫会立即释放，旧 Active
+        // 里的守卫继续保护正在播放的文件。
+        let media = db.use_media(session_id)?;
         let session = db.get_session(session_id)?.ok_or_else(|| {
             tracing::warn!(session_id, "本地回放：录像记录不存在");
             AppError::User("录像不存在".into())
@@ -276,6 +282,7 @@ impl LocalPlayer {
                     path: PathBuf::from(&path),
                     start_ms,
                     window_ms,
+                    _media: media,
                 },
             );
         }
@@ -515,6 +522,62 @@ mod tests {
         assert!(!contains(255_000, WINDOW_MS, 435_000));
         assert!(!contains(255_000, WINDOW_MS, 254_999));
     }
+    #[tokio::test]
+    #[ignore = "需要本机 FFmpeg"]
+    async fn active_replay_holds_the_session_read_lock() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let clip = root.join("video.mp4");
+        assert!(Command::new(ffmpeg::binary())
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=160x120",
+                "-t",
+                "2",
+                "-c:v",
+                "libx264"
+            ])
+            .arg(&clip)
+            .status()
+            .await
+            .unwrap()
+            .success());
+        let database = root.join("local.sqlite");
+        let db = Db::open(&database).unwrap();
+        let clip_sql = clip.display().to_string().replace('\'', "''");
+        db.exec_batch_for_test(&format!(
+            "INSERT INTO room (id,platform,room_key,canonical_url,host_name,title,created_at,updated_at) VALUES ('r','bilibili','1','test','a','t',0,0);
+             INSERT INTO record_session (id,room_id,started_at,status,file_path,file_size,duration_ms) VALUES ('s','r',1,'finished','{clip_sql}',1000,2000);"
+        ))
+        .unwrap();
+        let player = LocalPlayer::new(root.join("cache"), StreamServer::start().await.unwrap());
+        let playback = player
+            .open(&db, "s", Some(500), PlaybackVariant::Main)
+            .await
+            .unwrap();
+        assert!(playback.url.contains("play-"));
+        assert!(
+            db.session_media_lock("s")
+                .unwrap()
+                .try_write_owned()
+                .is_err(),
+            "回放期间删除/转封装必须拿不到写锁"
+        );
+        player.stop("s").await;
+        assert!(
+            db.session_media_lock("s")
+                .unwrap()
+                .try_write_owned()
+                .is_ok(),
+            "停止回放后写锁应立即可用"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[tokio::test]
     #[ignore = "需要本机 FFmpeg"]
     async fn local_hls_lifecycle() {

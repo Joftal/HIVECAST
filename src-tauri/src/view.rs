@@ -147,6 +147,8 @@ pub struct ViewManager {
     root: PathBuf,
     server: Arc<StreamServer>,
     slots: Mutex<HashMap<u8, Arc<Slot>>>,
+    /// 已摘除槽位的后台收尾任务；退出时要等它们把 FFmpeg/缓存目录收干净。
+    teardowns: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// 串行化 open：StrictMode 下同一个 effect 会跑两遍，并发 open 会占掉两个格子。
     closed: tokio::sync::Mutex<bool>,
     /// 弹幕扇出：槽位存在期间持有引用，关掉最后一个消费者才断 WS。
@@ -159,6 +161,7 @@ impl ViewManager {
             root,
             server,
             slots: Mutex::new(HashMap::new()),
+            teardowns: Mutex::new(Vec::new()),
             closed: tokio::sync::Mutex::new(false),
             danmaku,
         })
@@ -273,9 +276,12 @@ impl ViewManager {
         }
         let manager = self.clone();
         let handle = handle.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             manager.teardown(&handle).await;
         });
+        let mut tasks = self.teardowns.lock().expect("观看收尾任务表被污染");
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
     }
 
     pub async fn close(&self, app: &AppHandle, slot: u8) -> Result<(), AppError> {
@@ -464,8 +470,18 @@ impl ViewManager {
                 send_graceful(child);
             }
         }
-        for handle in handles {
-            self.teardown(&handle).await;
+        // 四路并行收尾，避免退出被单个 4 秒超时串行拖到十几秒。
+        futures_util::future::join_all(handles.iter().map(|handle| self.teardown(handle))).await;
+        // detach() 摘除的槽位不在 slots 里，但它们同样持有 FFmpeg/缓存目录。
+        loop {
+            let pending: Vec<_> = {
+                let mut tasks = self.teardowns.lock().expect("观看收尾任务表被污染");
+                std::mem::take(&mut *tasks)
+            };
+            if pending.is_empty() {
+                break;
+            }
+            futures_util::future::join_all(pending).await;
         }
         self.emit(app);
     }
@@ -634,6 +650,9 @@ impl ViewManager {
                         self.teardown(&handle).await;
                         break;
                     }
+                    // start_once 超时可能已经拉起 FFmpeg、注册了路由并建了缓存
+                    // 目录；重试前必须先收掉，否则每次超时都泄漏一套资源。
+                    self.teardown(&handle).await;
                     attempts += 1;
                     let log_message = err.to_string();
                     let message = err.localized_message();

@@ -22,6 +22,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
+use crate::error::AppError;
 use crate::ffmpeg;
 use crate::platform::{Codec, StreamFormat};
 use crate::settings;
@@ -343,11 +344,7 @@ pub async fn run(
         execute(src, cfg, &ctx).await
     };
 
-    let outcome = if outcome.state == STATE_FAILED && ctx.cancelled() {
-        PostOutcome::source_only(src, STATE_CANCELLED, Some("后处理已取消".into()))
-    } else {
-        outcome
-    };
+    let outcome = settle_outcome(outcome, ctx.cancelled());
     if outcome.state == STATE_DONE {
         ctx.emit(100, "done", "done", None);
     } else if outcome.state == STATE_CANCELLED {
@@ -360,6 +357,23 @@ pub async fn run(
         jobs.finish_external(id, &outcome.state, outcome.error.as_deref());
     }
     outcome
+}
+
+/// 退出/取消只能覆盖真正失败且没有发布成品的任务。
+///
+/// 烧录可能已经把成品 rename 到最终路径、只在写库时失败；此时若因为同时
+/// 收到退出信号就改成“后处理已取消”，用户会丢失“成品已保存、重启可补登记”
+/// 的提示，并留下 cancelled + burn_receipt 的矛盾状态。
+fn settle_outcome(outcome: PostOutcome, cancelled: bool) -> PostOutcome {
+    if outcome.state == STATE_FAILED && cancelled && !outcome.published {
+        PostOutcome::source_only(
+            &outcome.source_path,
+            STATE_CANCELLED,
+            Some("后处理已取消".into()),
+        )
+    } else {
+        outcome
+    }
 }
 
 /// 任务中心显示用的分类：自动收尾、手动转封装、合并。
@@ -485,6 +499,8 @@ pub struct PostOutcome {
     pub error: Option<String>,
     /// 调用方在数据库提交之后才执行删除；失败时始终为 None。
     pub delete_source: Option<PathBuf>,
+    /// 成品已经写到磁盘、只是数据库登记失败。退出取消不能覆盖这条提示。
+    pub published: bool,
 }
 
 impl PostOutcome {
@@ -497,6 +513,7 @@ impl PostOutcome {
             state: state.to_string(),
             error,
             delete_source: None,
+            published: false,
         }
     }
 }
@@ -1319,13 +1336,29 @@ async fn finish_command(
             db.publish_burn_output(&session, &task, &source, &staged)
         })
         .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r.map_err(|e| e.to_string()))
+        .map_err(|e| AppError::Internal(e.to_string()))
+        .and_then(|r| r)
     } else {
-        commit_output(src, temp, target).await
+        commit_output(src, temp, target)
+            .await
+            .map_err(AppError::User)
     };
     let target = match committed {
         Ok(path) => path,
+        Err(AppError::Published { path, message }) => {
+            let published = PathBuf::from(&path);
+            return PostOutcome {
+                size: file_size(&published),
+                path: published,
+                source_path: src.to_path_buf(),
+                state: STATE_FAILED.to_string(),
+                error: Some(format!(
+                    "烧录成品已保存到 {path}，重试或重启可补登记：{message}"
+                )),
+                delete_source: None,
+                published: true,
+            };
+        }
         Err(err) => {
             let _ = tokio::fs::remove_file(temp).await;
             return PostOutcome::source_only(
@@ -1345,6 +1378,7 @@ async fn finish_command(
         state: STATE_DONE.to_string(),
         error: None,
         delete_source,
+        published: false,
     }
 }
 
@@ -1641,7 +1675,7 @@ pub(crate) fn publish_staged_output(
     let _names = crate::filename::lock_recording_names();
     loop {
         let candidate = next_available_output(source, &mut candidates)?;
-        match staged.persist_noclobber(&candidate) {
+        match crate::fsutil::persist_noclobber(staged, &candidate) {
             Ok(()) => return Ok(candidate),
             Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => staged = err.path,
             Err(err) => return Err(err.error),
@@ -1667,7 +1701,7 @@ pub(crate) fn publish_copy(
         .tempfile_in(destination.parent().unwrap_or(Path::new(".")))?;
     std::io::copy(&mut input, staged.as_file_mut())?;
     staged.as_file().sync_all()?;
-    staged.persist_noclobber(destination).map_err(|e| e.error)?;
+    crate::fsutil::persist_named_noclobber(staged, destination).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -2798,6 +2832,31 @@ mod tests {
         assert!(dir.join("normal.mp4").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn published_burn_failure_survives_exit_cancellation() {
+        let mut outcome = PostOutcome::source_only(
+            Path::new("/tmp/source.flv"),
+            STATE_FAILED,
+            Some("成品已保存，重启可补登记".into()),
+        );
+        outcome.published = true;
+        let outcome = settle_outcome(outcome, true);
+        assert_eq!(outcome.state, STATE_FAILED);
+        assert!(outcome
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("补登记"));
+
+        let plain = PostOutcome::source_only(
+            Path::new("/tmp/source.flv"),
+            STATE_FAILED,
+            Some("ffmpeg 失败".into()),
+        );
+        let plain = settle_outcome(plain, true);
+        assert_eq!(plain.state, STATE_CANCELLED);
+    }
+
     #[test]
     fn ffmpeg_progress_metadata_is_not_kept_as_error() {
         assert!(is_progress_line("out_time_us=1200000"));

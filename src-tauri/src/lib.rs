@@ -13,6 +13,7 @@ mod emote_frames;
 mod error;
 mod ffmpeg;
 mod filename;
+mod fsutil;
 mod huya_auth;
 mod i18n;
 #[cfg(windows)]
@@ -525,22 +526,70 @@ pub fn run() {
     });
 }
 
+/// 退出收尾最多等多久；超过后主线程继续退出，避免一个卡死的 FFmpeg 让
+/// 应用看起来“永远关不掉”。实际子进程会由上面的取消信号尽力杀掉。
+const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// 等手动媒体命令释放读锁的上限。长合并/分片收尾会被 cancel 信号打断，
+/// 但损坏的第三方 IO 仍可能卡住，所以不能无限期等写锁。
+const MEDIA_QUIESCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 async fn drain_app_tasks(app: &tauri::AppHandle) {
     static DRAINED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
     DRAINED
         .get_or_init(|| async {
             if let Some(state) = app.try_state::<AppState>() {
-                state.recorder.begin_shutdown();
-                state.local.stop_all().await;
-                state.recorder.shutdown_all(app).await;
-                state.view.shutdown_all(app).await;
-                state.danmaku.shutdown_all();
-                crate::post::shutdown().await;
-                // A preflight can already have been admitted without a Jobs row yet.
-                // Once existing commands release their guards all media writes are finished.
-                let _commands = state.media_commands.write().await;
-                tracing::info!("退出前后台任务已收尾");
+                // 先广播全局退出信号：合并/分片收尾/探测都会在下一个轮询点
+                // 杀子进程；再按顺序收尾。
+                crate::process::begin_shutdown();
+                let drain = async {
+                    state.recorder.begin_shutdown();
+                    state.local.stop_all().await;
+                    state.recorder.shutdown_all(app).await;
+                    state.view.shutdown_all(app).await;
+                    state.danmaku.shutdown_all();
+                    crate::post::shutdown().await;
+                    // A preflight can already have been admitted without a Jobs row yet.
+                    // Once existing commands release their guards all media writes are finished.
+                    if wait_media_idle(&state.media_commands, MEDIA_QUIESCE_TIMEOUT).await {
+                        tracing::info!("退出前后台任务已收尾");
+                    } else {
+                        tracing::warn!(
+                            timeout_secs = MEDIA_QUIESCE_TIMEOUT.as_secs(),
+                            "退出时仍有媒体命令未释放读锁，继续退出"
+                        );
+                    }
+                };
+                if tokio::time::timeout(DRAIN_TIMEOUT, drain).await.is_err() {
+                    tracing::warn!(
+                        timeout_secs = DRAIN_TIMEOUT.as_secs(),
+                        "退出收尾超时，剩余后台任务交由进程退出处理"
+                    );
+                }
             }
         })
         .await;
+}
+
+async fn wait_media_idle(lock: &tokio::sync::RwLock<()>, timeout: std::time::Duration) -> bool {
+    tokio::time::timeout(timeout, lock.write()).await.is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn media_quiesce_never_waits_forever_for_a_stuck_reader() {
+        let lock = tokio::sync::RwLock::new(());
+        let guard = lock.read().await;
+        assert!(
+            !wait_media_idle(&lock, std::time::Duration::from_millis(30)).await,
+            "读者不释放时必须超时返回"
+        );
+        drop(guard);
+        assert!(
+            wait_media_idle(&lock, std::time::Duration::from_millis(30)).await,
+            "读者释放后应立即拿到写锁"
+        );
+    }
 }

@@ -36,41 +36,66 @@ impl Db {
             size: meta.len(),
             modified: meta.modified()?,
         };
-        let path = {
+        let published = {
             let _names = crate::filename::lock_recording_names();
             let mut candidates =
                 crate::post::output_candidates(source.with_extension("danmaku.mp4"));
-            loop {
-                let target = crate::post::next_available_output(source, &mut candidates)?;
-                receipt.name = target
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| AppError::Path(target.display().to_string()))?
-                    .to_owned();
-                let raw = serde_json::to_string(&receipt)
-                    .map_err(|e| AppError::Internal(e.to_string()))?;
-                let changed = self.lock().execute(
-                    "UPDATE record_session SET burn_receipt=?3 WHERE id=?1 AND burn_task_id=?2 AND burn_state='running'",
-                    (session_id, task_id, raw),
-                ).map_err(db_err)?;
-                if changed != 1 {
-                    return Err(AppError::User("烧录任务已结束，无法登记成品".into()));
+            (|| -> Result<PathBuf, AppError> {
+                loop {
+                    let target = crate::post::next_available_output(source, &mut candidates)?;
+                    receipt.name = target
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .ok_or_else(|| AppError::Path(target.display().to_string()))?
+                        .to_owned();
+                    let raw = serde_json::to_string(&receipt)
+                        .map_err(|e| AppError::Internal(e.to_string()))?;
+                    let changed = self.lock().execute(
+                        "UPDATE record_session SET burn_receipt=?3 WHERE id=?1 AND burn_task_id=?2 AND burn_state='running'",
+                        (session_id, task_id, raw),
+                    ).map_err(db_err)?;
+                    if changed != 1 {
+                        return Err(AppError::User("烧录任务已结束，无法登记成品".into()));
+                    }
+                    match crate::fsutil::persist_noclobber(temp, &target) {
+                        Ok(()) => return Ok(target),
+                        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                            temp = e.path;
+                        }
+                        Err(e) => return Err(AppError::from_io(e.error, target)),
+                    }
                 }
-                match temp.persist_noclobber(&target) {
-                    Ok(()) => break target,
-                    Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => temp = e.path,
-                    Err(e) => return Err(AppError::from_io(e.error, target)),
+            })()
+        };
+        let path = match published {
+            Ok(path) => path,
+            Err(err) => {
+                // 发布失败（权限、空间、候选名耗尽等）时不能留下指向不存在
+                // 成品的 burn_receipt；否则下次启动会把它误报成“待登记成品
+                // 已缺失或改变”，掩盖真实错误。
+                if let Err(clear) = self.clear_burn_receipt(session_id, task_id) {
+                    tracing::warn!(%clear, session_id, "清理失败的烧录登记单失败");
                 }
+                return Err(err);
             }
         };
         self.finish_session_burn(session_id, &path.to_string_lossy())
-            .map_err(|e| {
-                AppError::User(format!(
-                    "烧录成品已保存到 {}，重试或重启可补登记：{e}",
-                    path.display()
-                ))
+            .map_err(|e| AppError::Published {
+                path: path.display().to_string(),
+                message: e.to_string(),
             })?;
         Ok(path)
+    }
+
+    fn clear_burn_receipt(&self, id: &str, task_id: &str) -> Result<(), AppError> {
+        self.lock()
+            .execute(
+                "UPDATE record_session SET burn_receipt=NULL
+                  WHERE id=?1 AND burn_task_id=?2 AND burn_state='running'",
+                (id, task_id),
+            )
+            .map_err(db_err)?;
+        Ok(())
     }
 
     /// The caller owns the group or is running before commands become available.

@@ -351,6 +351,10 @@ export default function Player({
       .catch(() => {
         if (video !== videoRef.current) return;
         startingRef.current = false;
+        // 自动播放被拒绝时 volume/muted 可能已被新 <video> 重置；还原到
+        // 用户设置，避免手动点播时 100% 爆音或静音卡死。
+        video.muted = volumeRef.current === 0;
+        video.volume = volumeRef.current;
         setPlaying(false);
         playingChangeRef.current?.(false);
       });
@@ -361,12 +365,15 @@ export default function Player({
     reloadsRef.current = 0;
     setScrubMs(null);
     setPositionMs(startMs + startAtRef.current * 1000);
-  }, [url, startMs]);
+  }, [url, startMs, startAtSec]);
 
   // 每个播放器实例独立持有自己的 hls 实例：这是「互不打架」的最小单元。
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
+    // 新 <video> 不继承旧元素的 volume；先解除上一个起播 promise 的占位，
+    // 让音量同步 effect 能把用户设置重新应用上去。
+    startingRef.current = false;
     seekFloorRef.current = vod ? startAtRef.current : 0;
     setPlaying(false);
     playingChangeRef.current?.(false);
@@ -435,19 +442,105 @@ export default function Player({
       };
     }
 
-    // Safari 走原生 HLS。
+    // Safari 走原生 HLS。首个分片就绪时 seekable 可能只到 2s，必须等
+    // 目标位置进入 seekable 再 seek 起播；否则 currentTime 被夹回窗口头，
+    // seekFloorRef 会把进度条和弹幕冻结几十秒。
+    let stopWaiting: (() => void) | undefined;
     const onLoaded = () => {
-      if (vod && startAtRef.current > 0) video.currentTime = startAtRef.current;
-      startPlayback(video);
+      const target = vod ? startAtRef.current : 0;
+      if (target <= 0) {
+        startPlayback(video);
+        return;
+      }
+      let started = false;
+      let timer = 0;
+      let deadline = 0;
+      const finish = () => {
+        window.clearInterval(timer);
+        window.clearTimeout(deadline);
+        video.removeEventListener("progress", tryStart);
+        video.removeEventListener("durationchange", tryStart);
+        video.removeEventListener("loadedmetadata", tryStart);
+      };
+      const tryStart = () => {
+        if (started) return;
+        const ranges = video.seekable;
+        const end = ranges.length > 0 ? ranges.end(ranges.length - 1) : 0;
+        if (end + 0.25 < target) return;
+        started = true;
+        try {
+          video.currentTime = target;
+          seekFloorRef.current = target;
+        } catch {
+          /* seekable 在个别 WebKit 版本上会瞬时变化，先把进度基准落到实际位置 */
+          seekFloorRef.current = video.currentTime;
+        }
+        finish();
+        startPlayback(video);
+      };
+      timer = window.setInterval(tryStart, 150);
+      // 极慢盘/异常 HLS：8 秒内 seekable 仍不覆盖目标时先按当前位置起播，
+      // 总比黑屏等待好。
+      deadline = window.setTimeout(() => {
+        if (started) return;
+        started = true;
+        // 无法再等 seekable：从当前位置起播，进度基准跟实际画面走。
+        seekFloorRef.current = video.currentTime;
+        finish();
+        startPlayback(video);
+      }, 8_000);
+      stopWaiting = finish;
+      video.addEventListener("progress", tryStart);
+      video.addEventListener("durationchange", tryStart);
+      video.addEventListener("loadedmetadata", tryStart);
+      tryStart();
     };
     video.addEventListener("loadedmetadata", onLoaded);
     video.src = url;
     return () => {
+      stopWaiting?.();
       video.removeEventListener("loadedmetadata", onLoaded);
       video.removeAttribute("src");
       video.load();
     };
   }, [url, reloadKey, vod]);
+
+  // 同窗复用：后端可能返回同一个 url、只更新 offsetMs。此时 hls 不会重建，
+  // 必须由 startAtSec 变化把 local currentTime 拉到新位置。
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !vod || startAtSec === undefined || startAtSec <= 0) return;
+    const target = startAtSec;
+    if (Math.abs(video.currentTime - target) < 0.5) return;
+    let cancelled = false;
+    let applied = false;
+    const apply = () => {
+      if (cancelled) return;
+      const ranges = video.seekable;
+      const end = ranges.length > 0 ? ranges.end(ranges.length - 1) : 0;
+      if (end + 0.25 < target) return;
+      try {
+        video.currentTime = target;
+        seekFloorRef.current = target;
+        applied = true;
+      } catch {
+        return;
+      }
+      cancelled = true;
+    };
+    apply();
+    const timer = window.setInterval(apply, 150);
+    const stop = window.setTimeout(() => {
+      cancelled = true;
+      window.clearInterval(timer);
+      if (!applied) seekFloorRef.current = video.currentTime;
+    }, 8_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.clearTimeout(stop);
+    };
+  }, [startAtSec, vod, url]);
 
   // 统计信息每秒刷新一次，不参与 React 的高频路径。
   useEffect(() => {
@@ -487,10 +580,12 @@ export default function Player({
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || startingRef.current) return;
-    video.muted = volume === 0;
+    if (!video) return;
     video.volume = volume;
-  }, [volume]);
+    // 起播静音是自动播放策略的临时状态，promise 成功后由 startPlayback
+    // 恢复；此处在起播阶段只同步 volume，不抢先把 muted 打开。
+    if (!startingRef.current) video.muted = volume === 0;
+  }, [volume, url, reloadKey]);
 
   const clock = (value: number) => {
     const total = Math.max(0, Math.round(value / 1000));

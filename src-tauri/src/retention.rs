@@ -103,46 +103,81 @@ pub fn enforce_from_settings(db: &Db) -> Cleaned {
 
     let mut cleaned = Cleaned::default();
     for entry in entries.iter().filter(|entry| victims.contains(&entry.id)) {
-        let Ok(lock) = db.session_media_lock(&entry.id) else {
-            continue;
-        };
+        let lock = db.media_group_lock(&entry.id);
         let Ok(_media) = lock.try_write_owned() else {
             continue;
         };
-        if crate::post::session_active(&entry.id) {
-            continue;
-        }
-        let session = match db.get_session(&entry.id) {
-            Ok(Some(session))
-                if session.status != "recording" && session.burn_state != "running" =>
-            {
-                session
-            }
-            _ => continue,
-        };
-        // A recovery may have created a new receipt since the initial scan.
-        if !matches!(db.split_manifest_for(&entry.id), Ok(None)) {
-            continue;
-        }
-        let targets = match owned_files(db, &session) {
-            Ok(files) => files,
+        let mut sessions = match db.group_sessions(&entry.id) {
+            Ok(sessions) => sessions,
             Err(err) => {
-                tracing::warn!(%err, id = %entry.id, "读取录像文件清单失败，保留会话记录");
+                tracing::warn!(%err, group = %entry.id, "读取整场录像失败，跳过");
                 continue;
             }
         };
+        if sessions.is_empty() {
+            continue;
+        }
+        // A recovery may have created a new receipt since the initial scan;
+        // a single active member blocks the whole group.
+        let mut skip = false;
+        for session in &sessions {
+            if let Err(err) = db.recover_burn_output(&session.id) {
+                tracing::warn!(%err, id = %session.id, "恢复待登记烧录失败，保留整场录像");
+                skip = true;
+                break;
+            }
+        }
+        if skip {
+            continue;
+        }
+        sessions = match db.group_sessions(&entry.id) {
+            Ok(sessions) => sessions,
+            Err(_) => continue,
+        };
+        if sessions.iter().any(|session| {
+            session.status == "recording"
+                || session.burn_state == "running"
+                || crate::post::session_active(&session.id)
+                || !matches!(db.split_manifest_for(&session.id), Ok(None))
+        }) {
+            continue;
+        }
+        let mut targets = Vec::new();
+        let mut failed = false;
+        for session in &sessions {
+            match owned_files(db, session) {
+                Ok(files) => targets.extend(files),
+                Err(err) => {
+                    tracing::warn!(%err, id = %session.id, "读取录像文件清单失败，保留整场录像");
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if failed {
+            continue;
+        }
         let freed = match remove_owned_files(&targets) {
             Ok(bytes) => bytes,
             Err(err) => {
-                tracing::warn!(%err, id = %entry.id, "保留策略删除失败，保留会话记录");
+                tracing::warn!(%err, group = %entry.id, "保留策略删除失败，保留整场录像");
                 continue;
             }
         };
-        if let Err(err) = db.delete_session(&entry.id) {
-            tracing::warn!(%err, id = %entry.id, "删除历史记录失败");
-            continue;
+        let mut removed = 0usize;
+        for session in &sessions {
+            if let Err(err) = db.delete_session(&session.id) {
+                tracing::warn!(%err, id = %session.id, "删除历史记录失败");
+                failed = true;
+                break;
+            }
+            removed += 1;
         }
-        cleaned.deleted += 1;
+        if failed {
+            // 文件已删但库行没删完：保留计数，下一次启动会继续清理。
+            tracing::warn!(group = %entry.id, removed, total = sessions.len(), "整场录像只删除了部分数据库行");
+        }
+        cleaned.deleted += removed;
         cleaned.freed += freed;
     }
     if cleaned.deleted > 0 {
@@ -197,9 +232,14 @@ pub(crate) fn owned_files(
     // A failed registration can have appeared after the retention candidate scan.
     db.recover_burn_output(&session.id)?;
     let mut files = Vec::new();
-    let original = match session.source_path.as_deref() {
+    let source_base = session
+        .source_path
+        .as_deref()
+        .filter(|path| !path.is_empty())
+        .map(Path::new);
+    let original = match source_base {
         Some(source) if !session.source_deleted => Some(source),
-        None => session.file_path.as_deref(),
+        None => session.file_path.as_deref().map(Path::new),
         _ => None,
     };
     files.extend(session.file_path.iter().map(std::path::PathBuf::from));
@@ -210,7 +250,11 @@ pub(crate) fn owned_files(
             files.push(file.path.into());
         }
     }
-    if let Some(path) = original.map(Path::new) {
+    // 删源后 source_path 仍指向回收站里的母带，但它旁边的 split.json、
+    // 分片和弹幕旁挂仍是本场录像的专属内部文件，必须继续清理；不能因为
+    // source_deleted 就把 original 置空，留下永远占着 recording_stem_in_use
+    // 的孤儿分片。
+    if let Some(path) = source_base.or(original) {
         files.extend(["split.json", "ffmpeg.pid", "split-src"].map(|ext| path.with_extension(ext)));
         files.extend(crate::segment::collect_parts(path));
     }
@@ -218,7 +262,7 @@ pub(crate) fn owned_files(
         .danmaku_path
         .as_deref()
         .map(std::path::PathBuf::from)
-        .or_else(|| original.map(|p| Path::new(p).with_extension("jsonl")))
+        .or_else(|| source_base.or(original).map(|p| p.with_extension("jsonl")))
     {
         files.extend([
             track.with_extension("ass"),
@@ -403,6 +447,65 @@ mod tests {
             "会话行应删除"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn retention_rows_are_grouped_and_active_members_block_the_whole_group() {
+        let db = Db::open(Path::new(":memory:")).expect("内存库");
+        let now = crate::db::now_ts();
+        db.exec_batch_for_test(&format!(
+            "INSERT INTO room (id, platform, room_key, canonical_url, host_name, title, created_at, updated_at)
+             VALUES ('r', 'bilibili', '1', 'https://live.bilibili.com/1', '主播', '房间', 0, 0);
+             INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size, group_id, clip_index)
+             VALUES ('a0', 'r', {start}, 'finished', '/tmp/a0.mp4', 600, 'a0', 0),
+                    ('a1', 'r', {start2}, 'finished', '/tmp/a1.mp4', 600, 'a0', 1);",
+            start = now - 100,
+            start2 = now - 50,
+        ))
+        .unwrap();
+        let rows = db.retention_rows().unwrap();
+        assert_eq!(rows.len(), 1, "同一场只应占一条保留策略候选");
+        assert_eq!(rows[0].0, "a0");
+        assert_eq!(rows[0].2, 1200, "容量应按整场合计");
+        assert_eq!(rows[0].3, now - 100, "开始时间取最早片段");
+
+        db.exec_batch_for_test("UPDATE record_session SET burn_receipt='{}' WHERE id='a1';")
+            .unwrap();
+        assert!(
+            db.retention_rows().unwrap().is_empty(),
+            "任一片段有待登记烧录时整场都不能淘汰"
+        );
+    }
+
+    #[test]
+    fn deleted_source_still_owns_split_files_and_danmaku_sidecars() {
+        let db = Db::open(Path::new(":memory:")).expect("内存库");
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("live.flv");
+        let main = dir.path().join("live.mp4");
+        let track = dir.path().join("live.jsonl");
+        for path in [&source, &main, &track] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        let split = source.with_extension("split.json");
+        let part = std::path::PathBuf::from(crate::segment::part_name(&source, 0));
+        std::fs::write(&split, b"{}").unwrap();
+        std::fs::write(&part, b"x").unwrap();
+        db.exec_batch_for_test(&format!(
+            "INSERT INTO room (id, platform, room_key, canonical_url, host_name, title, created_at, updated_at)
+             VALUES ('r', 'bilibili', '1', 'https://live.bilibili.com/1', '主播', '房间', 0, 0);
+             INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size, source_path, source_deleted, danmaku_path, post_mode, post_state)
+             VALUES ('s', 'r', 1, 'finished', '{}', 1, '{}', 1, '{}', 'convert', 'done');",
+            main.display(),
+            source.display(),
+            track.display()
+        ))
+        .unwrap();
+        let session = db.get_session("s").unwrap().unwrap();
+        let files = owned_files(&db, &session).unwrap();
+        assert!(files.contains(&split), "split.json 必须清理");
+        assert!(files.contains(&part), "残留分片必须清理");
+        assert!(!files.contains(&source), "已删的源母带不应再次进入删除清单");
     }
 
     #[test]

@@ -51,7 +51,7 @@ impl AppState {
         &self,
     ) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, AppError> {
         let guard = self.media_commands.read().await;
-        if self.recorder.is_shutting_down() {
+        if self.recorder.is_shutting_down() || crate::process::shutting_down() {
             return Err(AppError::User("应用正在退出".into()));
         }
         Ok(guard)

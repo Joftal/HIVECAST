@@ -151,6 +151,9 @@ pub async fn merge_range(
     if parts.is_empty() {
         return Err("没有分片".into());
     }
+    if crate::process::shutting_down() {
+        return Err("应用正在退出，已取消分片合并".into());
+    }
     // 已经非空的成品说明上一次合并成功但还没来得及删分片/写清单。
     // 直接报错让调用方复用，别把完整文件覆盖成一次新的（可能残缺的）合并。
     if let Ok(meta) = tokio::fs::metadata(output).await {
@@ -217,14 +220,23 @@ pub async fn merge_range(
     ) {
         command.arg("-movflags").arg("+faststart");
     }
-    let run = command
-        .arg(&staging)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .await;
-    let run = run.map_err(|err| format!("启动 ffmpeg 失败：{err}"))?;
+    let run = crate::process::media_probe(
+        command
+            .arg(&staging)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+        std::time::Duration::from_secs(600),
+    )
+    .await;
+    let run = match run {
+        Ok(output) => output,
+        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
+            return Err("应用正在退出，已取消分片合并".into())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::TimedOut => return Err("合并超时".into()),
+        Err(err) => return Err(format!("启动 ffmpeg 失败：{err}")),
+    };
     if !run.status.success() {
         return Err(format!(
             "合并失败：{}",
@@ -284,6 +296,9 @@ pub async fn fallback_concat_range(
     let mut out = tokio::fs::File::from_std(staging.reopen().map_err(|e| e.to_string())?);
     let mut size = 0;
     for part in &parts {
+        if crate::process::shutting_down() {
+            return Err("应用正在退出，已取消分片拼接".into());
+        }
         let mut src = tokio::fs::File::open(part)
             .await
             .map_err(|e| e.to_string())?;

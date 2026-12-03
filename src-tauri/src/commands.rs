@@ -1490,7 +1490,13 @@ pub async fn session_remux(
     session_id: String,
 ) -> Result<PostResult, AppError> {
     let _command = state.admit_media_command().await?;
-    let _media = state.db.use_media(&session_id)?;
+    // 和后处理重试/删除共用会话级写锁：两个不同 task id 的并发转封装
+    // 会同时写 file_path，后完成的失败者还会把成功路径回滚成旧文件。
+    let _media = state
+        .db
+        .session_media_lock(&session_id)?
+        .try_write_owned()
+        .map_err(|_| AppError::User("这场录像还有媒体任务，先结束任务再操作".into()))?;
     let session = session_file(&state, &session_id)?;
     let path = session_video(&session, session.status == "recording")?;
     // 任务由 post::run 统一登记到任务中心，命令层不再重复登记。
@@ -1974,7 +1980,13 @@ pub async fn post_retry(
     session_id: String,
 ) -> Result<PostResult, AppError> {
     let _command = state.admit_media_command().await?;
-    let _media = state.db.use_media(&session_id)?;
+    // 手动重试与首次转封装的任务 id 不同，必须靠会话级写锁互斥；
+    // 否则两个 FFmpeg 会同时改同一场录像的 file_path。
+    let _media = state
+        .db
+        .session_media_lock(&session_id)?
+        .try_write_owned()
+        .map_err(|_| AppError::User("这场录像还有媒体任务，先结束任务再操作".into()))?;
     let session = session_file(&state, &session_id)?;
     if session.status == "recording" {
         return Err(AppError::User("这段还在录制，先停下再处理".into()));
@@ -2072,6 +2084,11 @@ pub async fn media_delete_source(
     session_id: String,
 ) -> Result<(), AppError> {
     let _command = state.admit_media_command().await?;
+    // Source 变体回放持有会话读锁；先停掉它，再拿写锁移入回收站。
+    state
+        .local
+        .stop_variant(&session_id, crate::local::PlaybackVariant::Source)
+        .await;
     let _media = state
         .db
         .session_media_lock(&session_id)?
@@ -2104,10 +2121,6 @@ pub async fn media_delete_source(
     crate::post::validate_media(std::path::Path::new(main))
         .await
         .map_err(|err| AppError::User(format!("主文件校验未通过，不能删除源封装：{err}")))?;
-    state
-        .local
-        .stop_variant(&session_id, crate::local::PlaybackVariant::Source)
-        .await;
     crate::post::trash(std::path::Path::new(source)).map_err(AppError::Internal)?;
     state.db.set_source_deleted(&session_id, true)?;
     tracing::info!(target: "hivecast_lib::commands", session_id = %session_id, source, "已把源封装移入回收站");
@@ -2328,6 +2341,9 @@ async fn run_merge(
     app: Option<&AppHandle>,
 ) -> Result<PostResult, AppError> {
     use sha2::{Digest, Sha256};
+    if crate::process::shutting_down() {
+        return Err(AppError::User("应用正在退出".into()));
+    }
     if sessions.len() < 2 {
         return Err(AppError::User("至少需要两段录像才能合并".into()));
     }
@@ -2377,21 +2393,36 @@ async fn execute_merge(
         .output_dir
         .as_deref()
         .ok_or_else(|| missing_files_error(&plan.missing))?;
-    let work_id = match merge_publication::load(receipt)? {
+    let mut work_id = match merge_publication::load(receipt)? {
         merge_publication::Journal::Ready(pending) => {
-            if !merge_publication::was_removed(parent, &pending)? {
-                return finish_merge_registration(db, receipt, parent, *pending).await;
+            match merge_publication::resume(parent, &pending)? {
+                merge_publication::Resume::Publish => {
+                    return finish_merge_registration(db, receipt, parent, *pending).await;
+                }
+                merge_publication::Resume::Restart => {
+                    merge_publication::discard(receipt, parent, &pending.session.id)?;
+                    merge_publication::begin(receipt)?
+                }
             }
-            merge_publication::begin(receipt)?
         }
         merge_publication::Journal::Encoding { work } => work,
     };
-    let dir = merge_publication::work_dir(parent, &work_id)?;
+    let mut dir = merge_publication::work_dir(parent, &work_id)?;
     if let Some(pending) = merge_publication::staged_checkpoint(&dir)? {
-        if pending.session.id != work_id || !dir.join("out.mp4").try_exists()? {
-            return Err(AppError::Path(dir.display().to_string()));
+        let resumable = pending.session.id == work_id
+            && merge_publication::resume(parent, &pending)? == merge_publication::Resume::Publish;
+        if resumable {
+            return finish_merge_registration(db, receipt, parent, pending).await;
         }
-        return finish_merge_registration(db, receipt, parent, pending).await;
+        // ready.json 存在但成品与 out.mp4 都不在了：这次暂存已失效。
+        // 不能直接报 Path 永久锁死同一组片段。
+        tracing::warn!(
+            path = %dir.display(),
+            "合并暂存已失效，清理后重新合并"
+        );
+        merge_publication::discard(receipt, parent, &work_id)?;
+        work_id = merge_publication::begin(receipt)?;
+        dir = merge_publication::work_dir(parent, &work_id)?;
     }
     if !plan.missing.is_empty() {
         return Err(missing_files_error(&plan.missing));
@@ -2691,6 +2722,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_merge_checkpoint_restarts_instead_of_locking_the_group() {
+        let db = fixture_db();
+        let dir = tempfile::tempdir().unwrap();
+        let first = session("a", 1, dir.path().join("a.mp4"));
+        let second = session("b", 2, dir.path().join("b.mp4"));
+        let plan = merge_plan(vec![first.clone(), second.clone()]);
+        let work_id = uuid::Uuid::new_v4().to_string();
+        let work = merge_publication::work_dir(dir.path(), &work_id).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let receipt = dir.path().join("pending.json");
+        let pending = PendingMerge {
+            sidecars: Vec::new(),
+            result: PostResult {
+                kind: "merge".into(),
+                path: "out.mp4".into(),
+                size: 10,
+                duration_ms: Some(120_000),
+                shortfall_ms: None,
+                warning: None,
+                message: None,
+            },
+            session: MergeRegistration {
+                id: work_id.clone(),
+                room_id: "room".into(),
+                ended_at: 2,
+                duration_ms: 120_000,
+                danmaku_path: None,
+                danmaku_count: 0,
+            },
+            modified: std::time::SystemTime::now(),
+        };
+        std::fs::write(
+            &receipt,
+            serde_json::to_vec(&merge_publication::Journal::Ready(Box::new(pending))).unwrap(),
+        )
+        .unwrap();
+
+        // No out.mp4 and no destination: this used to return Path(dir) forever.
+        let err = execute_merge(&db, &receipt, plan, None).await.unwrap_err();
+        assert!(
+            matches!(err, AppError::User(_)),
+            "应重新进入缺文件校验而不是永久 Path 错误：{err}"
+        );
+        assert!(!work.exists(), "失效工作目录应被清理");
+        assert!(
+            matches!(
+                merge_publication::load(&receipt).unwrap(),
+                merge_publication::Journal::Encoding { .. }
+            ),
+            "登记单应重开为新的 Encoding，允许下次重新合并"
+        );
+    }
+
+    #[tokio::test]
     async fn merge_lock_distinguishes_selections_with_equal_prefixes() {
         let db = fixture_db();
         let dir = tempfile::tempdir().unwrap();
@@ -2815,7 +2900,7 @@ mod tests {
         assert!(run_merge(&db, &jobs, &dir, sessions.clone(), None)
             .await
             .is_err());
-        assert_eq!(db.retention_rows().unwrap().len(), 61);
+        assert_eq!(db.retention_rows().unwrap().len(), 1);
         let produced = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -2831,7 +2916,7 @@ mod tests {
         assert!(run_merge(&db, &jobs, &dir, sessions.clone(), None)
             .await
             .is_err());
-        assert_eq!(db.retention_rows().unwrap().len(), 61);
+        assert_eq!(db.retention_rows().unwrap().len(), 1);
         db.exec_batch_for_test("DROP TRIGGER refuse;").unwrap();
         // Missing inputs prove the retry only registers the existing file.
         std::fs::remove_file(dir.join("clip0.mp4")).unwrap();
@@ -2866,7 +2951,7 @@ mod tests {
                 .abs()
                 < 0.1
         );
-        assert_eq!(db.retention_rows().unwrap().len(), 62);
+        assert_eq!(db.retention_rows().unwrap().len(), 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
@@ -4674,6 +4759,9 @@ pub async fn media_delete(
     delete_file: bool,
 ) -> Result<(), AppError> {
     let _command = state.admit_media_command().await?;
+    // 回放 Active 持有会话读锁；必须先停播放释放句柄，再拿写锁删文件。
+    // Windows 上 FFmpeg 还开着视频时直接删除会失败并留下“删不掉的录像”。
+    state.local.stop(&session_id).await;
     let _media = state
         .db
         .session_media_lock(&session_id)?
@@ -4692,8 +4780,6 @@ pub async fn media_delete(
     if state.db.session_group_size(&session_id)? > 1 {
         return Err(AppError::User("这段录像包含多个片段，请删除整场".into()));
     }
-
-    state.local.stop(&session_id).await;
 
     if delete_file {
         delete_recording_files(&state.db, &session).await?;
@@ -4715,6 +4801,10 @@ pub async fn media_delete_group(
     delete_file: bool,
 ) -> Result<u32, AppError> {
     let _command = state.admit_media_command().await?;
+    // 先停整场回放，释放 Active 持有的读锁，再拿整场写锁。
+    for session in state.db.group_sessions(&group_id)? {
+        state.local.stop(&session.id).await;
+    }
     let _media = state
         .db
         .media_group_lock(&group_id)
@@ -4747,7 +4837,6 @@ pub async fn media_delete_group(
     // 文件已经不在的片段则照常清理数据库，避免留下永远点不掉的幽灵录像。
     let mut first_error: Option<AppError> = None;
     for session in &sessions {
-        state.local.stop(&session.id).await;
         if delete_file {
             if let Err(err) = delete_recording_files(&state.db, session).await {
                 first_error.get_or_insert(err);

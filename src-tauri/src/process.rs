@@ -13,6 +13,18 @@ use tokio::process::Child;
 use tokio::sync::watch;
 
 static PROBE_STOP: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel(false).0);
+/// 全应用退出信号：合并、分片收尾等长任务用它尽快杀子进程。
+static SHUTDOWN: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel(false).0);
+
+pub(crate) fn begin_shutdown() {
+    SHUTDOWN.send_replace(true);
+    // 探测类子进程同样必须在退出时限内停止。
+    stop_probes();
+}
+
+pub(crate) fn shutting_down() -> bool {
+    *SHUTDOWN.borrow()
+}
 
 pub(crate) fn stop_probes() {
     PROBE_STOP.send_replace(true);

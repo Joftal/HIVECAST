@@ -5,6 +5,7 @@ use hivecast_ipc::EmoteFrames;
 use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
 use image::{AnimationDecoder, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use std::io::Cursor;
+use std::num::NonZeroU64;
 
 const MAX_SIDE: u32 = 2048;
 const MAX_FRAME_SIDE: u32 = 192;
@@ -26,17 +27,15 @@ pub(super) fn decode(bytes: &[u8]) -> Result<EmoteFrames, AppError> {
         .map_err(|_| invalid())?;
     match format {
         ImageFormat::Gif => {
-            // GIF 缺省为零次重复。image 的 LoopCount 会把它折成无限循环。
-            let repeat = gif::DecodeOptions::new()
-                .read_info(reader.clone())
-                .map_err(|_| invalid())?
-                .repeat();
-            let loops = match repeat {
-                gif::Repeat::Finite(extra) => Some(u32::from(extra) + 1),
-                gif::Repeat::Infinite => None,
-            };
+            let loops = validate_gif(bytes, dimensions)?;
             let mut gif = GifDecoder::new(reader).map_err(|_| invalid())?;
-            gif.set_limits(limits).map_err(|_| invalid())?;
+            // GIF 允许子帧尺寸大于逻辑画布。上面的校验已用 gif 解码器逐帧
+            // 检查帧边界；这里再把单帧分配上限收紧到逻辑画布，防止 image
+            // 在“帧描述越界”的恶意文件上先分配几十 MB 再报错。
+            let mut gif_limits = limits;
+            let canvas_bytes = u64::from(dimensions.0) * u64::from(dimensions.1) * 4;
+            gif_limits.max_alloc = Some(canvas_bytes.saturating_add(1024 * 1024));
+            gif.set_limits(gif_limits).map_err(|_| invalid())?;
             collect_frames(gif, dimensions, loops)
         }
         ImageFormat::Png => {
@@ -66,6 +65,44 @@ fn total_plays(count: image::metadata::LoopCount) -> Option<u32> {
     }
 }
 
+/// 在真正解码像素前，用 gif 解码器逐帧校验边界与帧数。
+///
+/// image 的 GifDecoder 先解码当前帧、再在迭代器外层检查 `index >= MAX_FRAMES`
+/// 与逻辑画布尺寸；GIF89a 又允许子帧大于逻辑画布，因此恶意文件可以让
+/// 每一帧都申请 `MAX_SIDE² × 4` 的 RGBA 缓冲区。这里用
+/// `skip_frame_decoding + check_frame_consistency` 只读帧头，越界帧和超量帧
+/// 在分配像素之前就被拒绝。
+fn validate_gif(bytes: &[u8], dimensions: (u32, u32)) -> Result<Option<u32>, AppError> {
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::Indexed);
+    options.skip_frame_decoding(true);
+    options.check_frame_consistency(true);
+    options.set_memory_limit(gif::MemoryLimit::Bytes(
+        NonZeroU64::new(1024 * 1024).expect("非零内存上限"),
+    ));
+    let mut decoder = options
+        .read_info(Cursor::new(bytes))
+        .map_err(|_| invalid())?;
+    if (u32::from(decoder.width()), u32::from(decoder.height())) != dimensions {
+        return Err(invalid());
+    }
+    let loops = match decoder.repeat() {
+        gif::Repeat::Finite(extra) => Some(u32::from(extra) + 1),
+        gif::Repeat::Infinite => None,
+    };
+    let mut frames = 0usize;
+    while decoder.next_frame_info().map_err(|_| invalid())?.is_some() {
+        frames += 1;
+        if frames > MAX_FRAMES {
+            return Err(invalid());
+        }
+    }
+    if frames == 0 {
+        return Err(invalid());
+    }
+    Ok(loops)
+}
+
 fn collect_frames<'a>(
     decoder: impl AnimationDecoder<'a>,
     dimensions: (u32, u32),
@@ -77,7 +114,7 @@ fn collect_frames<'a>(
     let height = (h * MAX_FRAME_SIDE / max_dim).max(1);
     let mut durations = Vec::new();
     let mut images = Vec::new();
-    for (index, frame) in decoder.into_frames().enumerate() {
+    for (index, frame) in decoder.into_frames().take(MAX_FRAMES + 1).enumerate() {
         let count = index as u64 + 1;
         if index >= MAX_FRAMES
             || u64::from(w) * u64::from(h) * count > 64_000_000
@@ -206,6 +243,21 @@ mod tests {
         GifEncoder::new(&mut bytes)
             .encode_frame(Frame::new(pixels))
             .unwrap();
+        assert!(decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn rejects_gif_subframe_larger_than_the_logical_canvas() {
+        // GIF89a 允许帧描述符大于逻辑画布。旧实现只检查画布 2×2，
+        // 64×64 的子帧会被 image 解码并申请 16 KiB RGBA；帧数放大到
+        // 256 时就是约 4 MiB 的无用分配。必须在解码像素前拒绝。
+        let mut bytes = Vec::new();
+        let palette = [0u8, 0, 0, 255, 255, 255];
+        let mut encoder = gif::Encoder::new(&mut bytes, 2, 2, &palette).unwrap();
+        let mut rgba = vec![255u8; 64 * 64 * 4];
+        let frame = gif::Frame::from_rgba_speed(64, 64, &mut rgba, 10);
+        encoder.write_frame(&frame).unwrap();
+        drop(encoder);
         assert!(decode(&bytes).is_err());
     }
 }

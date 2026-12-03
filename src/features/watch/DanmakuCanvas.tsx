@@ -55,6 +55,21 @@ type LaidSegment =
       font: string;
     };
 
+type LaidMessage = {
+  segments: LaidSegment[];
+  width: number;
+  height: number;
+  color?: string;
+};
+
+/** 排队中的滚动弹幕：保留入队时刻与已完成的排版，避免延迟上屏时
+ *  用后一条弹幕的时间戳重新计龄，也避免每帧重复 measureText。 */
+type QueuedMessage = {
+  message: DanmakuMessage;
+  at: number;
+  laid?: LaidMessage;
+};
+
 type Item = {
   /** 按顺序排好的文字/表情片段；混排不再整条二选一。 */
   segments: LaidSegment[];
@@ -273,7 +288,7 @@ export default function DanmakuCanvas({
     ctx.textBaseline = "alphabetic";
     const overlay = overlayRef.current;
 
-    const queue: DanmakuMessage[] = [];
+    const queue: QueuedMessage[] = [];
     const items: Item[] = [];
     // 固定弹幕不能排在滚动队列后面，否则 4.5s 展示期会被滚动弹幕拖没。
     const fixedQueue: DanmakuMessage[] = [];
@@ -488,7 +503,7 @@ export default function DanmakuCanvas({
     };
 
     /** 把一条消息排成文字/表情片段；滚动与固定弹幕共用同一套测量。 */
-    const layout = (message: DanmakuMessage) => {
+    const layout = (message: DanmakuMessage): LaidMessage | null => {
       if (message.kind === "super_chat" && message.superChat) {
         const special = layoutSuperChatScroll(message);
         if (special) return special;
@@ -587,18 +602,24 @@ export default function DanmakuCanvas({
     const spawn = (now: number) => {
       // 不再按“密度”限制每帧条数或同屏条数：收到的弹幕全部排队，按顺序上屏。
       while (queue.length > 0) {
-        const message = queue.shift();
-        if (!message) break;
-        const measured = layout(message);
+        const entry = queue.shift();
+        if (!entry) break;
+        const measured = entry.laid ?? layout(entry.message);
         if (!measured) continue;
+        entry.laid = measured;
         const { segments: laid, width: itemWidth, height: itemHeight } = measured;
-        const itemColor = measured.color ?? colorOf(message.color);
+        const itemColor = measured.color ?? colorOf(entry.message.color);
 
         // B 站 spaceManager 不是“一条占一轨到离场”，而是允许同一 top 里前后错开：
         // 只要新弹幕在旧弹幕离场前追不上它的尾巴，就可以复用这一行。
         const areaBottom = height * snapArea(area);
         const speed = (width + itemWidth) / duration;
-        const newRightAtSpawn = width;
+        // 排队期间视频时钟仍在前进；按原始入队时刻计算当前左边缘，而不是
+        // 把后一条弹幕的时间戳当成前一条的出生时间。
+        const age = Math.max(0, now - entry.at);
+        const newLeft = width - age * speed;
+        const newRight = newLeft + itemWidth;
+        if (newRight < -8) continue;
         let top = AREA_TOP;
         let placed = false;
         // 每次被挡住就跳到阻挡项底部，最多检查到区域底部，避免死循环。
@@ -609,17 +630,20 @@ export default function DanmakuCanvas({
             if (top + itemHeight <= item.top || top >= item.top + item.height) continue;
             const elapsed = now - item.bornAt;
             const oldLeft = item.startX - elapsed * item.speed;
-            const oldTail = oldLeft + item.width;
-            // 新弹幕从右边界外进入；旧弹幕尾巴已经离开右边界时，先检查两者会不会在
-            // 旧弹幕离场前相交。不会相交就可以共用 top，这是 B 站同屏两行的关键。
+            const oldRight = oldLeft + item.width;
             let safe = true;
-            if (oldTail > newRightAtSpawn - ITEM_GAP) {
+            // 已在屏幕内的延迟项：先按当前水平区间判断是否压在一起。
+            if (newRight > oldLeft - ITEM_GAP && newLeft < oldRight + ITEM_GAP) {
               safe = false;
-            } else if (speed > item.speed) {
-              const catchUp = (newRightAtSpawn - oldTail) / (speed - item.speed);
-              const oldLeaves = (oldTail + 8) / item.speed;
+            } else if (newLeft >= oldRight && speed > item.speed) {
+              const catchUp = (newLeft - oldRight) / (speed - item.speed);
+              const oldLeaves = (oldRight + 8) / item.speed;
               // 追上时旧尾巴已经出左边界（或正好出界），不会真正压在一起。
               safe = catchUp >= oldLeaves;
+            } else if (newRight <= oldLeft && item.speed > speed) {
+              const catchUp = (oldLeft - newRight) / (item.speed - speed);
+              const newLeaves = (newRight + 8) / speed;
+              safe = catchUp >= newLeaves;
             }
             if (!safe) blockedBottom = Math.max(blockedBottom, item.top + item.height);
           }
@@ -637,8 +661,8 @@ export default function DanmakuCanvas({
               placed = true;
               top = AREA_TOP;
             } else {
-              // 不允许重叠：放回队首，等下一帧有空间；队列本身不丢消息。
-              queue.unshift(message);
+              // 不允许重叠：放回队首，等下一帧有空间；保留原始入队时刻和排版。
+              queue.unshift(entry);
               break;
             }
           } else {
@@ -651,7 +675,7 @@ export default function DanmakuCanvas({
           segments: laid,
           color: itemColor,
           top,
-          bornAt: now,
+          bornAt: entry.at,
           startX: width,
           width: itemWidth,
           height: itemHeight,
@@ -963,7 +987,7 @@ export default function DanmakuCanvas({
       }
     };
 
-    const enqueue = (message: DanmakuMessage) => {
+    const enqueue = (message: DanmakuMessage, at: number) => {
       preloadEmotes(message.emotes);
       // card 模式下，带 B 站 SC 样式的超级留言进独立卡片队列；
       // scroll 模式或没有平台样式的 SC（如斗鱼 ssd）走普通滚动弹幕。
@@ -973,7 +997,7 @@ export default function DanmakuCanvas({
         return;
       }
       if (isFixedMessage(message)) fixedQueue.push(message);
-      else queue.push(message);
+      else queue.push({ message, at });
     };
 
     const draw = (_frameAt: number) => {
@@ -1002,8 +1026,11 @@ export default function DanmakuCanvas({
       if (replay) {
         const pos = now;
         const oldest = Math.max(0, pos - Math.max(duration, FIXED_DURATION, SC_HOLD));
+        // 播放中 clock 倒退或大跳才重建；暂停期间 currentTime 可能因等待缓冲
+        // 前进 1ms，不能把它当成 seek 清屏，否则所有在屏弹幕会瞬间跳轨。
+        // 真正的暂停拖动由 onSeeked -> seekRevision 触发。
         const jumped = replayLastPos === null || replay.seekRevision !== replaySeek ||
-          pos < replayLastPos || pos > replayLastPos + 2500 || (pausedRef.current && pos !== replayLastPos);
+          (!pausedRef.current && (pos < replayLastPos || pos > replayLastPos + 2500));
         // 重建时，窗左缘之前的消息也可能还在显示。连续播放只需覆盖当前位置。
         const from = jumped || waitingForWindow ? oldest : pos;
         const outside = replay.bounds && (from < replay.bounds.from || pos > replay.bounds.to);
@@ -1026,7 +1053,7 @@ export default function DanmakuCanvas({
           const card = scMode === "card" && message.kind === "super_chat" && message.superChat;
           const lifetime = card ? SC_HOLD : isFixedMessage(message) ? FIXED_DURATION : duration;
           if (pos - message.offsetMs >= lifetime) continue;
-          enqueue(message);
+          enqueue(message, message.offsetMs);
           spawnFixed(message.offsetMs);
           spawn(message.offsetMs);
           spawnSuperChat(message.offsetMs);
@@ -1116,7 +1143,7 @@ export default function DanmakuCanvas({
     if (roomId) {
       void onDanmakuBatch((batch) => {
         if (batch.roomId !== roomId) return;
-        for (const message of batch.messages) enqueue(message);
+        for (const message of batch.messages) enqueue(message, animClock);
         if (queue.length > MAX_QUEUE) {
           queue.splice(0, queue.length - MAX_QUEUE);
         }
