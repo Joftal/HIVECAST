@@ -228,9 +228,13 @@ pub async fn open(room_key: &str) -> Result<Stream, String> {
         cookie.parse().map_err(|_| "Cookie 头非法".to_string())?,
     );
 
-    let (ws, _) = tokio_tungstenite::connect_async(request)
-        .await
-        .map_err(|err| format!("WebSocket 连接失败：{err}"))?;
+    let (ws, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio_tungstenite::connect_async(request),
+    )
+    .await
+    .map_err(|_| "WebSocket 连接超时".to_string())?
+    .map_err(|err| format!("WebSocket 连接失败：{err}"))?;
 
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

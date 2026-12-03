@@ -43,6 +43,18 @@ fn probe_binary_slot() -> &'static RwLock<ProbeCache<Option<String>>> {
 /// 这里不因为配置失效就清空它：设置页仍要显示用户填了什么，
 /// 运行时由 `resolve` 回退到 PATH / 常见安装位置。
 pub fn set_configured_path(path: Option<PathBuf>) {
+    // 先递增代际再清缓存/探测：并发 cached_probe 只要看到旧代际就不能回写。
+    // 同时让慢调用的旧 `is_runnable` 在返回后发现自己已经过期，不能覆盖后一次
+    // 设置——否则“慢 A 后完成”会把用户刚选的 B 又改回 A。
+    let generation = CONFIG_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    // 先让所有探测缓存失效，再去做可能持续数秒的 `is_runnable`；
+    // 否则这段时间里 ass/probe 查询仍会命中旧路径。
+    *ass_ffmpeg_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    *probe_binary_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     let normalized = path.map(|path| selection_candidate(&path));
     if let Some(candidate) = normalized.as_ref() {
         if is_runnable(candidate) {
@@ -54,17 +66,14 @@ pub fn set_configured_path(path: Option<PathBuf>) {
             );
         }
     }
+    if CONFIG_GENERATION.load(Ordering::SeqCst) != generation {
+        tracing::debug!("ffmpeg 配置已被更新的设置覆盖，丢弃本次探测结果");
+        return;
+    }
     let mut slot = configured_slot()
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     *slot = normalized;
-    CONFIG_GENERATION.fetch_add(1, Ordering::SeqCst);
-    *ass_ffmpeg_slot()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-    *probe_binary_slot()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
 /// 手动配置的路径（已归一化为可执行文件，不是目录）。
@@ -86,6 +95,8 @@ pub fn resolve() -> Option<PathBuf> {
 
 /// 返回实际路径与来源：manual | path | candidate。
 pub fn resolve_with_source() -> Option<(PathBuf, &'static str)> {
+    // 每个候选最多 5 秒，PATH 很长时不能无限串行等下去。
+    let deadline = Instant::now() + Duration::from_secs(8);
     if let Some(path) = configured_path() {
         if is_runnable(&path) {
             return Some((path, "manual"));
@@ -94,6 +105,10 @@ pub fn resolve_with_source() -> Option<(PathBuf, &'static str)> {
 
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
+            if Instant::now() >= deadline {
+                tracing::warn!("扫描 PATH 查找 ffmpeg 超时");
+                break;
+            }
             let candidate = dir.join(exe_name());
             if is_runnable(&candidate) {
                 return Some((candidate, "path"));
@@ -102,6 +117,10 @@ pub fn resolve_with_source() -> Option<(PathBuf, &'static str)> {
     }
 
     for dir in extra_dirs() {
+        if Instant::now() >= deadline {
+            tracing::warn!("扫描常见目录查找 ffmpeg 超时");
+            break;
+        }
         let candidate = dir.join(exe_name());
         if is_runnable(&candidate) {
             return Some((candidate, "candidate"));
@@ -116,7 +135,11 @@ pub fn resolve_with_source() -> Option<(PathBuf, &'static str)> {
 pub fn probe_binary() -> Option<String> {
     cached_probe(probe_binary_slot(), || {
         let ffmpeg = resolve();
-        first_runnable(probe_candidates(ffmpeg.as_deref())).map(|path| path.display().to_string())
+        first_runnable_before(
+            probe_candidates(ffmpeg.as_deref()),
+            Instant::now() + Duration::from_secs(8),
+        )
+        .map(|path| path.display().to_string())
     })
 }
 
@@ -160,10 +183,22 @@ fn probe_candidates(ffmpeg: Option<&Path>) -> Vec<PathBuf> {
     out
 }
 
+#[cfg(all(test, unix))]
 fn first_runnable(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
-    candidates
-        .into_iter()
-        .find(|candidate| is_runnable(candidate))
+    first_runnable_before(candidates, Instant::now() + Duration::from_secs(30))
+}
+
+fn first_runnable_before(
+    candidates: impl IntoIterator<Item = PathBuf>,
+    deadline: Instant,
+) -> Option<PathBuf> {
+    candidates.into_iter().find(|candidate| {
+        if Instant::now() >= deadline {
+            tracing::warn!(path = %candidate.display(), "查找 ffprobe 超时");
+            return false;
+        }
+        is_runnable(candidate)
+    })
 }
 
 /// 当前环境是否有可用的 libass `ass` 滤镜。

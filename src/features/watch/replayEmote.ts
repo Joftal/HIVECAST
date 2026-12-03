@@ -22,7 +22,12 @@ export class ReplayEmotes {
 
   get(url: string): ReplayEmote | undefined {
     const existing = this.entries.get(url);
-    if (existing) return existing;
+    if (existing) {
+      // Map 的插入顺序就是 LRU 顺序；命中后移到末尾，淘汰时先删最久未用。
+      this.entries.delete(url);
+      this.entries.set(url, existing);
+      return existing;
+    }
     if (this.queue.length >= 64 || this.disposed) return;
     const entry: ReplayEmote = {};
     this.entries.set(url, entry);

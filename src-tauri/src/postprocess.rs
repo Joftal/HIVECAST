@@ -314,19 +314,21 @@ async fn packet_counts(probe: &str, path: &Path, source: bool) -> Result<PacketC
     if source {
         command.args(["-flv_ignore_prevtag", "1"]);
     }
-    let output = command
-        .args([
-            "-count_packets",
-            "-show_entries",
-            "stream=codec_type,codec_name,nb_read_packets",
-            "-of",
-            "json",
-        ])
-        .arg(path)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await?;
+    let output = crate::process::media_probe(
+        command
+            .args([
+                "-count_packets",
+                "-show_entries",
+                "stream=codec_type,codec_name,nb_read_packets",
+                "-of",
+                "json",
+            ])
+            .arg(path)
+            .stdin(Stdio::null()),
+        Duration::from_secs(120),
+    )
+    .await
+    .map_err(|_| invalid())?;
     if !output.status.success() || !output.stderr.is_empty() {
         return Err(invalid());
     }
@@ -353,7 +355,8 @@ async fn packet_counts(probe: &str, path: &Path, source: bool) -> Result<PacketC
 }
 
 async fn verify_merge_packets(sources: &[PathBuf], out: &Path) -> Result<(), AppError> {
-    let probe = ffmpeg::probe_binary()
+    let probe = ffmpeg::probe_binary_async()
+        .await
         .ok_or_else(|| AppError::Ffmpeg("需要 ffprobe 核对合并成品".into()))?;
     let mut remaining = packet_counts(&probe, out, false).await?;
     let mismatch = || AppError::Ffmpeg("合并成品与输入的音视频包不一致".into());
@@ -1416,8 +1419,13 @@ fn write_danmaku_ass(jsonl: &Path, naming: AssName) -> Result<PostResult, AppErr
     let mut copy_number = 0u64;
     let reservation = crate::filename::lock_recording_names();
     loop {
+        if copy_number > 1000 {
+            return Err(AppError::User("同名 ASS 导出文件过多，请清理后重试".into()));
+        }
         if copy_number > 0 {
             out = jsonl.with_extension(format!("export-{copy_number}.ass"));
+            // 同一 stem 的任意旁挂（例如历史 export-1.flv）都算占用；
+            // 用户可能把导出的 ASS 和另一段录像放在同一目录。
             if crate::filename::recording_stem_in_use(&out)? {
                 copy_number += 1;
                 continue;

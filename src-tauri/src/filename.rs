@@ -390,6 +390,31 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "P2-12 性能模拟，按需运行"]
+    fn p2_12_stem_scan_with_ten_thousand_files() {
+        let dir =
+            std::env::temp_dir().join(format!("hivecast-stem-bench-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for index in 0..10_000 {
+            std::fs::write(dir.join(format!("other-{index}.mp4")), b"x").unwrap();
+        }
+        let probe = dir.join("new-recording.mp4");
+        let started = std::time::Instant::now();
+        for _ in 0..20 {
+            assert!(!recording_stem_in_use(&probe).unwrap());
+        }
+        eprintln!(
+            "10k files: recording_stem_in_use avg {:?}",
+            started.elapsed() / 20
+        );
+        let started = std::time::Instant::now();
+        let reserved = reserve_unique_path(&probe).unwrap();
+        eprintln!("10k files: reserve_unique_path {:?}", started.elapsed());
+        assert!(reserved.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn budget_shrinks_with_long_dirs() {
         assert_eq!(stem_budget(Path::new("/tmp"), "mp4"), MAX_STEM_CHARS);
         let deep = format!("/tmp/{}", "a".repeat(300));

@@ -1208,6 +1208,15 @@ export default function TasksPage({
   const [historyScrollTop, setHistoryScrollTop] = useState(0);
   const historyScrollRef = useRef<HTMLDivElement | null>(null);
   const historyLimitRef = useRef(HISTORY_PAGE);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  // 烧录重试是数分钟的后台任务；不需要全局 busy 锁，但必须防同一张卡连点。
+  const burnRetryRef = useRef(new Set<string>());
   const loadingMoreRef = useRef(false);
   const loadErrorShown = useRef(false);
   const loadSeq = useRef(0);
@@ -1497,12 +1506,20 @@ export default function TasksPage({
     // 全局 busyId，否则任务页所有取消/重试按钮会被锁死；后台派发后立即
     // 放开 UI，取消按钮仍能命中 post::TASKS 里的真实任务。
     if (task.kind === "burn") {
+      if (burnRetryRef.current.has(task.id)) return;
+      burnRetryRef.current.add(task.id);
       void sessionBurnRetry(task.sessionId)
         .then(() => {
+          if (!mountedRef.current) return;
           notify.success(t("tasks.retryBurnDone"));
           return load();
         })
-        .catch((err) => notify.error(err));
+        .catch((err) => {
+          if (mountedRef.current) notify.error(err);
+        })
+        .finally(() => {
+          burnRetryRef.current.delete(task.id);
+        });
       return;
     }
     setBusyId(task.id);

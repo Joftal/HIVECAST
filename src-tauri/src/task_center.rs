@@ -67,6 +67,7 @@ pub fn build(
     }
 
     let credentials = crate::account::list(db).unwrap_or_default();
+    let manifest_groups = db.split_manifest_groups().unwrap_or_default();
 
     let mut drafts: HashMap<String, RunDraft> = HashMap::new();
 
@@ -200,7 +201,13 @@ pub fn build(
             .entry(key.clone())
             .or_insert_with(|| RunDraft::new(key));
         let representative = group_representative(&members).unwrap_or_else(|| session.clone());
-        draft.load_group(db, &mut room_cache, &representative, members);
+        draft.load_group(
+            db,
+            &mut room_cache,
+            &representative,
+            members,
+            &manifest_groups,
+        );
         history_sessions.push(representative);
     }
 
@@ -318,12 +325,14 @@ pub fn build(
         .iter()
         .filter(|run| run.id.starts_with("session:"))
         .count();
+    let standalone_count = history_runs.len() - closed_group_count;
     let kept_sessions = cap_history_runs(&mut history_runs, history);
+    let available_history = closed_group_count + standalone_count;
     let failed_24h = history_runs
         .iter()
         .filter(|run| {
             matches!(run.state.as_str(), "failed" | "partial")
-                && run.ended_at.is_some_and(|at| now - at <= DAY_SECS)
+                && run_failure_at(run).is_some_and(|at| now - at <= DAY_SECS)
         })
         .count() as i64;
 
@@ -350,6 +359,13 @@ pub fn build(
         disk_low: disk_free.is_some_and(|free| free < 1024 * 1024 * 1024),
         media_root: media_root.display().to_string(),
     };
+
+    let history_has_more = history_has_more(
+        available_history,
+        history_runs.len(),
+        closed_group_count,
+        kept_sessions,
+    );
 
     let summary = TaskSummary {
         rooms: room_cache
@@ -380,7 +396,8 @@ pub fn build(
         running,
         queued,
         history: history_runs,
-        history_has_more: closed_group_count > kept_sessions,
+        // 不能只比较 session 数：合并/孤立任务被截断时同样要显示“加载更多”。
+        history_has_more,
         incidents,
     })
 }
@@ -414,13 +431,12 @@ impl RunDraft {
         rooms: &mut HashMap<String, RoomRecord>,
         representative: &RecordSession,
         members: Vec<RecordSession>,
+        manifest_groups: &HashMap<String, String>,
     ) {
         self.room = room_of(db, rooms, &representative.room_id);
-        self.finalize_manifest_ready = db
-            .split_manifest_for(&representative.id)
-            .ok()
-            .flatten()
-            .is_some_and(|path| Path::new(&path).is_file());
+        self.finalize_manifest_ready = manifest_groups
+            .get(&session_group_key(representative))
+            .is_some_and(|path| Path::new(path).is_file());
         self.started_at = members
             .iter()
             .map(|member| member.started_at)
@@ -481,27 +497,51 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
     let all_members_burn_done = !group_members.is_empty() && burn_done.len() == group_members.len();
     // A fresh attempt owns the current result per clip. Keep the audit events and
     // successful outputs, but do not count superseded errors against the run.
+    fn attempt_kind(kind: &str) -> &str {
+        match kind {
+            "post" | "remux" => "post",
+            other => other,
+        }
+    }
     let mut attempts: Vec<_> = draft
         .tasks
         .iter()
         .filter(|task| {
-            task.session_id.is_some() && matches!(task.kind.as_str(), "danmaku" | "burn")
+            task.session_id.is_some()
+                && matches!(task.kind.as_str(), "post" | "remux" | "danmaku" | "burn")
         })
         .collect();
     attempts.sort_by_key(|task| std::cmp::Reverse((task.started_at, is_active(task))));
-    let mut seen_attempts = HashSet::new();
+    let mut newest_by_key: HashMap<(String, String), String> = HashMap::new();
     let mut superseded = HashSet::new();
+    let mut superseded_done = HashSet::new();
     for task in attempts {
-        if !seen_attempts.insert((&task.session_id, &task.kind)) {
-            superseded.insert(task.id.clone());
+        let key = (
+            task.session_id.clone().unwrap_or_default(),
+            attempt_kind(&task.kind).to_string(),
+        );
+        if let Some(newest) = newest_by_key.get(&key) {
+            if matches!(task.state.as_str(), "failed" | "interrupted" | "cancelled") {
+                superseded.insert(task.id.clone());
+            } else if task.state == "done"
+                && matches!(newest.as_str(), "failed" | "interrupted" | "cancelled")
+            {
+                // 保留旧 done 作为审计记录，但计算 Run 状态时不能让它把
+                // 最新一次失败稀释成“部分失败”。
+                superseded_done.insert(task.id.clone());
+            }
+        } else {
+            newest_by_key.insert(key, task.state.clone());
         }
     }
     draft.tasks.retain(|task| {
-        if !matches!(task.state.as_str(), "failed" | "interrupted" | "cancelled") {
-            return true;
-        }
+        // 同一片段/同一类任务只清退被最新尝试取代的失败/中断/取消记录；
+        // 旧 done 留在详情里供审计，是否参与状态聚合由 superseded_done 决定。
         if superseded.contains(&task.id) {
             return false;
+        }
+        if !matches!(task.state.as_str(), "failed" | "interrupted" | "cancelled") {
+            return true;
         }
         let (kind_done, all_done) = match task.kind.as_str() {
             "post" | "remux" => (&post_done, all_members_post_done),
@@ -719,7 +759,10 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
         .any(|task| is_active(task) && task.kind != "finalize");
     let has_queued = draft.tasks.iter().any(|task| task.state == "queued");
     let has_failed = draft.tasks.iter().any(|task| task.state == "failed");
-    let has_done = draft.tasks.iter().any(|task| task.state == "done");
+    let has_done = draft
+        .tasks
+        .iter()
+        .any(|task| task.state == "done" && !superseded_done.contains(&task.id));
     let has_cancelled = draft.tasks.iter().any(|task| task.state == "cancelled");
     let has_interrupted = draft.tasks.iter().any(|task| task.state == "interrupted");
     // 不能只看任务状态：任务历史可能缺失，而 session 已经把后处理失败写回。
@@ -908,6 +951,23 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
         stages,
         finalize_retry_ready,
     }
+}
+
+/// Run 内最近一次“失败/中断”的时间。
+///
+/// `RunView.ended_at` 取的是全组最后活动时间，可能来自后来一次成功导出；
+/// 用它判断 24 小时异常会把几天前的旧失败重新算成“最近失败”。
+fn run_failure_at(run: &RunView) -> Option<i64> {
+    run.tasks
+        .iter()
+        .filter(|task| matches!(task.state.as_str(), "failed" | "interrupted"))
+        .filter_map(|task| task.finished_at.or(Some(task.started_at)))
+        .max()
+        .or_else(|| {
+            matches!(run.state.as_str(), "failed" | "partial")
+                .then_some(run.ended_at)
+                .flatten()
+        })
 }
 
 fn current_processing_stage(draft: &RunDraft) -> String {
@@ -1237,6 +1297,17 @@ fn build_platforms(
         .collect()
 }
 
+/// 历史是否被截断。独立任务（合并/导出）与录像场次都要计入，
+/// 不能只看 `closed_group_count`，否则 100 场录像后的合并历史不可达。
+fn history_has_more(
+    available_history: usize,
+    kept: usize,
+    closed_group_count: usize,
+    kept_sessions: usize,
+) -> bool {
+    available_history > kept || closed_group_count > kept_sessions
+}
+
 /// 历史截断：录像场次优先占名额，剩余名额再按时间给独立任务（合并/导出）。
 /// 返回保留的 session Run 数，用于判断是否还有真实场次没展示。
 fn cap_history_runs(history_runs: &mut Vec<RunView>, history: usize) -> usize {
@@ -1309,15 +1380,18 @@ fn build_incidents(
         .unwrap_or_default();
 
     for run in history {
-        if run.ended_at.is_some_and(|at| now - at > DAY_SECS) {
-            continue;
-        }
         if !matches!(run.state.as_str(), "failed" | "partial" | "interrupted") {
             continue;
         }
         // 后处理/收尾任务被上次退出打断时，工作确实没有完成，也要给出重试入口。
         // 录制任务的中断由 session 自身表达，不能当成后处理失败去重试。
         if let Some(task) = incident_task(run) {
+            let at = task.finished_at.unwrap_or(task.started_at);
+            // 以失败任务自身的时间过滤，而不是 Run 的最后活动时间：后来一次
+            // 成功导出不能把几天前的失败重新算进“24 小时异常”。
+            if at < now - DAY_SECS {
+                continue;
+            }
             if let Some(session_id) = task.session_id.as_deref() {
                 failed_task_sessions.insert(session_id.to_string());
             }
@@ -1331,7 +1405,7 @@ fn build_incidents(
                 task_id: Some(task.id.clone()),
                 title: task.title.clone(),
                 detail: task.message.clone(),
-                at: task.finished_at.unwrap_or(task.started_at),
+                at,
                 action: if task.kind == "finalize"
                     && task.session_id.is_some()
                     && run.finalize_retry_ready
@@ -1622,6 +1696,90 @@ mod tests {
         draft.started_at = 100;
         draft.tasks = tasks;
         draft
+    }
+
+    #[test]
+    #[ignore = "P2-05 性能模拟，按需运行"]
+    fn p2_05_task_center_page_with_two_thousand_sessions() {
+        let dir = std::env::temp_dir().join(format!(
+            "hivecast-task-center-bench-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("bench.db")).unwrap();
+        db.exec_batch_for_test(
+            "INSERT INTO room (id,platform,room_key,canonical_url,host_name,title,created_at,updated_at)
+             VALUES ('room','bilibili','1','test','host','title',0,0);
+             WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM seq WHERE n < 1999)
+             INSERT INTO record_session (id,room_id,started_at,ended_at,status,file_path,file_size,duration_ms)
+             SELECT printf('s%04d',n),'room',100000+n,100100+n,'finished',printf('/tmp/s%04d.mp4',n),1000,30000 FROM seq;
+             WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM seq WHERE n < 49999)
+             INSERT INTO task_history (id,kind,title,state,session_id,room_id,started_at,finished_at)
+             SELECT printf('t%05d',n),'post','task','done',printf('s%04d',n % 2000),'room',100000+n,100100+n FROM seq;",
+        )
+        .unwrap();
+        for round in 0..3 {
+            let started = std::time::Instant::now();
+            let (sessions, tasks) = db.task_center_page(100, &[]).unwrap();
+            eprintln!(
+                "round {round}: task_center_page {:?}, sessions={}, tasks={}",
+                started.elapsed(),
+                sessions.len(),
+                tasks.len()
+            );
+        }
+        let started = std::time::Instant::now();
+        let manifests = db.split_manifest_groups().unwrap();
+        eprintln!(
+            "split_manifest_groups {:?}, groups={}",
+            started.elapsed(),
+            manifests.len()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_has_more_counts_truncated_standalone_tasks() {
+        assert!(!history_has_more(100, 100, 100, 100));
+        assert!(
+            history_has_more(105, 100, 100, 100),
+            "独立合并任务被截断时也要显示加载更多"
+        );
+        assert!(
+            history_has_more(150, 100, 100, 100),
+            "录像场次本身被截断时仍要保持原判断"
+        );
+    }
+
+    #[test]
+    fn newer_failed_attempt_is_not_downgraded_to_partial_by_old_done() {
+        let mut older = task("manual:session-1:1", "remux", "done", None);
+        older.started_at = 100;
+        older.finished_at = Some(150);
+        let mut newer = task("manual:session-1:2", "remux", "failed", None);
+        newer.started_at = 200;
+        newer.finished_at = Some(250);
+        let run = finish_run(draft(vec![older, newer]), 300);
+        assert_eq!(run.state, "failed");
+        assert_eq!(
+            run.tasks.len(),
+            2,
+            "旧 done 保留作审计，但不能把最新失败稀释成 partial"
+        );
+    }
+
+    #[test]
+    fn old_failure_time_is_not_replaced_by_recent_success() {
+        let mut failed = task("manual:session-1:1", "burn", "failed", None);
+        failed.started_at = 100;
+        failed.finished_at = Some(150);
+        let mut done = task("manual:session-1:2", "danmaku", "done", None);
+        done.started_at = 200;
+        done.finished_at = Some(250);
+        let run = finish_run(draft(vec![failed, done]), 300);
+        // Run 最后活动时间是最近成功的 250，但 24h 异常应看失败任务的 150。
+        assert_eq!(run.ended_at, Some(250));
+        assert_eq!(run_failure_at(&run), Some(150));
     }
 
     #[test]

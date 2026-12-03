@@ -726,11 +726,16 @@ export default function RoomRecordingsPage({
   const playClipIndex = playGroup && playing
     ? playGroup.clips.findIndex((clip) => clip.id === playing.item.id)
     : -1;
-  const prevClip = playGroup && playClipIndex > 0 ? playGroup.clips[playClipIndex - 1] : null;
-  const nextClip =
-    playGroup && playClipIndex >= 0 && playClipIndex < playGroup.clips.length - 1
-      ? playGroup.clips[playClipIndex + 1]
-      : null;
+  // 跳过缺文件的片段：否则点一下“上一段/下一段”会关掉正在播的画面再报错。
+  const stepClip = (step: -1 | 1) => {
+    if (!playGroup || playClipIndex < 0) return null;
+    for (let index = playClipIndex + step; index >= 0 && index < playGroup.clips.length; index += step) {
+      if (playGroup.clips[index]?.hasFile) return playGroup.clips[index];
+    }
+    return null;
+  };
+  const prevClip = stepClip(-1);
+  const nextClip = stepClip(1);
 
   // 删除整场是两步确认：换片段/关播放器后必须重新确认，避免误删。
   useEffect(() => {
@@ -779,6 +784,10 @@ export default function RoomRecordingsPage({
     if (!stale) return true;
     if (!mountedRef.current || !desired || desired.id !== item.id) {
       void mediaStop(item.id).catch(() => undefined);
+    } else if (desired.variant !== variant) {
+      // 快速 main→burn→source：同一条录像的旧变体已经打开但不再是目标，
+      // 必须停掉，否则每次切换都会在 LocalPlayer 里泄漏一个 HLS 槽。
+      void mediaStopVariant(item.id, variant).catch(() => undefined);
     }
     return false;
   };
@@ -805,6 +814,31 @@ export default function RoomRecordingsPage({
       notify.error(err, t("media.playFailed"));
     } finally {
       setPlayBusy(null);
+    }
+  };
+
+  // 剧院上/下一段：不先 setPlaying(null)。保持播放器与 theaterGroup 挂载，
+  // 新一段准备好后再替换，避免中间闪空、二次拉库和“点到缺文件片段就关播放”。
+  const switchClip = async (item: MediaItem) => {
+    if (!playing || playing.item.id === item.id) {
+      await openPlay(item, variantForClip(item));
+      return;
+    }
+    const previous = playing.item.id;
+    const variant = variantForClip(item);
+    setPlayBusy(item.id);
+    setConfirmSourceDelete(false);
+    const seq = ++playSeqRef.current;
+    desiredPlayRef.current = { id: item.id, variant };
+    try {
+      const playback = await mediaPlay(item.id, null, variant);
+      if (!acceptPlayback(item, variant, seq)) return;
+      setPlaying({ item, playback, variant });
+      await mediaStop(previous).catch(() => undefined);
+    } catch (err) {
+      notify.error(err, t("media.playFailed"));
+    } finally {
+      if (seq === playSeqRef.current) setPlayBusy(null);
     }
   };
 
@@ -1553,7 +1587,7 @@ export default function RoomRecordingsPage({
                       <button
                         type="button"
                         disabled={!prevClip}
-                        onClick={() => prevClip && void openPlay(prevClip, variantForClip(prevClip))}
+                        onClick={() => prevClip && void switchClip(prevClip)}
                         title={t("media.clipIndex", { n: prevClip ? prevClip.clipIndex + 1 : 1 })}
                         aria-label={t("media.clipIndex", { n: prevClip ? prevClip.clipIndex + 1 : 1 })}
                         className="focus-ring flex h-full w-7 items-center justify-center rounded-l-[6px] text-white/70 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
@@ -1566,7 +1600,7 @@ export default function RoomRecordingsPage({
                       <button
                         type="button"
                         disabled={!nextClip}
-                        onClick={() => nextClip && void openPlay(nextClip, variantForClip(nextClip))}
+                        onClick={() => nextClip && void switchClip(nextClip)}
                         title={t("media.clipIndex", { n: nextClip ? nextClip.clipIndex + 1 : playGroup.clips.length })}
                         aria-label={t("media.clipIndex", { n: nextClip ? nextClip.clipIndex + 1 : playGroup.clips.length })}
                         className="focus-ring flex h-full w-7 items-center justify-center rounded-r-[6px] text-white/70 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"

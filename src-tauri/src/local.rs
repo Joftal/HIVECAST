@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -85,8 +86,10 @@ pub struct LocalPlayer {
     root: PathBuf,
     server: Arc<StreamServer>,
     current: Mutex<HashMap<String, Active>>,
-    /// Opening, stopping and permanently closing this player share the same gate.
-    closed: tokio::sync::Mutex<bool>,
+    /// 只保护“打开/停止”的顺序；退出标志用原子量，stop_all 不必先等
+    /// 一次最长 16 秒的 open 完成才能置位。
+    opening: tokio::sync::Mutex<()>,
+    closed: AtomicBool,
 }
 
 impl LocalPlayer {
@@ -95,7 +98,8 @@ impl LocalPlayer {
             root,
             server,
             current: Mutex::new(HashMap::new()),
-            closed: tokio::sync::Mutex::new(false),
+            opening: tokio::sync::Mutex::new(()),
+            closed: AtomicBool::new(false),
         })
     }
 
@@ -107,8 +111,8 @@ impl LocalPlayer {
         position_ms: Option<i64>,
         variant: PlaybackVariant,
     ) -> Result<Playback, AppError> {
-        let closed = self.closed.lock().await;
-        if *closed {
+        let _gate = self.opening.lock().await;
+        if self.closed.load(Ordering::SeqCst) {
             return Err(AppError::User("应用正在退出".into()));
         }
 
@@ -149,7 +153,22 @@ impl LocalPlayer {
             )
         })?;
 
-        let duration_ms = session.duration_ms.max(0);
+        let mut duration_ms = session.duration_ms.max(0);
+        if duration_ms <= 0 {
+            // 旧库/异常收尾可能留下 duration_ms=0。前端会把它当成直播，
+            // 进度条、拖动和 3 分钟换窗全部不可用；回放前用 ffprobe 补一次。
+            if let Some(measured) = crate::post::media_duration_ms(Path::new(&path)).await {
+                if measured > 0 {
+                    duration_ms = i64::try_from(measured).unwrap_or(i64::MAX);
+                    tracing::info!(
+                        session_id,
+                        variant = variant.slot(),
+                        duration_ms,
+                        "本地回放：duration_ms 缺失，已从文件探测"
+                    );
+                }
+            }
+        }
         let wanted = position_ms.unwrap_or(0).clamp(0, duration_ms);
         let title = db
             .get_room(&session.room_id)?
@@ -226,6 +245,13 @@ impl LocalPlayer {
         // 等第一个分片落盘再交给播放器，否则 hls.js 会拿到 404 的 m3u8。
         let deadline = Instant::now() + READY_TIMEOUT;
         loop {
+            if self.closed.load(Ordering::SeqCst) {
+                tracing::info!(session_id, "本地回放：应用退出，取消在途启动");
+                send_graceful(&mut child);
+                let _ = wait_exit(&mut child, STOP_TIMEOUT).await;
+                let _ = tokio::fs::remove_dir_all(&dir).await;
+                return Err(AppError::User("应用正在退出".into()));
+            }
             if dir.join("index.m3u8").is_file() {
                 break;
             }
@@ -259,6 +285,14 @@ impl LocalPlayer {
                 return Err(AppError::User("本地回放启动超时".into()));
             }
             tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+
+        if self.closed.load(Ordering::SeqCst) {
+            tracing::info!(session_id, "本地回放：分片就绪时应用已开始退出");
+            send_graceful(&mut child);
+            let _ = wait_exit(&mut child, STOP_TIMEOUT).await;
+            let _ = tokio::fs::remove_dir_all(&dir).await;
+            return Err(AppError::User("应用正在退出".into()));
         }
 
         let key = format!("play-{}-{}", session_id, now_ms());
@@ -300,7 +334,7 @@ impl LocalPlayer {
 
     /// 只停指定版本（删源时只停 source，不牵连正在播的 main/burn）。
     pub async fn stop_variant(&self, session_id: &str, variant: PlaybackVariant) {
-        let _gate = self.closed.lock().await;
+        let _gate = self.opening.lock().await;
         let key = format!("{session_id}:{}", variant.slot());
         let removed = {
             let mut guard = self.current.lock().expect("本地回放状态被污染");
@@ -314,7 +348,7 @@ impl LocalPlayer {
 
     /// 只停指定的一条（媒体库删某条录像时用，不能牵连其它正在放的）。
     pub async fn stop(&self, session_id: &str) {
-        let _gate = self.closed.lock().await;
+        let _gate = self.opening.lock().await;
         let removed = {
             let mut guard = self.current.lock().expect("本地回放状态被污染");
             let prefix = format!("{session_id}:");
@@ -339,8 +373,10 @@ impl LocalPlayer {
 
     /// 退出前停掉全部回放。
     pub async fn stop_all(&self) {
-        let mut closed = self.closed.lock().await;
-        *closed = true;
+        // 先置退出标志，让正在等待首个分片的 open 在 120ms 内自行退出；
+        // 再拿 opening 锁，最多等它把 FFmpeg 收回，而不是被 12s+4s 拖住。
+        self.closed.store(true, Ordering::SeqCst);
+        let _gate = self.opening.lock().await;
         let all = {
             let mut guard = self.current.lock().expect("本地回放状态被污染");
             std::mem::take(&mut *guard)
@@ -466,14 +502,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let player = LocalPlayer::new(root.path().to_owned(), StreamServer::start().await.unwrap());
         let db = Db::open(&root.path().join("test.db")).unwrap();
-        let open = player.closed.lock().await;
+        let gate = player.opening.lock().await;
         let closing = player.stop_all();
         tokio::pin!(closing);
         assert!(futures_util::poll!(&mut closing).is_pending());
         let replay = player.open(&db, "missing", None, PlaybackVariant::Main);
         tokio::pin!(replay);
         assert!(futures_util::poll!(&mut replay).is_pending());
-        drop(open);
+        drop(gate);
         closing.await;
         assert!(matches!(replay.await, Err(AppError::User(s)) if s == "应用正在退出"));
     }
@@ -551,7 +587,7 @@ mod tests {
         let clip_sql = clip.display().to_string().replace('\'', "''");
         db.exec_batch_for_test(&format!(
             "INSERT INTO room (id,platform,room_key,canonical_url,host_name,title,created_at,updated_at) VALUES ('r','bilibili','1','test','a','t',0,0);
-             INSERT INTO record_session (id,room_id,started_at,status,file_path,file_size,duration_ms) VALUES ('s','r',1,'finished','{clip_sql}',1000,2000);"
+             INSERT INTO record_session (id,room_id,started_at,status,file_path,file_size,duration_ms) VALUES ('s','r',1,'finished','{clip_sql}',1000,0);"
         ))
         .unwrap();
         let player = LocalPlayer::new(root.join("cache"), StreamServer::start().await.unwrap());
@@ -560,6 +596,10 @@ mod tests {
             .await
             .unwrap();
         assert!(playback.url.contains("play-"));
+        assert!(
+            playback.duration_ms > 0,
+            "duration_ms=0 时应从文件探测出真实时长"
+        );
         assert!(
             db.session_media_lock("s")
                 .unwrap()

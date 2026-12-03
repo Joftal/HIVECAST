@@ -666,7 +666,7 @@ pub struct SuperChatInfo {
 }
 
 /// 回放表情帧图集。durations 为各帧的毫秒时长，loops 为空表示循环播放。
-#[derive(Debug, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../../src/lib/bindings/")]
 pub struct EmoteFrames {

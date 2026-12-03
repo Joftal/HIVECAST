@@ -253,6 +253,14 @@ export default function DanmakuCanvas({
   const animClockRef = useRef(0);
   // 暂停/恢复时由 effect 外部触发一帧重绘；暂停时不再保留 60fps rAF。
   const redrawRef = useRef<(() => void) | null>(null);
+  // 表情图集缓存跨外观 effect 存活：拖字号/透明度不能销毁已下载的动图。
+  const replayEmotesRef = useRef<ReplayEmotes | null>(null);
+  if (!replayEmotesRef.current) {
+    replayEmotesRef.current = new ReplayEmotes(() => {
+      if (pausedRef.current) redrawRef.current?.();
+    });
+  }
+  useEffect(() => () => replayEmotesRef.current?.dispose(), []);
   const scSessionRef = useRef("");
   const opacity = useDanmakuPrefs((state) => state.opacity);
   const fontScale = useDanmakuPrefs((state) => state.fontScale);
@@ -310,10 +318,9 @@ export default function DanmakuCanvas({
     let font = danmakuFontOf(fontSize, fontFamily, bold);
     let raf = 0;
     let disposed = false;
-    // 表情图片只在本轮绘制循环内缓存；加载失败后回退占位文字，不阻塞队列。
-    const replayEmotes = new ReplayEmotes(() => {
-      if (pausedRef.current) redrawRef.current?.();
-    });
+    // 表情图集缓存跨 effect 存活；只有静态 <img> 缓存随绘制循环清理。
+    const replayEmotes = replayEmotesRef.current;
+    if (!replayEmotes) return;
     const images = new Map<string, HTMLImageElement>();
     const failedEmotes = new Set<string>();
     const loadingEmotes = new Set<string>();
@@ -1063,13 +1070,8 @@ export default function DanmakuCanvas({
         replaySeek = replay.seekRevision;
       }
 
-      spawnFixed(now);
-      spawn(now);
-      spawnSuperChat(now);
-
-      // 先移除离场项，再按“到达顺序”合并绘制滚动与固定弹幕。
-      // B 站三种模式共用同一个 z-index，DOM 后插入的盖住先插入的；
-      // Canvas 用 bornAt 近似 DOM 顺序，跨模式重叠时后来者在上。
+      // 先移除离场项，再上屏新弹幕。固定弹幕在 4Hz 低帧率下可能刚好过期，
+      // 若先 spawnFixed，旧项仍占着轨道，新固定弹幕会被误判“没有空位”而丢弃。
       for (let index = fixedItems.length - 1; index >= 0; index -= 1) {
         const item = fixedItems[index];
         if (now - item.bornAt > FIXED_DURATION) {
@@ -1086,6 +1088,14 @@ export default function DanmakuCanvas({
           items.splice(index, 1);
         }
       }
+
+      spawnFixed(now);
+      spawn(now);
+      spawnSuperChat(now);
+
+      // 按“到达顺序”合并绘制滚动与固定弹幕。
+      // B 站三种模式共用同一个 z-index，DOM 后插入的盖住先插入的；
+      // Canvas 用 bornAt 近似 DOM 顺序，跨模式重叠时后来者在上。
       let scrollIndex = 0;
       let fixedIndex = 0;
       while (scrollIndex < items.length || fixedIndex < fixedItems.length) {
@@ -1169,7 +1179,6 @@ export default function DanmakuCanvas({
       scQueue.length = 0;
       clearAnimated();
       images.clear();
-      replayEmotes.dispose();
       failedEmotes.clear();
       loadingEmotes.clear();
     };

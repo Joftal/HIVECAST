@@ -2053,6 +2053,14 @@ impl Recorder {
             .collect();
         let url = candidate.url.clone().unwrap_or_default();
 
+        // 与首次开录共用 child_launches：退出收尾持写锁时不会再拉起新进程，
+        // 也不会在 is_shutting_down 之后写出残留 .ffmpeg.pid。
+        let _launch = self.child_launches.read().await;
+        if self.is_shutting_down() {
+            tracing::info!(room_id, "应用正在退出，放弃续录");
+            return false;
+        }
+
         let mut command = build_command(&path, &url, &headers, start_number, segment_secs);
         let mut child = match command.spawn() {
             Ok(child) => child,
@@ -4398,7 +4406,13 @@ async fn recover_split_manifest(
                 continue;
             };
             // 崩溃可能发生在「母带已合并、后处理还没跑完」之间：从源重新执行。
-            let task_id = format!("auto:{}:manifest:{index}", manifest.session_id);
+            // 把索引留在最后，任务中心仍能解析片段号；前面加随机段避免跨重启
+            // 用同一个 ID 覆写旧的失败历史。
+            let task_id = format!(
+                "auto:{}:manifest:{}:{index}",
+                manifest.session_id,
+                uuid::Uuid::new_v4()
+            );
             let outcome =
                 crate::post::run(&task_id, &manifest.session_id, src, &manifest.post, None).await;
             post_state = outcome.state;

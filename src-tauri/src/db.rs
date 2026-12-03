@@ -310,7 +310,9 @@ impl Db {
         migrate(&conn)?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_record_session_group_key
-                            ON record_session (COALESCE(group_id, id))",
+                            ON record_session (COALESCE(group_id, id));
+             CREATE INDEX IF NOT EXISTS idx_task_history_session_state_finished
+                            ON task_history (session_id, state, finished_at);",
         )
         .map_err(db_err)?;
         // 密钥跟库文件放一起；内存库（单测）落到临时目录，避免在仓库里生成文件。
@@ -2915,6 +2917,26 @@ impl Db {
     /// 某场次待恢复的分割清单：片段 id 或同组任意片段上的清单都算。
     pub fn split_manifest_for(&self, session_id: &str) -> Result<Option<String>, AppError> {
         Ok(self.split_manifest_owner(session_id)?.map(|(_, path)| path))
+    }
+
+    /// 任务中心批量读取收尾清单，避免每个 Run 各跑一次 `split_manifest_for`。
+    /// 同一组只保留一个非空清单；真正的恢复入口仍按组解析。
+    pub fn split_manifest_groups(&self) -> Result<HashMap<String, String>, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT COALESCE(group_id,id), MAX(split_manifest)
+                   FROM record_session
+                  WHERE split_manifest IS NOT NULL AND split_manifest <> ''
+                  GROUP BY COALESCE(group_id,id)",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<HashMap<_, _>, _>>().map_err(db_err)
     }
 
     pub fn split_manifest_owner(

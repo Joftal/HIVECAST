@@ -815,8 +815,10 @@ export default function Player({
 
   return (
     <div ref={shellRef} onPointerEnter={wakeChrome} onPointerMove={wakeChrome} onPointerLeave={hideChrome} className="relative h-full w-full overflow-hidden bg-black">
+      {/* 不要把 url 放进 key：每 3 分钟换窗都会销毁 <video>，强制退出画中画
+          并闪黑屏；换源交给 hls effect。只有卡死自救才重挂元素。 */}
       <video
-        key={url + ":" + reloadKey}
+        key={reloadKey}
         ref={videoRef}
         muted={muted}
         playsInline
@@ -824,8 +826,16 @@ export default function Player({
         onPlay={() => setPlaying(true)}
         onPlaying={() => onPlayingChange?.(true)}
         onSeeked={(event) => {
+          // 关键帧回退时 currentTime 可能比目标略早；先修正进度基准，
+          // 否则暂停拖动后进度条会继续按旧 seekFloor 卡住/回弹。
+          const current = event.currentTarget.currentTime;
+          if (Number.isFinite(current) && current + 0.25 < seekFloorRef.current) {
+            seekFloorRef.current = current;
+          }
           const position = readPositionMs(event.currentTarget);
           if (position === undefined) return;
+          setPositionMs(position);
+          setScrubMs(null);
           onPositionChange?.(position);
           onSeeked?.();
         }}

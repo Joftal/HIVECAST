@@ -145,6 +145,28 @@ fn exact(msg: &str) -> Option<&'static str> {
         }
         "当前系统没有可打开的回收站目录" => "No trash folder is available on this system.",
         "录像不存在" => "Recording not found.",
+        "源文件不存在" => "Source file not found.",
+        "录像正在清理，请稍后重试" => "The recording is being cleaned up. Try again shortly.",
+        "这场录像还有媒体任务，先结束任务再操作" => {
+            "This recording still has a media task. Finish it before continuing."
+        }
+        "这场录像还有媒体任务，先结束任务再删除" => {
+            "This recording still has a media task. Finish it before deleting."
+        }
+        "这场录像还有媒体任务，先结束任务再删源" => {
+            "This recording still has a media task. Finish it before deleting the source."
+        }
+        "录像不存在或烧录成品仍待登记" => {
+            "The recording does not exist, or a burn-in file is still awaiting registration."
+        }
+        "合并暂存文件已改变" => "The staged merge file has changed.",
+        "已补登记上次生成的烧录版" => "The previously generated burn-in file was registered.",
+        "同名 ASS 导出文件过多，请清理后重试" => {
+            "Too many same-name ASS exports. Clean them up and try again."
+        }
+        "录像状态已变化，请刷新媒体库后重试" => {
+            "The recording state changed. Refresh the library and try again."
+        }
         "这段正在烧录，请等当前任务结束或先取消" => "Burn-in is already in progress. Wait for it to finish or cancel it first.",
         "这段正在烧录，先取消烧录再操作" => "Cancel the current burn-in before continuing.",
         "这段还有后处理任务在运行，先取消再操作" => "Cancel the active post-processing task before continuing.",
@@ -585,6 +607,13 @@ mod tests {
         );
         assert!(translate("当前 ffmpeg 缺少 ass/libass 滤镜，无法烧录").contains("FFmpeg"));
         assert!(translate("磁盘剩余空间不足，无法开始烧录").contains("free disk space"));
+        assert_eq!(translate("源文件不存在"), "Source file not found.");
+        assert_eq!(
+            translate("这场录像还有媒体任务，先结束任务再删除"),
+            "This recording still has a media task. Finish it before deleting."
+        );
+        assert!(translate("录像正在清理，请稍后重试").contains("cleaned up"));
+        assert!(translate("合并暂存文件已改变").contains("staged merge"));
         for (source, expected) in [
             ("上次烧录被中断", "The previous burn-in was interrupted."),
             ("上次烧录已取消", "The previous burn-in was cancelled."),

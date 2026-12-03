@@ -7,6 +7,7 @@
 //! - 只有任务清空后才真正 `app.exit(0)`，避免 ffmpeg 被硬杀留下半截文件。
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use hivecast_ipc::ActiveTask;
@@ -25,6 +26,16 @@ pub const EVENT_WINDOW_VISIBILITY: &str = "app://window-visibility";
 static FORCE_QUIT: AtomicBool = AtomicBool::new(false);
 static AUTO_QUIT: AtomicBool = AtomicBool::new(false);
 static WATCHING: AtomicBool = AtomicBool::new(false);
+/// 退出收尾只允许启动一次；期间再次关窗/点托盘不能重复弹拦截提示。
+static QUITTING: AtomicBool = AtomicBool::new(false);
+static EXIT_STARTED: AtomicBool = AtomicBool::new(false);
+/// 启动时安装的唯一 Wry AppHandle；托盘/Cmd+Q 的泛型回调也能用它
+/// 调用具体的 `drain_app_tasks`。
+static EXIT_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
+pub fn install_exit_handle(app: AppHandle) {
+    let _ = EXIT_HANDLE.set(app);
+}
 
 /// 当前所有未结束的长任务：录制（含自动录制）与后处理队列。
 pub fn active_tasks(state: &AppState) -> Vec<ActiveTask> {
@@ -114,6 +125,10 @@ fn emit_visibility<R: Runtime>(app: &AppHandle<R>, visible: bool) {
 
 /// Hide or warn as appropriate; return true when the caller should finish quitting.
 pub fn should_quit_on_close<R: Runtime>(app: &AppHandle<R>, tray_ready: bool) -> bool {
+    // 退出收尾已经启动时，第二次关窗只是重复请求，不能再弹一次“任务未完成”。
+    if QUITTING.load(Ordering::SeqCst) {
+        return false;
+    }
     crate::window_state::flush_now(app);
     let state = app.state::<AppState>();
     let action = settings::load(&state.db).close_action;
@@ -148,6 +163,9 @@ fn quit_or_warn<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn warn_before_quit<R: Runtime>(app: &AppHandle<R>, tasks: &[ActiveTask]) {
+    if QUITTING.load(Ordering::SeqCst) {
+        return;
+    }
     tracing::info!(
         target: "hivecast_lib::lifecycle",
         tasks = tasks.len(),
@@ -162,10 +180,24 @@ fn warn_before_quit<R: Runtime>(app: &AppHandle<R>, tasks: &[ActiveTask]) {
 }
 
 pub fn quit_now<R: Runtime>(app: &AppHandle<R>) {
+    QUITTING.store(true, Ordering::SeqCst);
     crate::window_state::flush_now(app);
     tracing::info!(target: "hivecast_lib::lifecycle", "应用退出");
     FORCE_QUIT.store(true, Ordering::SeqCst);
-    app.exit(0);
+    // 托盘退出、Cmd+Q、自动退出与窗口关闭共用这一条异步收尾路径：
+    // 先释放录制/回放/媒体锁，再真正 exit。启动时安装的 Wry handle
+    // 让泛型回调也能调用具体的 drain。
+    let Some(handle) = EXIT_HANDLE.get().cloned() else {
+        app.exit(0);
+        return;
+    };
+    if EXIT_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        crate::drain_app_tasks(&handle).await;
+        handle.exit(0);
+    });
 }
 
 /// 前端点了「任务完成后退出」。

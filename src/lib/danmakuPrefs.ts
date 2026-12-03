@@ -124,6 +124,8 @@ function derive(global: DanmakuPrefs, override: Partial<DanmakuPrefs>) {
 type Store = DanmakuPrefs & {
   /** 设置页保存的全局默认。 */
   global: DanmakuPrefs;
+  /** 最近一次确认写入数据库的值；写库失败时回滚到它。 */
+  lastConfirmed: DanmakuPrefs;
   /** 当前观看页的临时覆盖；不写库。 */
   override: Partial<DanmakuPrefs>;
   hasOverride: boolean;
@@ -144,21 +146,35 @@ type Store = DanmakuPrefs & {
   loadGlobal: () => Promise<void>;
 };
 
-// 串行写库；排在慢写入之后的中间草稿可以跳过，只落最新的一次。
+// 串行写库；拖动滑杆时 240ms 内只保留最后一版，避免每个 pointermove
+// 都往 SQLite 写一次。排在慢写入之后的中间草稿可以跳过，只落最新的一次。
 let saveVersion = 0;
 let saving = Promise.resolve();
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
-function saveGlobal(profile: DanmakuPrefs, failed: (error: string) => void) {
+function scheduleSave(
+  profile: DanmakuPrefs,
+  saved: () => void,
+  failed: (error: string) => void,
+) {
   const version = ++saveVersion;
-  if (!isTauri()) return;
-  saving = saving.then(async () => {
-    if (version !== saveVersion) return;
-    try {
-      await danmakuProfileSave(profile as DanmakuProfileBinding);
-    } catch (err) {
-      if (version === saveVersion) failed(describeError(err));
-    }
-  });
+  if (!isTauri()) {
+    saved();
+    return;
+  }
+  if (saveTimer !== undefined) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = undefined;
+    saving = saving.then(async () => {
+      if (version !== saveVersion) return;
+      try {
+        await danmakuProfileSave(profile as DanmakuProfileBinding);
+        if (version === saveVersion) saved();
+      } catch (err) {
+        if (version === saveVersion) failed(describeError(err));
+      }
+    });
+  }, 240);
 }
 
 export const useDanmakuPrefs = create<Store>()(
@@ -166,6 +182,7 @@ export const useDanmakuPrefs = create<Store>()(
     (set, get) => ({
       ...DEFAULT_PREFS,
       global: { ...DEFAULT_PREFS },
+      lastConfirmed: { ...DEFAULT_PREFS },
       override: {},
       hasOverride: false,
       ready: false,
@@ -178,18 +195,39 @@ export const useDanmakuPrefs = create<Store>()(
       setGlobal: (patch) => {
         const global = fullPrefs({ ...get().global, ...sanitizePrefs(patch) });
         set({ ...derive(global, {}), saveError: null });
-        saveGlobal(global, (saveError) => set({ saveError }));
+        scheduleSave(
+          global,
+          () => set({ lastConfirmed: global, saveError: null }),
+          (saveError) =>
+            set((state) => ({
+              // 写库失败时回到上一次确认值，避免 localStorage/界面与数据库分叉。
+              ...derive(state.lastConfirmed, state.override),
+              saveError,
+            })),
+        );
       },
       resetOverride: () => set((state) => derive(state.global, {})),
       resetGlobal: () => {
         const global = { ...DEFAULT_PREFS };
         set({ ...derive(global, {}), saveError: null });
-        saveGlobal(global, (saveError) => set({ saveError }));
+        scheduleSave(
+          global,
+          () => set({ lastConfirmed: global, saveError: null }),
+          (saveError) =>
+            set((state) => ({
+              ...derive(state.lastConfirmed, state.override),
+              saveError,
+            })),
+        );
       },
       hydrateGlobal: (profile) => {
         const global = fullPrefs(profile);
         // 保留用户在 hydrate 之前已经改过的会话覆盖，避免启动慢时把面板操作抹掉。
-        set((state) => ({ ...derive(global, state.override), ready: true }));
+        set((state) => ({
+          ...derive(global, state.override),
+          lastConfirmed: global,
+          ready: true,
+        }));
       },
       loadGlobal: async () => {
         if (!isTauri()) {
@@ -204,7 +242,11 @@ export const useDanmakuPrefs = create<Store>()(
           }
           // 空库与录制进程读取同一套内置默认值，无需再写一遍。
           const global = fullPrefs((stored ?? DEFAULT_PREFS) as Partial<DanmakuPrefs>);
-          set((state) => ({ ...derive(global, state.override), ready: true }));
+          set((state) => ({
+            ...derive(global, state.override),
+            lastConfirmed: global,
+            ready: true,
+          }));
         } catch (err) {
           console.warn("读取弹幕外观默认值失败，继续使用本地缓存", err);
           set({ ready: true });
@@ -221,7 +263,12 @@ export const useDanmakuPrefs = create<Store>()(
           global?: Partial<DanmakuPrefs>;
         };
         const global = fullPrefs(raw.global ?? raw);
-        return { ...current, ...derive(global, {}), ready: false };
+        return {
+          ...current,
+          ...derive(global, {}),
+          lastConfirmed: global,
+          ready: false,
+        };
       },
     },
   ),

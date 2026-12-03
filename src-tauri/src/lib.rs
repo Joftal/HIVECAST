@@ -65,6 +65,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let handle = app.handle().clone();
+            crate::lifecycle::install_exit_handle(handle.clone());
 
             let paths = paths::resolve(&handle).map_err(Box::<dyn std::error::Error>::from)?;
 
@@ -332,20 +333,8 @@ pub fn run() {
             window.on_window_event(move |event| match event {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
-                    // An external WM_CLOSE may also close Tauri's event window.
-                    // Return from the native callback and drain our work before requesting exit.
-                    #[cfg(target_os = "windows")]
-                    {
-                        let app = target.app_handle().clone();
-                        tauri::async_runtime::spawn(async move {
-                            if crate::lifecycle::should_quit_on_close(&app, tray_ready) {
-                                drain_app_tasks(&app).await;
-                                crate::lifecycle::quit_now(&app);
-                            }
-                        });
-                    }
-                    #[cfg(not(target_os = "windows"))]
                     if crate::lifecycle::should_quit_on_close(target.app_handle(), tray_ready) {
+                        // quit_now 内部异步收尾后再 exit，不阻塞主线程。
                         crate::lifecycle::quit_now(target.app_handle());
                     }
                 }
@@ -533,7 +522,7 @@ const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// 但损坏的第三方 IO 仍可能卡住，所以不能无限期等写锁。
 const MEDIA_QUIESCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
-async fn drain_app_tasks(app: &tauri::AppHandle) {
+pub(crate) async fn drain_app_tasks(app: &tauri::AppHandle) {
     static DRAINED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
     DRAINED
         .get_or_init(|| async {

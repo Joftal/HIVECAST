@@ -189,9 +189,18 @@ struct Ctx {
 impl Ctx {
     fn emit(&self, percent: i64, stage: &str, state: &str, message: Option<&str>) {
         if let Some(jobs) = self.jobs.as_ref() {
+            // 历史保留原始中文，读取时再按当前语言本地化，避免切换语言后
+            // 旧任务一会儿中文一会儿英文。
             jobs.progress(&self.id, percent, stage, state, message);
         }
         let Some(app) = self.app.as_ref() else { return };
+        let event_message = message.map(|value| {
+            if task_kind(&self.id) == "burn" {
+                crate::i18n::translate(value)
+            } else {
+                value.to_string()
+            }
+        });
         let _ = app.emit(
             EVENT_POST_PROGRESS,
             PostProgress {
@@ -200,7 +209,7 @@ impl Ctx {
                 percent: percent.clamp(0, 100),
                 stage: stage.to_string(),
                 state: state.to_string(),
-                message: message.map(str::to_string),
+                message: event_message,
             },
         );
     }
@@ -785,6 +794,27 @@ pub(crate) struct BurnSourceInfo {
 }
 
 /// 预检与烧录共用一次 ffprobe：读时长、首路视频尺寸、首路音频编码。
+/// 读取 ffprobe 的旋转角。现代 ffprobe 常输出浮点字符串/数字，
+/// 旧实现只认 `as_i64`，`-90.0` 会被漏判成横屏。
+fn probe_rotation(stream: &serde_json::Value) -> Option<f64> {
+    stream["side_data_list"]
+        .as_array()
+        .and_then(|entries| {
+            entries.iter().find_map(|entry| {
+                entry["rotation"]
+                    .as_f64()
+                    .or_else(|| entry["rotation"].as_i64().map(|value| value as f64))
+                    .or_else(|| entry["rotation"].as_str()?.parse::<f64>().ok())
+            })
+        })
+        .or_else(|| stream["tags"]["rotate"].as_str()?.parse::<f64>().ok())
+        .or_else(|| {
+            stream["tags"]["rotate"]
+                .as_f64()
+                .or_else(|| stream["tags"]["rotate"].as_i64().map(|value| value as f64))
+        })
+}
+
 pub(crate) async fn probe_burn_source(path: &Path) -> Result<BurnSourceInfo, String> {
     let probe = ffmpeg::probe_binary_async()
         .await
@@ -839,13 +869,8 @@ pub(crate) async fn probe_burn_source(path: &Path) -> Result<BurnSourceInfo, Str
                     info.width = stream["width"].as_u64().map(|v| v as u32);
                     info.height = stream["height"].as_u64().map(|v| v as u32);
                     // ffmpeg autorotates before applying the burn filter.
-                    let rotation = stream["side_data_list"]
-                        .as_array()
-                        .and_then(|entries| {
-                            entries.iter().find_map(|entry| entry["rotation"].as_i64())
-                        })
-                        .or_else(|| stream["tags"]["rotate"].as_str()?.parse::<i64>().ok());
-                    if rotation.is_some_and(|angle| angle.rem_euclid(180) == 90) {
+                    let rotation = probe_rotation(stream);
+                    if rotation.is_some_and(|angle| angle.rem_euclid(180.0) == 90.0) {
                         std::mem::swap(&mut info.width, &mut info.height);
                     }
                 }
@@ -2855,6 +2880,22 @@ mod tests {
         );
         let plain = settle_outcome(plain, true);
         assert_eq!(plain.state, STATE_CANCELLED);
+    }
+
+    #[test]
+    fn probe_rotation_accepts_float_side_data_and_rotate_tags() {
+        let float_side = serde_json::json!({
+            "side_data_list": [{ "rotation": -90.0 }]
+        });
+        assert_eq!(probe_rotation(&float_side), Some(-90.0));
+        let int_side = serde_json::json!({
+            "side_data_list": [{ "rotation": "-90.0" }]
+        });
+        assert_eq!(probe_rotation(&int_side), Some(-90.0));
+        let tag = serde_json::json!({ "tags": { "rotate": "90.000000" } });
+        assert_eq!(probe_rotation(&tag), Some(90.0));
+        let none = serde_json::json!({});
+        assert_eq!(probe_rotation(&none), None);
     }
 
     #[test]

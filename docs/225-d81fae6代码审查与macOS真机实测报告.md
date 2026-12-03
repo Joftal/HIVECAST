@@ -6,7 +6,7 @@
 > **实机环境**：macOS 27.2.1（Build 26B131，Apple Silicon arm64，Retina 2×）；Homebrew FFmpeg 9.0.2（无 libass）+ 独立 libass FFmpeg 4.4（无同目录 `ffprobe`）；隔离测试目录运行最新编译的 `HIVECAST.app` Release 包（二进制 SHA-256：`9a10b1cb99c28eea7be8abcf332eb20a0a91c026e1379fbe229d0fd49cbc6d87`）  
 > **真实主播样本**：B 站公开直播间 `545068`（老实憨厚的笑笑 / 德云色，在线约 29.8 万，匿名公开连接，完成了单段关自动 ASS、多段 60s 切分 + 开录后反转自动 ASS 开关、真实弹幕与自然 SC 采集、实机烧录与加锁合并）  
 > **数据安全**：实测前已备份并校验默认用户库 `hivecast.db`（`PRAGMA integrity_check = ok`），测后确认原库 SHA-256 逐字节不变（`0a5b27ae...`），无残留进程与电源断言。  
-> **后续修复**：本报告 §3 的 10 项 P1 已在提交 `ad0751a` 中逐项修复并推送 `origin/main`；P1 的当前状态、复现夹具与 macOS/Windows 验收证据见 [226](226-P1问题确认修复与双平台验收.md)，逐项修复摘要见 §3.1.1。
+> **后续修复**：本报告 §3 的 10 项 P1 已在提交 `ad0751a` 中逐项修复并推送 `origin/main`，20 项 P2 已在后续 P2 修复提交中完成并推送。P1/P2 的复现夹具与验收证据分别见 [226](226-P1问题确认修复与双平台验收.md)、[227](227-P2问题确认修复与双平台验收.md)；逐项摘要见 §3.1.1 与 §3.2.1。
 
 ---
 
@@ -178,6 +178,33 @@
 | **P2-19** | [danmakuPrefs.ts:148-217](../src/lib/danmakuPrefs.ts#L148-L217)、[SettingsView.tsx:854](../src/features/settings/SettingsView.tsx#L854)、[TasksPage.tsx:1499-1507](../src/features/tasks/TasksPage.tsx#L1499-L1507) | 去掉 240ms 防抖导致拖滑块引发 SQLite 写入风暴；写库失败仍乐观写入 `localStorage` 且切走设置页无离开提醒，造成前端渲染与后台快照分叉；`TasksPage` 重试烧录缺防连点锁与卸载保护 | `d81fae6` 新引入 + 既有 |
 | **P2-20** | [danmaku.rs:3915-3930](../src-tauri/src/danmaku.rs#L3915-L3930)、[douyin_ws.rs:57, 98, 231](../src-tauri/src/douyin_ws.rs#L57-L98)、[local.rs:146-147](../src-tauri/src/local.rs#L146-L147)、[recorder.rs:2056-2088](../src-tauri/src/recorder.rs#L2056-L2088) | 抖音 WS 生产循环用 200ms `timeout` 包裹非取消安全的 `ws.send`（ACK/心跳超时会静默丢弹幕批）且建连无超时；`duration_ms==0` 录像无法拖动或跨 3 分钟窗；`recorder::respawn_inner` 未持 `child_launches` 读锁与检查 `is_shutting_down()`，退出期续录可写出残留 `.ffmpeg.pid` | 既有 + `d81fae6` 遗漏 |
 
+#### 3.2.1 P2 修复结果（2026-12-03 补记）
+
+> 20 项 P2 已逐项确认；16 项完成修复与回归，4 项保留明确边界。完整复现、命令输出与 GUI 证据见 [227](227-P2问题确认修复与双平台验收.md)。
+
+| 编号 | 状态 | 修复/验证摘要 |
+| :--- | :--- | :--- |
+| P2-01 | 已修复 | 先递增 ffmpeg 配置代际并清缓存，再执行慢探测；过期探测不覆盖新配置。 |
+| P2-02 | 已修复 | `history_has_more` 同时比较录像场次与独立任务总数；新增截断测试。 |
+| P2-03 | 已修复 | 新增 `run_failure_at`，24h 失败按失败任务自身时间过滤；旧失败不被新成功复活。 |
+| P2-04 | 已修复 | 旧 done 保留审计但不参与状态聚合；post/remux 归一为同一尝试组。 |
+| P2-05 | 已优化 | 收尾清单批量查询 + 复合索引 + CSV `BufWriter`；2,000 场模拟 74→51ms，普通库可接受。 |
+| P2-06 | 已修复 | 启动时安装 `EXIT_HANDLE`，关窗/托盘/Cmd+Q 统一异步收尾；macOS Cmd+Q 0.33 秒、Windows 关窗 0.03 秒退出。 |
+| P2-07 | 已修复 | `LocalPlayer` 的 `closed` 改原子量 + opening 门闩，在途 open 检查退出并杀 ffmpeg。 |
+| P2-08 | 已修复 | `room_merge_sessions` 加锁后重新读取整场快照并校验，再合并。 |
+| P2-09 | 已修复 | 手动转封装/重试/manifest 恢复任务 ID 加随机段，不再覆写旧失败历史。 |
+| P2-10 | 已修复 | `delete_file=false` 不再访问待登记烧录；删源先校验 recording/空闲再动烧录状态。 |
+| P2-11 | 已修复 | burn 进度事件本地化；补齐源文件不存在、媒体任务、清理中、合并暂存等中英对照。 |
+| P2-12 | 已确认可接受 | ASS 导出序号封顶 1000；ffmpeg/ffprobe 扫描加 8 秒截止；10,000 文件目录模拟 9.5ms，暂不需要继续优化。 |
+| P2-13 | 已修复 | `packet_counts` 改走可取消 `media_probe`，并异步探测 ffprobe。 |
+| P2-14 | 已修复 | 旋转角支持数字/浮点/字符串与 `tags.rotate`；新增浮点旋转测试。 |
+| P2-15 | 已修复 | 后端 64 项/32 MiB 帧图集缓存；APNG 预算 64 MiB；前端 `ReplayEmotes` 跨外观存活并改 LRU。 |
+| P2-16 | 已修复 | `<video>` key 只保留 reloadKey；`onSeeked` 更新本地位置并修正关键帧回退。 |
+| P2-17 | 已修复 | 先清理过期固定/滚动弹幕，再 `spawnFixed`/`spawn`。 |
+| P2-18 | 已修复 | 剧院切段新增 `switchClip`，不卸载整窗；跳过缺文件片段；回收过期变体。 |
+| P2-19 | 部分修复 | 弹幕外观写库加 240ms 防抖；写库失败回滚到最后确认值（localStorage 随状态回滚）；烧录重试防连点并加卸载保护。macOS 用外部 SQLite 写锁实测失败提示与回滚；设置页离开提醒仍未做。 |
+| P2-20 | 已修复 | duration=0 回放前 ffprobe 探测；抖音 WS 建连 10 秒超时；respawn 持锁并检查退出。 |
+
 ---
 
 ### 3.3 P3 与架构/设计缺陷（8 项）
@@ -218,7 +245,7 @@
 
 ## 5. 建议修复优先级路线图
 
-> **执行状态（2026-12-03 补记）**：第一批 P1-01/02/03/04/05/06/08/09 与第二批 P1-07/10 已在提交 `ad0751a` 中落地；剩余工作主要是 P2/P3。逐项结果见 §3.1.1 与 [226](226-P1问题确认修复与双平台验收.md)。
+> **执行状态（2026-12-03 补记）**：第一批 P1-01/02/03/04/05/06/08/09 与第二批 P1-07/10 已在提交 `ad0751a` 中落地；P2 的 20 项也已在后续 P2 修复提交中完成/验收。逐项结果见 §3.1.1、§3.2.1 以及 [226](226-P1问题确认修复与双平台验收.md)、[227](227-P2问题确认修复与双平台验收.md)。
 
 1. **第一批（发布前必修 · 数据安全、退出卡死与核心播放）**：
    - **P1-01**：让 `sessions_merge` / `room_merge_sessions` / `finalize_retry` / `packet_counts` 响应关闭取消，并给 `drain_app_tasks` 等待 `media_commands.write()` 设有限超时；

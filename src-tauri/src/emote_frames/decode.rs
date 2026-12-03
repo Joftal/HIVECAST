@@ -18,7 +18,10 @@ pub(super) fn decode(bytes: &[u8]) -> Result<EmoteFrames, AppError> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(32 * 1024 * 1024);
+    // 2048×2048 RGBA 单帧约 16 MiB；APNG 解码器还会为合成保留额外缓冲。
+    // 32 MiB 会把合法的大表情卡在约 1448px，放宽到 64 MiB，仍受 2048 边和
+    // 帧数/图集像素预算约束。
+    limits.max_alloc = Some(64 * 1024 * 1024);
     let mut header = ImageReader::with_format(reader.clone(), format);
     header.limits(limits.clone());
     let dimensions = header.into_dimensions().map_err(|_| invalid())?;

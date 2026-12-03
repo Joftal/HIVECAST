@@ -1508,7 +1508,9 @@ pub async fn session_remux(
     cfg.mode = crate::settings::POST_MODE_CONVERT.to_string();
     cfg.convert_format = "mp4".into();
     cfg.delete_source = false;
-    let task_id = format!("manual:{session_id}");
+    // 每次手动转封装都用独立任务 ID：固定 `manual:{id}` 会在重试时
+    // ON CONFLICT 覆写上一条失败历史，任务中心就看不到真实的重试轨迹。
+    let task_id = format!("manual:{session_id}:{}", uuid::Uuid::new_v4());
     let outcome = crate::post::run(&task_id, &session_id, &path, &cfg, Some(&app)).await;
     if outcome.state != crate::post::STATE_DONE {
         let reason = outcome.error.unwrap_or_else(|| "转封装失败".to_string());
@@ -2016,7 +2018,7 @@ pub async fn post_retry(
     ) {
         cfg.mode = session.post_mode.clone();
     }
-    let task_id = format!("manual:{session_id}:retry");
+    let task_id = format!("manual:{session_id}:retry:{}", uuid::Uuid::new_v4());
     let outcome = crate::post::run(&task_id, &session_id, &source_path, &cfg, Some(&app)).await;
     let mode = cfg.mode.clone();
     if outcome.state == crate::post::STATE_DONE {
@@ -2094,12 +2096,14 @@ pub async fn media_delete_source(
         .session_media_lock(&session_id)?
         .try_write_owned()
         .map_err(|_| AppError::User("这场录像还有媒体任务，先结束任务再删除".into()))?;
-    state.db.recover_burn_output(&session_id)?;
     let session = session_file(&state, &session_id)?;
     if session.status == "recording" {
         return Err(AppError::User("这段还在录制，先停下再删源".into()));
     }
     ensure_session_idle(&session)?;
+    // 确认不是录制中、没有活跃任务后再改烧录登记状态；否则失败路径也会
+    // 先动库，用户看到的状态与操作结果不一致。
+    state.db.recover_burn_output(&session_id)?;
     let Some(main) = session.file_path.as_deref() else {
         return Err(AppError::User("这段录像没有主文件".into()));
     };
@@ -2185,18 +2189,29 @@ pub async fn room_merge_sessions(
         offset += count;
     }
     all_sessions.retain(|s| s.status != "recording" && s.reason.as_deref() != Some("merge"));
-    ensure_merge_finalized(&state.db, &all_sessions)?;
-    let sessions: Vec<_> = all_sessions
+    let candidate_ids: Vec<String> = all_sessions
         .into_iter()
         .filter(room_merge_candidate)
+        .map(|session| session.id)
         .collect();
-    let mut _media = Vec::with_capacity(sessions.len());
-    for session in &sessions {
-        _media.push(state.db.use_media(&session.id)?);
-        if state.db.get_session(&session.id)?.is_none() {
-            return Err(AppError::User("录像不存在".into()));
-        }
+    let mut _media = Vec::with_capacity(candidate_ids.len());
+    for id in &candidate_ids {
+        _media.push(state.db.use_media(id)?);
     }
+    // 加锁后重新读取整场快照：初读与加锁之间可能新增片段或完成收尾。
+    // 继续使用初读快照会少合并一段，或者把仍在收尾的场次交给 run_merge。
+    let mut sessions = Vec::with_capacity(candidate_ids.len());
+    for id in &candidate_ids {
+        let session = state
+            .db
+            .get_session(id)?
+            .ok_or_else(|| AppError::User("录像不存在".into()))?;
+        if !room_merge_candidate(&session) {
+            return Err(AppError::User("录像状态已变化，请刷新媒体库后重试".into()));
+        }
+        sessions.push(session);
+    }
+    ensure_merge_finalized(&state.db, &sessions)?;
     run_merge(
         &state.db,
         &state.jobs,
@@ -4767,7 +4782,6 @@ pub async fn media_delete(
         .session_media_lock(&session_id)?
         .try_write_owned()
         .map_err(|_| AppError::User("这场录像还有媒体任务，先结束任务再删除".into()))?;
-    state.db.recover_burn_output(&session_id)?;
     let session = state
         .db
         .get_session(&session_id)?
@@ -4782,6 +4796,8 @@ pub async fn media_delete(
     }
 
     if delete_file {
+        // 仅删库记录时不能访问外置盘点待登记成品：外置盘离线仍应允许清掉失效行。
+        state.db.recover_burn_output(&session_id)?;
         delete_recording_files(&state.db, &session).await?;
     }
 
@@ -4810,14 +4826,16 @@ pub async fn media_delete_group(
         .media_group_lock(&group_id)
         .try_write_owned()
         .map_err(|_| AppError::User("这场录像还有媒体任务，先结束任务再删除".into()))?;
-    let sessions = state.db.group_sessions(&group_id)?;
+    let mut sessions = state.db.group_sessions(&group_id)?;
     if sessions.is_empty() {
         return Err(AppError::User("录像不存在".into()));
     }
-    for session in &sessions {
-        state.db.recover_burn_output(&session.id)?;
+    if delete_file {
+        for session in &sessions {
+            state.db.recover_burn_output(&session.id)?;
+        }
+        sessions = state.db.group_sessions(&group_id)?;
     }
-    let sessions = state.db.group_sessions(&group_id)?;
     if sessions.iter().any(|session| session.status == "recording") {
         return Err(AppError::User("这场直播还在录制，先停下再删除".into()));
     }
@@ -5108,7 +5126,7 @@ fn write_task_events_csv(
     platform: Option<String>,
     lang: Option<String>,
 ) -> Result<hivecast_ipc::TaskEventExport, AppError> {
-    use std::io::Write;
+    use std::io::{BufWriter, Write};
 
     let target = PathBuf::from(path.trim());
     if target.as_os_str().is_empty() {
@@ -5133,8 +5151,10 @@ fn write_task_events_csv(
         platform.as_deref(),
         50_000,
     )?;
-    let mut file = std::fs::File::create(&target)
-        .map_err(|err| AppError::User(format!("无法创建导出文件：{err}")))?;
+    let mut file = BufWriter::new(
+        std::fs::File::create(&target)
+            .map_err(|err| AppError::User(format!("无法创建导出文件：{err}")))?,
+    );
     // 带 BOM，Excel 直接打开不会把中文表头显示成乱码。
     file.write_all("\u{feff}".as_bytes())
         .map_err(|err| AppError::User(format!("写入导出文件失败：{err}")))?;
@@ -5165,6 +5185,8 @@ fn write_task_events_csv(
         )
         .map_err(|err| AppError::User(format!("写入导出文件失败：{err}")))?;
     }
+    file.flush()
+        .map_err(|err| AppError::User(format!("写入导出文件失败：{err}")))?;
     if result.total > result.hits.len() as i64 {
         tracing::warn!(
             path = %target.display(),
