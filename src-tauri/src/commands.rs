@@ -4742,13 +4742,29 @@ pub async fn session_export_danmaku(
         Some(session.room_id.clone()),
     );
     tracing::info!(target: "hivecast_lib::commands", session_id = %session_id, file = %path, "导出弹幕为 ASS");
+    // ASS 画布按录像实际显示尺寸生成；4:3/竖屏不再套 16:9，避免滚动弹幕
+    // 没滚完就消失、SC 卡片正文溢出。探测失败时退回 1280×720。
+    let canvas = match session.file_path.as_deref() {
+        Some(video) if Path::new(video).is_file() => {
+            crate::post::probe_burn_source(Path::new(video))
+                .await
+                .ok()
+                .and_then(|info| match (info.width, info.height) {
+                    (Some(width), Some(height)) => Some(postprocess::AssCanvas::new(width, height)),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        }
+        _ => postprocess::AssCanvas::default(),
+    };
     let track = PathBuf::from(path);
     // 大 JSONL 的解析/落盘不能占住 Tokio worker；同时让任务中心拿到真实
     // room/session 归属，失败也写 failed 而不是靠 Drop 默认 done。
-    let result = tokio::task::spawn_blocking(move || postprocess::danmaku_to_ass(&track))
-        .await
-        .map_err(|err| AppError::Internal(format!("导出 ASS 任务失败：{err}")))
-        .and_then(|result| result);
+    let result =
+        tokio::task::spawn_blocking(move || postprocess::danmaku_to_ass_for_canvas(&track, canvas))
+            .await
+            .map_err(|err| AppError::Internal(format!("导出 ASS 任务失败：{err}")))
+            .and_then(|result| result);
     match result {
         Ok(result) => {
             job.finish("done", None);

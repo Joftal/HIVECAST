@@ -22,19 +22,14 @@ pub const EVENT_POST_PROGRESS: &str = "post://progress";
 /// 单个产物最长容忍 10 分钟：4 小时录像的 remux 也只是 IO 时间。
 const TASK_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// 估算弹幕滚动速度（像素/秒），1080p 下观感接近 B 站。
-const SCROLL_SPEED: f64 = 190.0;
-/// ASS 画布宽度：与常见 16:9 一致，播放器会按视频等比缩放。
-const PLAY_RES_X: i64 = 1280;
+/// ASS 的纵向设计高度。横向 PlayRes 会按输出宽高比计算，保证 x/y 等比。
 const PLAY_RES_Y: i64 = 720;
-const LANE_TOP: i64 = 20;
-/// 顶部/底部固定弹幕停留 5 秒；轨道在这段时间内不能被复用。
-const FIXED_HOLD_MS: i64 = 5000;
-/// ASS 导出的 SC 卡片：1280×720 画布下的尺寸，按 B 站 276px 卡片等比放大。
-const SC_CARD_W: i64 = 432;
-const SC_TOP_H: i64 = 53;
-const SC_BOTTOM_MIN_H: i64 = 59;
-const SC_LINE_H: i64 = 31;
+/// Canvas 的滚动生命周期；ASS 用同一时长，避免不同字宽导致速度漂移。
+const DURATION_MS: f64 = 7900.0;
+/// Canvas 滚动区域的上边距（CSS px）。
+const LANE_TOP_PX: f64 = 4.0;
+/// 顶部/底部固定弹幕停留 4.5 秒，与 Canvas 的 FIXED_DURATION 一致。
+const FIXED_HOLD_MS: i64 = 4500;
 const SC_MAX_LINES: usize = 3;
 /// 行首禁止出现的标点；换行时让它悬挂在上一行末尾。
 const SC_CLOSING_PUNCT: &[char] = &[
@@ -42,8 +37,21 @@ const SC_CLOSING_PUNCT: &[char] = &[
 ];
 /// 行尾禁止出现的标点。
 const SC_OPENING_PUNCT: &[char] = &['（', '《', '「', '『', '【'];
-const SC_MARGIN: i64 = 32;
-/// ASS 字幕没有 Canvas 那样的无限堆叠能力，720p 高度最多排 3 个长卡槽位；
+/// Canvas SC 卡片的 1× 几何（CSS px）。ASS 按输出尺寸换算成 PlayRes 单位。
+const SC_CARD_W_PX: f64 = 300.0;
+const SC_TOP_H_PX: f64 = 36.0;
+const SC_BOTTOM_MIN_H_PX: f64 = 34.0;
+const SC_LINE_H_PX: f64 = 19.0;
+const SC_BODY_FONT_PX: f64 = 13.0;
+const SC_HEADER_FONT_PX: f64 = 14.0;
+const SC_PAD_X_PX: f64 = 12.0;
+const SC_PAD_Y_PX: f64 = 10.0;
+const SC_RADIUS_PX: f64 = 4.0;
+const SC_GAP_PX: f64 = 8.0;
+const SC_MARGIN_PX: f64 = 16.0;
+const SC_BOTTOM_PX: f64 = 84.0;
+const SC_MIN_MARGIN_PX: f64 = 10.0;
+/// ASS 字幕没有 Canvas 那样的无限堆叠能力，最多排 3 个长卡槽位；
 /// 短卡仍会在各自槽位内按实际高度贴底。
 const SC_SLOTS: usize = 3;
 /// blivechat classic 价格档：顶栏深色、正文浅色；浅色档配黑字，深色档配白字。
@@ -956,44 +964,146 @@ fn fit_ass_text(text: &str, size: f64, max_width: f64) -> String {
     out
 }
 
-/// ASS 卡片几何：默认 1× 与 Canvas/旧 ASS 对齐；字号倍率只放大到 1.4×，
-/// 避免 720p 画布连一个完整三行卡都放不下。
+/// 目标 ASS 画布。宽高是最终视频的**显示像素**，调用方需先应用 SAR 和 rotation。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AssCanvas {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for AssCanvas {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 720,
+        }
+    }
+}
+
+impl AssCanvas {
+    pub(crate) fn new(width: u32, height: u32) -> Self {
+        Self {
+            width: width.max(1),
+            height: height.max(1),
+        }
+    }
+
+    /// 保持 720 的纵向设计高度，横向按真实宽高比展开。
+    /// 这样 libass 的 x/y 缩放一致，滚动弹幕不会在 4:3/竖屏上提前消失。
+    fn play_res_x(self) -> i64 {
+        ((PLAY_RES_Y as f64 * self.width as f64 / self.height as f64).round() as i64).max(1)
+    }
+
+    /// 1 PlayRes 单位对应多少输出像素。
+    fn px_per_unit(self) -> f64 {
+        self.height as f64 / PLAY_RES_Y as f64
+    }
+
+    fn unit(self) -> f64 {
+        1.0 / self.px_per_unit()
+    }
+}
+
+/// 与前端 `bilibiliFontSize()` 完全一致；ASS 字号必须按最终输出高度换算。
+fn bilibili_font_size(height: f64, font_scale: f64, scale_with_screen: bool) -> f64 {
+    if !scale_with_screen {
+        return (25.0 * font_scale).max(12.0);
+    }
+    let h = height.max(0.0);
+    let size = if h <= 314.0 {
+        16.0
+    } else if h <= 499.0 {
+        font_scale * (0.0385 * h + 3.29)
+    } else if h <= 608.0 {
+        font_scale * (0.041 * h)
+    } else if h <= 700.0 {
+        font_scale * (0.022 * h + 12.0)
+    } else if h <= 816.0 {
+        27.0 * font_scale
+    } else if h <= 980.0 {
+        font_scale * (0.0365 * h - 2.5)
+    } else if h <= 1300.0 {
+        font_scale * (0.022 * h + 18.5)
+    } else {
+        40.0 * font_scale
+    };
+    size.max(12.0)
+}
+
+/// ASS 卡片几何：与 Canvas `scLayout()` 同源，按最终输出宽高换算。
 #[derive(Clone, Copy)]
 struct ScLayout {
-    scale: f64,
     card_w: i64,
     top_h: i64,
     line_h: i64,
     bottom_min_h: i64,
+    pad_x: i64,
+    pad_y: i64,
+    header_fs: i64,
+    body_fs: i64,
+    radius: i64,
     slot_step: i64,
     slots: usize,
+    margin: i64,
+    bottom: i64,
 }
 
 impl ScLayout {
-    fn new(font_scale: f64, scale_with_screen: bool) -> Self {
-        // 432 是 Canvas 在 1280 宽度、随屏幕缩放开启时的 1× 卡片；
-        // 关闭随屏幕缩放时 Canvas 用 300px 基准，这里按比例收回。
-        let scale = if scale_with_screen {
-            font_scale
+    fn new(canvas: AssCanvas, font_scale: f64, scale_with_screen: bool) -> Self {
+        // 与 DanmakuCanvas.scLayout() 一致：以 825px 宽为 1×，封顶 1.55×；
+        // 关闭「随屏幕缩放」时固定 1×。所有 px 再换算成 ASS 单位。
+        let base = if scale_with_screen {
+            (canvas.width as f64 / 825.0).clamp(0.78, 1.55)
         } else {
-            font_scale * (300.0 / SC_CARD_W as f64)
+            1.0
+        };
+        let scale = (base * font_scale).clamp(0.6, 2.5);
+        let unit = canvas.unit();
+        let px = |value: f64| (value * scale * unit).round().max(1.0) as i64;
+        let margin_px = (SC_MARGIN_PX * scale).max(SC_MIN_MARGIN_PX);
+        let margin = (margin_px * unit).round().max(1.0) as i64;
+        // 窄窗口时 Canvas 会把卡片夹到画面内；ASS 也必须做同样的保护。
+        let max_card_px = (canvas.width as f64 - 2.0 * margin_px).max(80.0);
+        let card_px = (SC_CARD_W_PX * scale).min(max_card_px);
+        let card_w = (card_px * unit).round().max(1.0) as i64;
+        let top_h = px(SC_TOP_H_PX);
+        let line_h = px(SC_LINE_H_PX);
+        let bottom_min_h = px(SC_BOTTOM_MIN_H_PX);
+        let pad_x = px(SC_PAD_X_PX);
+        let pad_y = px(SC_PAD_Y_PX);
+        let header_fs = px(SC_HEADER_FONT_PX);
+        let body_fs = px(SC_BODY_FONT_PX);
+        let radius = px(SC_RADIUS_PX);
+        let gap = px(SC_GAP_PX);
+        let slot_step = top_h + bottom_min_h + 2 * line_h + gap;
+        let bottom_px = if canvas.height < 420 {
+            SC_BOTTOM_PX * 0.72
+        } else {
+            SC_BOTTOM_PX
         }
-        .clamp(0.6, 1.4);
-        let card_w = (SC_CARD_W as f64 * scale).round() as i64;
-        let top_h = (SC_TOP_H as f64 * scale).round() as i64;
-        let line_h = (SC_LINE_H as f64 * scale).round() as i64;
-        let bottom_min_h = (SC_BOTTOM_MIN_H as f64 * scale).round() as i64;
-        let slot_step = top_h + bottom_min_h + 2 * line_h + (8.0 * scale).round() as i64;
-        let slots = (((PLAY_RES_Y - 2 * SC_MARGIN) / slot_step).max(1) as usize).min(SC_SLOTS);
+        .max(44.0);
+        let bottom = (bottom_px * unit).round().max(1.0) as i64;
+        let slots = (((PLAY_RES_Y - bottom) / slot_step).max(1) as usize).min(SC_SLOTS);
         Self {
-            scale,
             card_w,
             top_h,
             line_h,
             bottom_min_h,
+            pad_x,
+            pad_y,
+            header_fs,
+            body_fs,
+            radius,
             slot_step,
             slots,
+            margin,
+            bottom,
         }
+    }
+
+    fn card_height(self, lines: usize) -> i64 {
+        let body_h = (2 * self.pad_y + lines as i64 * self.line_h).max(self.bottom_min_h);
+        self.top_h + body_h
     }
 }
 
@@ -1026,17 +1136,16 @@ fn render_sc_card(
     } else {
         card.message.trim()
     };
-    let scale = layout.scale;
     let card_w = layout.card_w;
     let top_h = layout.top_h;
     let line_h = layout.line_h;
-    let pad = (16.0 * scale).round() as i64;
-    let header_fs = (22.0 * scale).round() as i64;
-    let body_fs = (19.0 * scale).round() as i64;
-    let radius = (6.0 * scale).round() as i64;
-    let lines = wrap_sc_text(text, 19.0 * scale, card_w as f64 - 32.0 * scale);
-    let bottom_h = layout.bottom_min_h + (lines.len() as i64 - 1) * line_h;
-    let card_h = top_h + bottom_h;
+    let pad_x = layout.pad_x;
+    let pad_y = layout.pad_y;
+    let header_fs = layout.header_fs;
+    let body_fs = layout.body_fs;
+    let radius = layout.radius;
+    let lines = wrap_sc_text(text, body_fs as f64, card_w as f64 - 2.0 * pad_x as f64);
+    let card_h = layout.card_height(lines.len());
     let tier = sc_tier(card.price);
     let user = if line.user.trim().is_empty() {
         "观众"
@@ -1044,6 +1153,10 @@ fn render_sc_card(
         line.user.trim()
     };
     let bold_tag = if bold { "\\b1" } else { "\\b0" };
+    let amount = format!("¥{}", card.price);
+    let amount_width = estimate_width(&amount, header_fs as f64) as i64;
+    let max_name_width = (card_w - 2 * pad_x - amount_width - 4 * header_fs).max(header_fs);
+    let name = fit_ass_text(user, header_fs as f64, max_name_width as f64);
     let mut out = String::new();
     // 底层整卡：正文底色；顶栏随后覆盖上半部分。
     out.push_str(&format!(
@@ -1062,33 +1175,32 @@ fn render_sc_card(
         ass_round_rect_top(card_w, top_h, radius)
     ));
     // 顶栏左侧用户名、右侧金额；头像已按需求移除。
-    let name = fit_ass_text(user, 22.0 * scale, 250.0 * scale);
     out.push_str(&format!(
         "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an4\\pos({},{})\\fs{header_fs}{name_alpha}\\c{}{bold_tag}\\bord0\\shad0}}{}\n",
         ass_time(at),
         ass_time(end),
-        x + pad,
+        x + pad_x,
         y + top_h / 2,
         ass_css_colour(tier.header_fg),
         escape_text(&name)
     ));
     out.push_str(&format!(
-        "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an6\\pos({},{})\\fs{header_fs}{alpha}\\c{}\\b1\\bord0\\shad0}}¥{}\n",
+        "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an6\\pos({},{})\\fs{header_fs}{alpha}\\c{}\\b1\\bord0\\shad0}}{}\n",
         ass_time(at),
         ass_time(end),
-        x + card_w - pad,
+        x + card_w - pad_x,
         y + top_h / 2,
         ass_css_colour(tier.header_fg),
-        card.price
+        amount
     ));
-    // 正文：最多 3 行；字号/行高随字号倍率放大。
-    let body_top = y + top_h + (13.0 * scale).round() as i64;
+    // 正文：最多 3 行；top 对齐 Canvas 的 padY 起点。
+    let body_top = y + top_h + pad_y;
     for (index, line_text) in lines.iter().enumerate() {
         out.push_str(&format!(
             "Dialogue: 3,{},{},SuperChat,,0,0,0,,{{\\an7\\pos({},{})\\fs{body_fs}{alpha}\\c{}{bold_tag}\\bord0\\shad0}}{}\n",
             ass_time(at),
             ass_time(end),
-            x + pad,
+            x + pad_x,
             body_top + index as i64 * line_h,
             ass_css_colour(tier.content_fg),
             escape_text(line_text)
@@ -1097,17 +1209,37 @@ fn render_sc_card(
     out
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn danmaku_to_ass(jsonl: &Path) -> Result<PostResult, AppError> {
-    write_danmaku_ass(jsonl, AssName::NextAvailable)
+    danmaku_to_ass_for_canvas(jsonl, AssCanvas::default())
+}
+
+/// 手动导出时按录像实际显示尺寸生成，4:3/竖屏不会再套用 16:9 画布。
+pub(crate) fn danmaku_to_ass_for_canvas(
+    jsonl: &Path,
+    canvas: AssCanvas,
+) -> Result<PostResult, AppError> {
+    write_danmaku_ass(jsonl, AssName::NextAvailable, canvas)
 }
 
 pub fn write_danmaku_ass_if_missing(jsonl: &Path) -> Result<PostResult, AppError> {
-    write_danmaku_ass(jsonl, AssName::OriginalOnly)
+    write_danmaku_ass_if_missing_for_canvas(jsonl, AssCanvas::default())
+}
+
+pub(crate) fn write_danmaku_ass_if_missing_for_canvas(
+    jsonl: &Path,
+    canvas: AssCanvas,
+) -> Result<PostResult, AppError> {
+    write_danmaku_ass(jsonl, AssName::OriginalOnly, canvas)
 }
 
 /// 烧录用临时 ASS：不经过「同名 .ass 不覆盖」的发布逻辑，直接写调用方给的临时路径。
-pub(crate) fn write_danmaku_ass_for_burn(jsonl: &Path, out: &Path) -> Result<(), AppError> {
-    let text = render_danmaku_ass(jsonl)?;
+pub(crate) fn write_danmaku_ass_for_burn(
+    jsonl: &Path,
+    out: &Path,
+    canvas: AssCanvas,
+) -> Result<(), AppError> {
+    let text = render_danmaku_ass(jsonl, canvas)?;
     std::fs::write(out, text)?;
     Ok(())
 }
@@ -1136,7 +1268,7 @@ fn ass_font_family(family: &str) -> &'static str {
     }
 }
 
-fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
+fn render_danmaku_ass(jsonl: &Path, canvas: AssCanvas) -> Result<String, AppError> {
     use std::io::{BufRead, BufReader};
 
     ensure_file(jsonl)?;
@@ -1188,18 +1320,20 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
     lines.sort_by_key(|line| line.at);
 
     let font_scale = profile.font_scale.clamp(0.75, 1.6);
-    // Canvas 在 720p 高度下约 27.8px；ASS 也以 720p 为基准，保持同一比例。
-    let base_font = if profile.scale_with_screen {
-        27.8
-    } else {
-        25.0
-    };
-    let font_size = (base_font * font_scale).clamp(16.0, 60.0);
-    let lane_height = (font_size * 1.94).round().max(24.0) as i64;
-    let lane_count = (((PLAY_RES_Y - LANE_TOP) as f64 * profile.area) / lane_height as f64)
+    let unit = canvas.unit();
+    let play_res_x = canvas.play_res_x();
+    // ASS 字号/行高必须按最终输出高度换算，才能和 Canvas 的窗口公式对齐。
+    // 直接写死 27.8 只会在 720p 附近正确，1080p 以上或竖屏会明显偏大。
+    let font_px = bilibili_font_size(canvas.height as f64, font_scale, profile.scale_with_screen);
+    let font_size = font_px * unit;
+    let lane_height = ((font_px * 1.125 + 1.0) * unit).round().max(1.0) as i64;
+    let lane_top = (LANE_TOP_PX * unit).round().max(0.0) as i64;
+    let lane_count = (((PLAY_RES_Y - lane_top) as f64 * profile.area) / lane_height as f64)
         .floor()
         .max(1.0) as usize;
-    let scroll_speed = SCROLL_SPEED * profile.speed.clamp(0.5, 2.0);
+    let speed_factor = profile.speed.clamp(0.5, 2.0);
+    // Canvas 固定 7.9 秒滚完整屏；ASS 用同一时长，避免“宽文本越快”的偏差。
+    let scroll_duration = (DURATION_MS / speed_factor).round().max(1.0) as i64;
     let alpha = ((1.0 - profile.opacity.clamp(0.3, 1.0)) * 255.0).round() as u8;
     let alpha_tag = format!("\\alpha&H{alpha:02X}&");
     // 普通文字只改主色 alpha，让 Style 里的 Shadow（\\4a）保留自己的透明度；
@@ -1218,12 +1352,12 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
         "shadow45" => (0.0, 1.5),
         _ => (2.0, 1.0),
     };
-    let sc_layout = ScLayout::new(font_scale, profile.scale_with_screen);
+    let sc_layout = ScLayout::new(canvas, font_scale, profile.scale_with_screen);
 
     let mut ass = String::new();
     ass.push_str("[Script Info]\n");
     ass.push_str("ScriptType: v4.00+\n");
-    ass.push_str(&format!("PlayResX: {PLAY_RES_X}\n"));
+    ass.push_str(&format!("PlayResX: {play_res_x}\n"));
     ass.push_str(&format!("PlayResY: {PLAY_RES_Y}\n"));
     ass.push_str("WrapStyle: 2\n");
     ass.push_str("ScaledBorderAndShadow: yes\n\n");
@@ -1243,7 +1377,7 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
     let mut lane_free = vec![0i64; lane_count];
     // 顶部/底部固定弹幕各占半屏，和 Canvas / B 站的 area=50 一致；
     // 不能乘 profile.area，显示区域只限制滚动弹幕。
-    let fixed_lane_count = (((PLAY_RES_Y - 2 * LANE_TOP) as f64 * 0.5) / lane_height as f64)
+    let fixed_lane_count = (((PLAY_RES_Y - 2 * lane_top) as f64 * 0.5) / lane_height as f64)
         .floor()
         .max(1.0) as usize;
     let mut top_free = vec![0i64; fixed_lane_count];
@@ -1293,22 +1427,18 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
                 if let Some(previous) = sc_cards.iter_mut().rev().find(|card| card.0 == slot) {
                     previous.2 = previous.2.min(at);
                 }
-                let slot_bottom = PLAY_RES_Y - SC_MARGIN - slot as i64 * sc_layout.slot_step;
+                let slot_bottom = PLAY_RES_Y - sc_layout.bottom - slot as i64 * sc_layout.slot_step;
                 let card_text = if card.message.trim().is_empty() {
                     line.text.as_str()
                 } else {
                     card.message.trim()
                 };
-                let bottom_h = sc_layout.bottom_min_h
-                    + (wrap_sc_text(
-                        card_text,
-                        19.0 * sc_layout.scale,
-                        sc_layout.card_w as f64 - 32.0 * sc_layout.scale,
-                    )
-                    .len() as i64
-                        - 1)
-                        * sc_layout.line_h;
-                let y = slot_bottom - (sc_layout.top_h + bottom_h);
+                let lines = wrap_sc_text(
+                    card_text,
+                    sc_layout.body_fs as f64,
+                    sc_layout.card_w as f64 - 2.0 * sc_layout.pad_x as f64,
+                );
+                let y = slot_bottom - sc_layout.card_height(lines.len());
                 sc_free[slot] = at + hold;
                 sc_cards.push((slot, at, at + hold, y, line));
                 continue;
@@ -1327,16 +1457,16 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
                 continue;
             };
             let y = if bottom {
-                PLAY_RES_Y - LANE_TOP - (lane as i64 + 1) * lane_height
+                PLAY_RES_Y - lane_top - (lane as i64 + 1) * lane_height
             } else {
-                LANE_TOP + lane as i64 * lane_height
+                lane_top + lane as i64 * lane_height
             };
             lanes[lane] = at + FIXED_HOLD_MS;
             ass.push_str(&format!(
                 "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\an8\\pos({},{y}){text_alpha_tag}\\c{colour}}}{body}\n",
                 ass_time(at),
                 ass_time(at + FIXED_HOLD_MS),
-                PLAY_RES_X / 2
+                play_res_x / 2
             ));
             continue;
         }
@@ -1349,15 +1479,17 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
         } else {
             continue;
         };
-        let y = LANE_TOP + lane as i64 * lane_height;
-        let duration = ((PLAY_RES_X as f64 + width as f64) / scroll_speed * 1000.0) as i64;
-        // 下一条要等上一条的尾巴完全进入画面（再留 24px 间隙）才能复用轨道。
-        let lane_ms = ((width as f64 + 24.0) / scroll_speed * 1000.0) as i64;
+        let y = lane_top + lane as i64 * lane_height;
+        let lane_gap = (24.0 * unit).round().max(1.0);
+        // 上一条的尾巴完全离开右边界后再留 24 CSS px 间隙，才能复用轨道。
+        let lane_ms = ((width as f64 + lane_gap) / (play_res_x + width as i64) as f64
+            * scroll_duration as f64)
+            .round() as i64;
         lane_free[lane] = at + lane_ms.max(1);
         ass.push_str(&format!(
-            "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\move({PLAY_RES_X},{y},-{width},{y}){text_alpha_tag}\\c{colour}}}{body}\n",
+            "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{\\move({play_res_x},{y},-{width},{y}){text_alpha_tag}\\c{colour}}}{body}\n",
             ass_time(at),
-            ass_time(at + duration)
+            ass_time(at + scroll_duration)
         ));
     }
     sc_cards.sort_by_key(|card| card.1);
@@ -1366,9 +1498,9 @@ fn render_danmaku_ass(jsonl: &Path) -> Result<String, AppError> {
             continue;
         };
         let x = if profile.sc_side == "right" {
-            PLAY_RES_X - SC_MARGIN - sc_layout.card_w
+            play_res_x - sc_layout.margin - sc_layout.card_w
         } else {
-            SC_MARGIN
+            sc_layout.margin
         };
         ass.push_str(&render_sc_card(
             at,
@@ -1401,13 +1533,17 @@ enum AssName {
     NextAvailable,
 }
 
-fn write_danmaku_ass(jsonl: &Path, naming: AssName) -> Result<PostResult, AppError> {
+fn write_danmaku_ass(
+    jsonl: &Path,
+    naming: AssName,
+    canvas: AssCanvas,
+) -> Result<PostResult, AppError> {
     use std::io::Write;
     let mut out = jsonl.with_extension("ass");
     if naming == AssName::OriginalOnly && out.try_exists()? {
         return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
     }
-    let ass = render_danmaku_ass(jsonl)?;
+    let ass = render_danmaku_ass(jsonl, canvas)?;
     let mut file = tempfile::Builder::new()
         .prefix(".hivecast-ass-")
         .tempfile_in(jsonl.parent().unwrap_or(Path::new(".")))?;
@@ -1508,7 +1644,7 @@ fn incomplete_ass_at(track: &Path, path: &Path, count: i64) -> Result<bool, AppE
             }
         }
     }
-    let expected = render_danmaku_ass(track)?;
+    let expected = render_danmaku_ass(track, AssCanvas::default())?;
     if reader.get_ref().metadata()?.len() >= expected.len() as u64 {
         return Ok(false);
     }
@@ -1796,7 +1932,7 @@ mod tests {
         )
         .unwrap();
         let out = dir.join("burn.ass");
-        write_danmaku_ass_for_burn(&jsonl, &out).unwrap();
+        write_danmaku_ass_for_burn(&jsonl, &out, AssCanvas::default()).unwrap();
         let text = std::fs::read_to_string(&out).unwrap();
         assert!(text.starts_with("[Script Info]\n"));
         assert!(text.contains("PlayResX: 1280"));
@@ -1805,8 +1941,8 @@ mod tests {
         assert!(text.contains("\\alpha&H60&"), "用户名必须跟随全局不透明度");
         assert!(!text.contains("\\alpha&H40&"), "不能写死用户名透明度");
         assert!(text.contains("SuperChat"));
-        // scSide=right：1280 - 32 - 432。
-        assert!(text.contains("\\pos(816,"));
+        // scSide=right：1280 - 25 - 465（Canvas 1.55× 卡片 + 16px 边距）。
+        assert!(text.contains("\\pos(790,"));
         assert!(text.contains("\\b0"));
         assert!(!text.contains("HIVECAST subtitle export"));
         assert_eq!(text.matches("Dialogue: 2,").count(), 2);
@@ -2216,13 +2352,13 @@ mod tests {
             !guard_line.contains("\\an8"),
             "舰长不能再走顶部公告：{guard_line}"
         );
-        // 聊天固定弹幕：顶部 y=20、底部 y=646（720-20-54），同样居中并停留 5 秒。
+        // 聊天固定弹幕：顶部 y=4、底部 y=685（720-4-31），同样居中并停留 4.5 秒。
         assert!(
-            text.contains("\\an8\\pos(640,20)"),
+            text.contains("\\an8\\pos(640,4)"),
             "顶部固定弹幕必须定位到顶部"
         );
         assert!(
-            text.contains("\\an8\\pos(640,646)"),
+            text.contains("\\an8\\pos(640,685)"),
             "底部固定弹幕必须定位到底部"
         );
         assert!(text.contains("[30 元] 加油"), "SC 不能丢");
@@ -2262,12 +2398,12 @@ mod tests {
             },
         )
         .unwrap();
-        write_danmaku_ass_for_burn(&jsonl, &out).unwrap();
+        write_danmaku_ass_for_burn(&jsonl, &out, AssCanvas::default()).unwrap();
         let text = std::fs::read_to_string(&out).unwrap();
         let positions = fixed_positions(&text);
         // 三条固定弹幕必须各自占一条轨道；area=25% 只限制滚动区，不能把固定弹幕压成一行。
         assert_eq!(positions.len(), 3, "固定弹幕数量不能丢：{text}");
-        assert_eq!(positions, vec![20, 74, 128], "固定弹幕轨道：{text}");
+        assert_eq!(positions, vec![4, 35, 66], "固定弹幕轨道：{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2278,7 +2414,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let jsonl = dir.join("full.jsonl");
         let mut lines = String::new();
-        for index in 0..8 {
+        for index in 0..13 {
             lines.push_str(&format!(
                 "{{\"t\":{},\"c\":\"TOP-{index}\",\"col\":16777215,\"k\":\"chat\",\"p\":\"top\"}}\n",
                 100 + index * 100
@@ -2287,13 +2423,17 @@ mod tests {
         std::fs::write(&jsonl, lines).unwrap();
         let out = dir.join("full.ass");
         write_profile_sidecar(&jsonl, &DanmakuProfile::default()).unwrap();
-        write_danmaku_ass_for_burn(&jsonl, &out).unwrap();
+        write_danmaku_ass_for_burn(&jsonl, &out, AssCanvas::default()).unwrap();
         let text = std::fs::read_to_string(&out).unwrap();
         let positions = fixed_positions(&text);
-        // 720p 半屏默认 6 条轨道；第 7、8 条在 5 秒显示期内无空位，直接丢弃。
-        assert_eq!(positions.len(), 6, "固定弹幕满轨后应丢弃：{text}");
+        // 720p 半屏 11 条轨道；第 12、13 条在 4.5 秒显示期内无空位，直接丢弃。
+        assert_eq!(positions.len(), 11, "固定弹幕满轨后应丢弃：{text}");
         let unique: std::collections::HashSet<_> = positions.iter().collect();
-        assert_eq!(unique.len(), 6, "每条固定弹幕应使用不同轨道：{positions:?}");
+        assert_eq!(
+            unique.len(),
+            11,
+            "每条固定弹幕应使用不同轨道：{positions:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2375,9 +2515,9 @@ mod tests {
         // font family / outline / bold
         assert!(text.contains(ass_font_family("serif")));
         assert!(text.contains(",1,2.5,0.0,7,"));
-        // 字号 1.2×，SC 卡片右侧：1280 - 32 - (432 * 1.2) = 730
+        // 字号 1.2×，SC 卡片右侧：Canvas 1.55×1.2 卡片 558，边距 30。
         assert!(text.contains(r"\fs26"));
-        assert!(text.contains(r"\pos(730,"));
+        assert!(text.contains(r"\pos(692,"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2400,8 +2540,8 @@ mod tests {
         write_profile_sidecar(&file, &profile).unwrap();
         let result = danmaku_to_ass(&file).unwrap();
         let text = std::fs::read_to_string(&result.path).unwrap();
-        // 关闭随屏幕缩放：卡片按 300px 基准，右侧 x = 1280 - 32 - 300 = 948。
-        assert!(text.contains(r"\pos(948,"));
+        // 关闭随屏幕缩放：卡片按 300px 基准，右侧 x = 1280 - 16 - 300 = 964。
+        assert!(text.contains(r"\pos(964,"));
         assert!(text.contains(",25.0,"), "固定字号基准应为 25px");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -2507,13 +2647,25 @@ mod tests {
         .unwrap();
         let result = danmaku_to_ass(&file).unwrap();
         let text = std::fs::read_to_string(&result.path).unwrap();
-        // 三行卡片高 174（53 顶栏 + 59 最小正文 + 2×31），槽位步长 182。
-        for y in [514, 332, 150] {
-            assert!(
-                text.contains(&format!("\\pos(32,{y})")),
-                "缺少槽位 y={y}，三张 SC 会重叠"
-            );
-        }
+        // 三行卡片高 175（56 顶栏 + 119 正文），槽位步长 179。
+        // 自底向上依次为 461、282、103；三张卡不能重叠。
+        let mut ys: Vec<i64> = text
+            .match_indices("\\pos(25,")
+            .filter_map(|(index, marker)| {
+                text[index + marker.len()..]
+                    .split(')')
+                    .next()?
+                    .split(',')
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+            .collect();
+        ys.sort_unstable();
+        ys.dedup();
+        assert_eq!(ys, vec![103, 282, 461], "三张 SC 槽位不能重叠：{text}");
+        assert_eq!(ys[1] - ys[0], 179, "槽位步长：{ys:?}");
+        assert_eq!(ys[2] - ys[1], 179, "槽位步长：{ys:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2546,6 +2698,121 @@ mod tests {
         assert_eq!(after.len(), before, "同路径切片不能截断 Profile");
         let parsed = read_profile_sidecar(&out);
         assert!((parsed.opacity - 0.66).abs() < f64::EPSILON);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    #[test]
+    fn ass_export_for_portrait_uses_aspect_playres() {
+        let dir =
+            std::env::temp_dir().join(format!("hivecast-portrait-ass-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("portrait.jsonl");
+        std::fs::write(
+            &file,
+            "{\"t\":0,\"c\":\"竖屏弹幕\",\"u\":\"观众\",\"col\":16777215,\"k\":\"chat\",\"p\":\"scroll\"}\n",
+        )
+        .unwrap();
+        let result = danmaku_to_ass_for_canvas(&file, AssCanvas::new(1080, 1920)).unwrap();
+        let text = std::fs::read_to_string(&result.path).unwrap();
+        assert!(text.contains("PlayResX: 405"));
+        assert!(text.contains("PlayResY: 720"));
+        // 1920 高时 Canvas 字号上限 40px，换算成 720 单位是 15。
+        assert!(text.contains("Style: Danmaku,PingFang SC,15.0,"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ass_lane_gap_matches_canvas_matrix() {
+        let dir = std::env::temp_dir().join(format!("hivecast-lane-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases = [
+            (1280u32, 720u32, 31),
+            (1920, 1080, 32),
+            (2560, 1440, 23),
+            (3840, 2160, 15),
+            (852, 480, 38),
+            (1440, 1080, 32),
+            (1080, 1920, 17),
+            (1920, 816, 28),
+        ];
+        for (w, h, expected_gap) in cases {
+            let jsonl = dir.join(format!("{w}x{h}.jsonl"));
+            std::fs::write(
+                &jsonl,
+                concat!(
+                    "{\"t\":0,\"c\":\"TOP-A\",\"col\":16777215,\"k\":\"chat\",\"p\":\"top\"}\n",
+                    "{\"t\":100,\"c\":\"TOP-B\",\"col\":16777215,\"k\":\"chat\",\"p\":\"top\"}\n"
+                ),
+            )
+            .unwrap();
+            let ass = dir.join(format!("{w}x{h}.ass"));
+            write_danmaku_ass_for_burn(&jsonl, &ass, AssCanvas::new(w, h)).unwrap();
+            let text = std::fs::read_to_string(&ass).unwrap();
+            let mut ys: Vec<i64> = text
+                .match_indices("\\an8\\pos(")
+                .filter_map(|(index, marker)| {
+                    let rest = &text[index + marker.len()..];
+                    rest.split(')').next()?.split(',').nth(1)?.parse().ok()
+                })
+                .collect();
+            ys.sort_unstable();
+            ys.dedup();
+            assert_eq!(ys.len(), 2, "{w}x{h}: {text}");
+            assert_eq!(ys[1] - ys[0], expected_gap, "{w}x{h}: {ys:?}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ass_geometry_matrix_matches_canvas() {
+        let dir = std::env::temp_dir().join(format!("hivecast-geo-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // (canvas_w, canvas_h, PlayResX, Danmaku font, fixed top y, SC x, SC card width)
+        let cases = [
+            (1280u32, 720u32, 1280, "27.0", 4, 25, 465),
+            (1920, 1080, 1280, "28.2", 3, 17, 310),
+            (2560, 1440, 1280, "20.0", 2, 12, 233),
+            (3840, 2160, 1280, "13.3", 1, 8, 155),
+            (852, 480, 1278, "32.7", 6, 25, 465),
+            (1440, 1080, 960, "28.2", 3, 17, 310),
+            (1080, 1920, 405, "15.0", 2, 8, 147),
+            (1920, 816, 1694, "23.8", 4, 22, 410),
+        ];
+        for (w, h, play_x, font, top_y, sc_x, sc_w) in cases {
+            let jsonl = dir.join(format!("{w}x{h}.jsonl"));
+            std::fs::write(
+                &jsonl,
+                concat!(
+                    "{\"t\":500,\"c\":\"普通弹幕\",\"u\":\"观众\",\"col\":16777215,\"k\":\"chat\",\"p\":\"scroll\"}\n",
+                    "{\"t\":600,\"c\":\"顶部固定\",\"u\":\"观众\",\"col\":16777215,\"k\":\"chat\",\"p\":\"top\"}\n",
+                    "{\"t\":700,\"c\":\"SC 正文\",\"u\":\"老板\",\"col\":16777215,\"k\":\"super_chat\",\"p\":\"scroll\",\"sc\":{\"price\":100,\"message\":\"SC 正文\",\"background_image\":\"\",\"background_color\":\"#2A9D8F\",\"background_color_start\":\"#2A9D8F\",\"background_color_end\":\"#2A9D8F\",\"background_bottom_color\":\"#21867A\",\"background_price_color\":\"#2A9D8F\",\"background_icon\":\"\",\"message_font_color\":\"#FFFFFF\",\"face\":\"\",\"face_frame\":\"\",\"name_color\":\"#FFFFFF\"}}\n"
+                ),
+            )
+            .unwrap();
+            let ass = dir.join(format!("{w}x{h}.ass"));
+            write_danmaku_ass_for_burn(&jsonl, &ass, AssCanvas::new(w, h)).unwrap();
+            let text = std::fs::read_to_string(&ass).unwrap();
+            assert!(
+                text.contains(&format!("PlayResX: {play_x}\n")),
+                "{w}x{h} PlayResX"
+            );
+            assert!(
+                text.contains(&format!("Style: Danmaku,PingFang SC,{font},")),
+                "{w}x{h} font: {text}"
+            );
+            assert!(
+                text.contains(&format!("\\an8\\pos({},{top_y})", play_x / 2)),
+                "{w}x{h} fixed y: {text}"
+            );
+            let sc = text
+                .lines()
+                .find(|line| line.starts_with("Dialogue: 2,"))
+                .unwrap();
+            assert!(sc.contains(&format!("\\pos({sc_x},")), "{w}x{h} SC x: {sc}");
+            assert!(
+                sc.contains(&format!(" l {sc_w} ")),
+                "{w}x{h} SC width {sc_w}: {sc}"
+            );
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }

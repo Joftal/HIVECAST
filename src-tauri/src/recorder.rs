@@ -2591,7 +2591,11 @@ impl Recorder {
             if count <= 0 || !jsonl.is_file() {
                 continue;
             }
-            match crate::postprocess::write_danmaku_ass_if_missing(&jsonl) {
+            // 自动导出也按录像实际显示尺寸生成；探测失败退回 720p 基准。
+            let canvas = crate::post::probe_track_display_size(&jsonl)
+                .map(|(width, height)| crate::postprocess::AssCanvas::new(width, height))
+                .unwrap_or_default();
+            match crate::postprocess::write_danmaku_ass_if_missing_for_canvas(&jsonl, canvas) {
                 Ok(result) => tracing::info!(
                     file = %result.path,
                     count,
@@ -6872,6 +6876,43 @@ mod tests {
             second.with_extension("ass").is_file(),
             "其它片段仍应正常生成"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "requires ffmpeg/ffprobe to generate a 4:3 fixture"]
+    fn auto_export_ass_uses_video_aspect_canvas() {
+        let dir = std::env::temp_dir().join(format!("hivecast-auto-ass-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("clip.mp4");
+        assert!(std::process::Command::new(crate::ffmpeg::binary())
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=black:size=1440x1080:rate=1:duration=1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+            ])
+            .arg(&video)
+            .status()
+            .unwrap()
+            .success());
+        let jsonl = dir.join("clip.jsonl");
+        std::fs::write(
+            &jsonl,
+            "{\"t\":0,\"k\":\"chat\",\"c\":\"4:3 自动导出\",\"col\":16777215}\n",
+        )
+        .unwrap();
+        Recorder::auto_export_ass_files(vec![(jsonl.clone(), 1)]);
+        let ass = std::fs::read_to_string(jsonl.with_extension("ass")).unwrap();
+        assert!(ass.contains("PlayResX: 960"), "{ass}");
+        assert!(ass.contains("PlayResY: 720"), "{ass}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

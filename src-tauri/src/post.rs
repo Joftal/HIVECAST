@@ -807,8 +807,11 @@ fn ensure_burn_headroom(src: &Path) -> Result<(), String> {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BurnSourceInfo {
     pub duration_ms: u64,
+    /// 显示宽高：已按 SAR 展开，并在 90°/270° 时交换。
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub sar: Option<f64>,
+    pub rotation: Option<f64>,
     pub has_video: bool,
     pub audio_codec: Option<String>,
 }
@@ -816,6 +819,23 @@ pub(crate) struct BurnSourceInfo {
 /// 预检与烧录共用一次 ffprobe：读时长、首路视频尺寸、首路音频编码。
 /// 读取 ffprobe 的旋转角。现代 ffprobe 常输出浮点字符串/数字，
 /// 旧实现只认 `as_i64`，`-90.0` 会被漏判成横屏。
+fn parse_sample_aspect_ratio(stream: &serde_json::Value) -> f64 {
+    let Some(raw) = stream["sample_aspect_ratio"].as_str() else {
+        return 1.0;
+    };
+    let Some((num, den)) = raw.split_once(':') else {
+        return 1.0;
+    };
+    let (Ok(num), Ok(den)) = (num.trim().parse::<f64>(), den.trim().parse::<f64>()) else {
+        return 1.0;
+    };
+    if num <= 0.0 || den <= 0.0 {
+        1.0
+    } else {
+        (num / den).clamp(0.1, 10.0)
+    }
+}
+
 fn probe_rotation(stream: &serde_json::Value) -> Option<f64> {
     stream["side_data_list"]
         .as_array()
@@ -844,7 +864,7 @@ pub(crate) async fn probe_burn_source(path: &Path) -> Result<BurnSourceInfo, Str
             .arg("-v")
             .arg("error")
             .arg("-show_entries")
-            .arg("format=duration:stream=codec_type,codec_name,width,height:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=rotate")
+            .arg("format=duration:stream=codec_type,codec_name,width,height,sample_aspect_ratio:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=rotate")
             .arg("-of")
             .arg("json")
             .arg(path)
@@ -870,6 +890,10 @@ pub(crate) async fn probe_burn_source(path: &Path) -> Result<BurnSourceInfo, Str
     }
     let value: serde_json::Value = serde_json::from_slice(&output.stdout)
         .map_err(|err| format!("解析 ffprobe 输出失败：{err}"))?;
+    Ok(burn_source_info_from_ffprobe(&value))
+}
+
+fn burn_source_info_from_ffprobe(value: &serde_json::Value) -> BurnSourceInfo {
     let mut info = BurnSourceInfo::default();
     if let Some(duration) = value["format"]["duration"].as_str() {
         if let Ok(seconds) = duration.parse::<f64>() {
@@ -886,12 +910,24 @@ pub(crate) async fn probe_burn_source(path: &Path) -> Result<BurnSourceInfo, Str
                         && stream["disposition"]["attached_pic"].as_u64().unwrap_or(0) == 0 =>
                 {
                     info.has_video = true;
-                    info.width = stream["width"].as_u64().map(|v| v as u32);
-                    info.height = stream["height"].as_u64().map(|v| v as u32);
-                    // ffmpeg autorotates before applying the burn filter.
-                    let rotation = probe_rotation(stream);
-                    if rotation.is_some_and(|angle| angle.rem_euclid(180.0) == 90.0) {
-                        std::mem::swap(&mut info.width, &mut info.height);
+                    if let (Some(coded_w), Some(coded_h)) = (
+                        stream["width"].as_u64().map(|v| v as u32),
+                        stream["height"].as_u64().map(|v| v as u32),
+                    ) {
+                        // ffprobe 报的是编码宽高；ASS/libass 和播放器按显示宽高工作。
+                        // SAR 4:3 的 1440×1080 必须按 1920×1080 处理，否则烧录字幕会横向拉伸。
+                        let sar = parse_sample_aspect_ratio(stream);
+                        info.sar = Some(sar);
+                        let mut width = (coded_w as f64 * sar).round().max(1.0) as u32;
+                        let mut height = coded_h.max(1);
+                        // ffmpeg autorotates before applying the burn filter.
+                        let rotation = probe_rotation(stream);
+                        info.rotation = rotation;
+                        if rotation.is_some_and(|angle| angle.rem_euclid(180.0) == 90.0) {
+                            std::mem::swap(&mut width, &mut height);
+                        }
+                        info.width = Some(width);
+                        info.height = Some(height);
                     }
                 }
                 Some("audio") if info.audio_codec.is_none() => {
@@ -901,7 +937,49 @@ pub(crate) async fn probe_burn_source(path: &Path) -> Result<BurnSourceInfo, Str
             }
         }
     }
-    Ok(info)
+    info
+}
+
+/// 同步读取显示宽高，供收尾阶段自动导出 ASS 使用。
+/// 对旁挂 JSONL 找到同 stem 的视频文件，返回显示宽高。
+/// 录制主文件可能是 FLV/MP4/TS；取第一个存在且能被 ffprobe 读取的。
+pub(crate) fn probe_track_display_size(jsonl: &Path) -> Option<(u32, u32)> {
+    for ext in ["flv", "mp4", "ts", "mkv", "mov", "webm"] {
+        let video = jsonl.with_extension(ext);
+        if video.is_file() {
+            if let Some(size) = probe_display_size_sync(&video) {
+                return Some(size);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn probe_display_size_sync(path: &Path) -> Option<(u32, u32)> {
+    let probe = ffmpeg::probe_binary()?;
+    let mut command = crate::process::background(&probe);
+    command
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=codec_type,codec_name,width,height,sample_aspect_ratio:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=rotate",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .stdin(Stdio::null());
+    let output = crate::process::tool_probe(&mut command, Duration::from_secs(5)).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let info = burn_source_info_from_ffprobe(&value);
+    if info.has_video {
+        Some((info.width?, info.height?))
+    } else {
+        None
+    }
 }
 
 fn burn_speed_factor(preset: &str) -> u64 {
@@ -1011,26 +1089,46 @@ fn burn_timeout_secs_for(
         .clamp(600, 86_400) as u32
 }
 
-fn burn_video_filter(
+fn even_dimension(value: f64) -> u32 {
+    let rounded = value.round().max(1.0) as u32;
+    rounded.max(2) & !1
+}
+
+/// 计算烧录后的最终显示尺寸（方形像素、已应用旋转和 SAR）。
+///
+/// `width/height` 是 `probe_burn_source` 返回的显示尺寸。固定档位按目标框
+/// 等比缩小但不放大；跟随源保留显示尺寸。返回值同时用于滤镜和 ASS 画布，
+/// 保证字幕坐标与实际输出完全一致。
+fn burn_output_size(
     resolution: &str,
-    ass_name: &str,
     width: Option<u32>,
     height: Option<u32>,
-) -> String {
-    if let Some((target_w, target_h)) = burn_resolution_size(resolution) {
-        let (box_w, box_h) = if height.zip(width).is_some_and(|(h, w)| h > w) {
-            (target_h, target_w)
-        } else {
-            (target_w, target_h)
-        };
-        format!(
-            "scale=w='min({box_w},iw)':h='min({box_h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,ass={ass_name}"
-        )
-    } else {
-        // 跟随源也要保证宽高为偶数：录屏/摄像头源可能是奇数尺寸，
-        // yuv420p 编码奇数宽高会直接失败。
-        format!("scale=trunc(iw/2)*2:trunc(ih/2)*2,ass={ass_name}")
+) -> Option<(u32, u32)> {
+    let (width, height) = (width?, height?);
+    if width == 0 || height == 0 {
+        return None;
     }
+    let (scale_w, scale_h) = match burn_resolution_size(resolution) {
+        Some((target_w, target_h)) => {
+            let (box_w, box_h) = if height > width {
+                (target_h, target_w)
+            } else {
+                (target_w, target_h)
+            };
+            let scale = (box_w as f64 / width as f64)
+                .min(box_h as f64 / height as f64)
+                .min(1.0);
+            (width as f64 * scale, height as f64 * scale)
+        }
+        None => (width as f64, height as f64),
+    };
+    Some((even_dimension(scale_w), even_dimension(scale_h)))
+}
+
+fn burn_video_filter(width: u32, height: u32, ass_name: &str) -> String {
+    // 固定到最终显示尺寸再 setsar=1：既把 anamorphic 源转成方形像素，
+    // 也让 libass 只面对一个确定的画布，不再需要按 iw/ih 动态推算。
+    format!("scale={width}:{height},setsar=1,ass={ass_name}")
 }
 
 fn burn_audio_args(burn: &BurnOptions, args: &mut Vec<OsString>) {
@@ -1104,6 +1202,14 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
     if !info.has_video {
         return PostOutcome::source_only(src, STATE_FAILED, Some("源文件没有视频流".into()));
     }
+    let Some((output_w, output_h)) = burn_output_size(&burn.resolution, info.width, info.height)
+    else {
+        return PostOutcome::source_only(
+            src,
+            STATE_FAILED,
+            Some("无法确定烧录输出尺寸，请检查源视频分辨率".into()),
+        );
+    };
     if burn.audio == "copy"
         && info
             .audio_codec
@@ -1121,7 +1227,11 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
     let jsonl_for_ass = jsonl.clone();
     let ass_for_write = ass.clone();
     let rendered = tokio::task::spawn_blocking(move || {
-        crate::postprocess::write_danmaku_ass_for_burn(&jsonl_for_ass, &ass_for_write)
+        crate::postprocess::write_danmaku_ass_for_burn(
+            &jsonl_for_ass,
+            &ass_for_write,
+            crate::postprocess::AssCanvas::new(output_w, output_h),
+        )
     })
     .await;
     match rendered {
@@ -1168,7 +1278,7 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
         info.width,
         info.height,
     );
-    let filter = burn_video_filter(&burn.resolution, &ass_name, info.width, info.height);
+    let filter = burn_video_filter(output_w, output_h, &ass_name);
     let mut args = vec![
         OsString::from("-hide_banner"),
         OsString::from("-nostdin"),
@@ -2317,6 +2427,182 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    #[ignore = "requires FFmpeg with libass, libx264 and ffprobe"]
+    async fn burn_resolution_matrix_keeps_display_geometry() {
+        let ffmpeg = ffmpeg::resolve_for_ass().expect("libass FFmpeg");
+        let cases: &[(u32, u32, &str, (u32, u32))] = &[
+            (1920, 1080, "source", (1920, 1080)),
+            (1920, 1080, "720p", (1280, 720)),
+            (1920, 1080, "480p", (852, 480)),
+            (3840, 2160, "1080p", (1920, 1080)),
+            (2560, 1440, "1440p", (2560, 1440)),
+            (1440, 1080, "1080p", (1440, 1080)),
+            (1080, 1920, "1080p", (1080, 1920)),
+            (1920, 816, "1080p", (1920, 816)),
+        ];
+        for (index, &(width, height, resolution, expected)) in cases.iter().enumerate() {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("source.mp4");
+            assert!(crate::process::background(&ffmpeg)
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("color=black:size={width}x{height}:rate=1:duration=1"),
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                ])
+                .arg(&source)
+                .status()
+                .unwrap()
+                .success());
+            std::fs::write(
+                source.with_extension("jsonl"),
+                "{\"t\":0,\"c\":\"矩阵测试\",\"col\":16777215}\n",
+            )
+            .unwrap();
+            let ctx = Ctx {
+                id: format!("matrix-{index}"),
+                session_id: format!("matrix-{index}"),
+                cancelled: Arc::new(AtomicBool::new(false)),
+                app: None,
+                db: None,
+                jobs: None,
+            };
+            let mut cfg = PostConfig::default();
+            cfg.burn.resolution = resolution.into();
+            let outcome = run_burn(&source, &cfg, &ctx).await;
+            assert_eq!(
+                outcome.state, STATE_DONE,
+                "{width}x{height} {resolution}: {:?}",
+                outcome.error
+            );
+            let output = probe_burn_source(&outcome.path).await.unwrap();
+            assert_eq!(
+                (output.width, output.height),
+                (Some(expected.0), Some(expected.1)),
+                "{width}x{height} {resolution}"
+            );
+            assert!((output.sar.unwrap_or(1.0) - 1.0).abs() < 1e-6);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FFmpeg with libass, libx264 and ffprobe"]
+    async fn burn_normalizes_anamorphic_sar_to_square_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = ffmpeg::resolve_for_ass().expect("libass FFmpeg");
+        let source = dir.path().join("anamorphic.mp4");
+        assert!(crate::process::background(&ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=black:size=1920x1080:rate=1:duration=1",
+                "-vf",
+                "scale=1440:1080,setsar=4/3",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+            ])
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(
+            source.with_extension("jsonl"),
+            "{\"t\":0,\"c\":\"SAR 测试\",\"col\":16777215}\n",
+        )
+        .unwrap();
+        let input = probe_burn_source(&source).await.unwrap();
+        assert_eq!((input.width, input.height), (Some(1920), Some(1080)));
+        assert!((input.sar.unwrap() - 4.0 / 3.0).abs() < 1e-6);
+        let ctx = Ctx {
+            id: "synthetic-sar".into(),
+            session_id: "synthetic-sar".into(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            app: None,
+            db: None,
+            jobs: None,
+        };
+        let mut cfg = PostConfig::default();
+        cfg.burn.resolution = "1080p".into();
+        let outcome = run_burn(&source, &cfg, &ctx).await;
+        assert_eq!(outcome.state, STATE_DONE, "{:?}", outcome.error);
+        let output = probe_burn_source(&outcome.path).await.unwrap();
+        assert_eq!((output.width, output.height), (Some(1920), Some(1080)));
+        assert!((output.sar.unwrap() - 1.0).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FFmpeg with libass, libx264 and ffprobe"]
+    async fn burn_portrait_keeps_display_size_and_subtitle_canvas() {
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = ffmpeg::resolve_for_ass().expect("libass FFmpeg");
+        let landscape = dir.path().join("landscape.mp4");
+        assert!(crate::process::background(&ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=black:size=1920x1080:rate=1:duration=1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+            ])
+            .arg(&landscape)
+            .status()
+            .unwrap()
+            .success());
+        let phone = dir.path().join("phone.mp4");
+        assert!(crate::process::background(&ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(&landscape)
+            .args(["-c", "copy", "-metadata:s:v:0", "rotate=90"])
+            .arg(&phone)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(
+            phone.with_extension("jsonl"),
+            "{\"t\":0,\"c\":\"竖屏测试\",\"col\":16777215}\n",
+        )
+        .unwrap();
+        let input = probe_burn_source(&phone).await.unwrap();
+        assert_eq!((input.width, input.height), (Some(1080), Some(1920)));
+        let ctx = Ctx {
+            id: "synthetic-portrait".into(),
+            session_id: "synthetic-portrait".into(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            app: None,
+            db: None,
+            jobs: None,
+        };
+        let mut cfg = PostConfig::default();
+        cfg.burn.resolution = "1080p".into();
+        let outcome = run_burn(&phone, &cfg, &ctx).await;
+        assert_eq!(outcome.state, STATE_DONE, "{:?}", outcome.error);
+        let output = probe_burn_source(&outcome.path).await.unwrap();
+        assert_eq!((output.width, output.height), (Some(1080), Some(1920)));
+        assert!((output.sar.unwrap() - 1.0).abs() < 1e-6);
+        assert!(
+            output.rotation.unwrap_or(0.0).rem_euclid(360.0) == 0.0,
+            "输出不能残留 rotation：{:?}",
+            output.rotation
+        );
+    }
+
     #[test]
     fn burn_options_sanitize_and_filters_follow_resolution() {
         let invalid = BurnOptions {
@@ -2333,18 +2619,47 @@ mod tests {
             }
         );
         assert_eq!(
-            burn_video_filter("source", "a.ass", None, None),
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2,ass=a.ass"
+            burn_output_size("source", Some(1920), Some(1080)),
+            Some((1920, 1080))
         );
-        assert!(burn_video_filter("2160p", "a.ass", None, None).contains("min(3840,iw)"));
-        assert!(burn_video_filter("1440p", "a.ass", None, None).contains("min(2560,iw)"));
-        assert!(burn_video_filter("1080p", "a.ass", None, None).contains("min(1920,iw)"));
-        assert!(burn_video_filter("720p", "a.ass", None, None).contains("min(1280,iw)"));
-        assert!(burn_video_filter("480p", "a.ass", None, None).contains("min(854,iw)"));
-        // 1080×1920 竖屏选 1080p：目标框要交换成 1080×1920。
-        let portrait = burn_video_filter("1080p", "a.ass", Some(1080), Some(1920));
-        assert!(portrait.contains("min(1080,iw)"));
-        assert!(portrait.contains("min(1920,ih)"));
+        assert_eq!(
+            burn_video_filter(1920, 1080, "a.ass"),
+            "scale=1920:1080,setsar=1,ass=a.ass"
+        );
+        assert_eq!(
+            burn_output_size("2160p", Some(3840), Some(2160)),
+            Some((3840, 2160))
+        );
+        assert_eq!(
+            burn_output_size("1440p", Some(3840), Some(2160)),
+            Some((2560, 1440))
+        );
+        assert_eq!(
+            burn_output_size("1080p", Some(3840), Some(2160)),
+            Some((1920, 1080))
+        );
+        assert_eq!(
+            burn_output_size("720p", Some(3840), Some(2160)),
+            Some((1280, 720))
+        );
+        assert_eq!(
+            burn_output_size("480p", Some(1920), Some(1080)),
+            Some((852, 480))
+        );
+        // 1080×1920 竖屏选 1080p：目标框交换，且不放大。
+        assert_eq!(
+            burn_output_size("1080p", Some(1080), Some(1920)),
+            Some((1080, 1920))
+        );
+        assert_eq!(
+            burn_output_size("1080p", Some(720), Some(1280)),
+            Some((720, 1280))
+        );
+        // 奇数尺寸必须落成偶数，否则 yuv420p 编码失败。
+        assert_eq!(
+            burn_output_size("source", Some(1919), Some(1079)),
+            Some((1918, 1078))
+        );
         // 4K 跟随源不能被当成 1080p 的 1× 超时。
         assert_eq!(
             burn_estimated_ms_for(1_000, "medium", "source", Some(3840), Some(2160)),
