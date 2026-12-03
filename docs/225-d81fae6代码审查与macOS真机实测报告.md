@@ -6,7 +6,7 @@
 > **实机环境**：macOS 27.2.1（Build 26B131，Apple Silicon arm64，Retina 2×）；Homebrew FFmpeg 9.0.2（无 libass）+ 独立 libass FFmpeg 4.4（无同目录 `ffprobe`）；隔离测试目录运行最新编译的 `HIVECAST.app` Release 包（二进制 SHA-256：`9a10b1cb99c28eea7be8abcf332eb20a0a91c026e1379fbe229d0fd49cbc6d87`）  
 > **真实主播样本**：B 站公开直播间 `545068`（老实憨厚的笑笑 / 德云色，在线约 29.8 万，匿名公开连接，完成了单段关自动 ASS、多段 60s 切分 + 开录后反转自动 ASS 开关、真实弹幕与自然 SC 采集、实机烧录与加锁合并）  
 > **数据安全**：实测前已备份并校验默认用户库 `hivecast.db`（`PRAGMA integrity_check = ok`），测后确认原库 SHA-256 逐字节不变（`0a5b27ae...`），无残留进程与电源断言。  
-> **后续修复**：本报告 §3 的 10 项 P1 已在 [226](226-P1问题确认修复与双平台验收.md) 中逐项确认、修复并完成 macOS/Windows 验收；P1 的当前状态以 226 为准。
+> **后续修复**：本报告 §3 的 10 项 P1 已在提交 `ad0751a` 中逐项修复并推送 `origin/main`；P1 的当前状态、复现夹具与 macOS/Windows 验收证据见 [226](226-P1问题确认修复与双平台验收.md)，逐项修复摘要见 §3.1.1。
 
 ---
 
@@ -128,6 +128,29 @@
   1. `ViewManager::supervise` 在 `start_once` 超时返回 `Err` 后直接重试并覆写 `state.child`/`session_id`/`dir`，未调用 `teardown` 且无 `kill_on_drop(true)`，每次超时均泄漏 `StreamServer` 路由、缓存目录甚至未退出的 FFmpeg。
   2. `media_play` 未获取 `db.use_media(&session_id)` 与 `admit_media_command()`，在 `media_delete` 执行 `local.stop` 之后、`remove_owned_files` 之前可并发重开同一视频，在 Windows 上直接引发文件句柄占用导致删录失败。
 
+#### 3.1.1 P1 修复结果（2026-12-03 补记）
+
+> 下列修复已在提交 `ad0751a`（`fix: 修复 P1 退出收尾、发布回退与回放删除缺陷`）落地并推送到 `origin/main`。上面的 P1 正文保留为 `d81fae6` 时点的审查记录，便于对照“审查发现 → 修复 → 验收”；完整复现夹具、命令输出和截图见 [226](226-P1问题确认修复与双平台验收.md)。
+
+| 编号 | 修复落地 | 验证结果 |
+| :--- | :--- | :--- |
+| **P1-01** | [lib.rs](../src-tauri/src/lib.rs) 增加全局退出信号、15 秒整体收尾上限、3 秒媒体写锁等待上限；[process.rs](../src-tauri/src/process.rs) 的 `begin_shutdown` 同时停止探测；[postprocess.rs](../src-tauri/src/postprocess.rs) 合并 FFmpeg 每 100ms 检查退出；[segment.rs](../src-tauri/src/segment.rs) 分片合并改走可取消 `media_probe`；[commands.rs](../src-tauri/src/commands.rs) 合并入口检查退出信号。 | `media_quiesce_never_waits_forever_for_a_stuck_reader` 通过；`p1_01_shutdown_cancels_a_hanging_merge` 用挂起 300 秒的假 FFmpeg 验证，退出信号后 **0.4 秒**返回并杀掉子进程；Windows 回放中托盘退出 **0.779 秒**，无残留进程。 |
+| **P1-02** | [emote_frames/decode.rs](../src-tauri/src/emote_frames/decode.rs) 在解码像素前用 `gif` 解码器 `skip_frame_decoding + check_frame_consistency` 逐帧校验子帧边界与 256 帧上限，并把 GIF 单帧分配上限收紧到逻辑画布 RGBA。 | 新增 `rejects_gif_subframe_larger_than_the_logical_canvas`：2×2 画布 + 64×64 子帧被拒绝；原有 GIF/APNG/WebP 动画测试通过。 |
+| **P1-03** | [merge_publication.rs](../src-tauri/src/commands/merge_publication.rs) 增加 `Resume::{Publish,Restart}`、`resume()`、`discard()`；[commands.rs](../src-tauri/src/commands.rs) 在 Ready 和 `staged_checkpoint` 两条路径上，发现成品与 `out.mp4` 都不存在时清理失效暂存并重新合并。 | `stale_merge_checkpoint_restarts_instead_of_locking_the_group` 通过：旧逻辑永久返回 `Path(dir)`，新逻辑清理工作目录、登记单重开为 `Encoding`。 |
+| **P1-04** | 新增 [fsutil.rs](../src-tauri/src/fsutil.rs)：保留“目标存在不覆盖”语义，仅在 `ENOTSUP/ENOSYS/EINVAL/EPERM` 且目标确实不存在时退回同目录普通 rename；合并、烧录、转封装、转换、弹幕合并、Profile 复制、ASS 导出全部改用该包装。 | 真实 exFAT 镜像回归：原始 `persist_noclobber` 返回 `ENOTSUP(45)`，包装函数发布成功；APFS 覆盖保护测试通过。 |
+| **P1-05** | [retention.rs](../src-tauri/src/retention.rs) 改为按 `COALESCE(group_id,id)` 整组淘汰，组成员任一录制中、待登记烧录、后处理活跃或清单未完成即跳过；`owned_files` 在 `source_deleted=true` 时仍追踪 `split.json`、`ffmpeg.pid`、`split-src`、残留分片和弹幕旁挂。 | 新增整组合计/待登记烧录阻断整组测试、删源后分片清理测试；61 片段合并测试的保留候选由 61 行收窄为 1 行（合并产物登记后 2 行）。 |
+| **P1-06** | [error.rs](../src-tauri/src/error.rs) 新增 `AppError::Published`；[db/burn_output.rs](../src-tauri/src/db/burn_output.rs) 发布失败回滚 `burn_receipt`，登记失败返回带成品路径的 `Published`；[post.rs](../src-tauri/src/post.rs) 增加 `PostOutcome.published` 与 `settle_outcome`，退出取消不再覆盖“成品已保存、重启可补登记”。 | `failed_burn_publication_clears_the_receipt`、`published_burn_failure_survives_exit_cancellation` 通过；既有“发布成功但登记失败、重启补登记”测试仍通过。 |
+| **P1-07** | [commands.rs](../src-tauri/src/commands.rs) 的 `session_remux`、`post_retry` 从共享读锁改为会话级 `try_write_owned`，第二个请求在启动 FFmpeg 前返回“这场录像还有媒体任务”，不再回写 `post_state`/`file_path`。 | 与删除、回放共用同一把 `session_media_lock` 的路径测试通过；未做双窗口同时调用式 GUI 压测。 |
+| **P1-08** | [Player.tsx](../src/features/watch/Player.tsx) 原生 HLS 等待 `seekable` 覆盖目标（8 秒兜底并从实际位置起播）；音量同步依赖 `url/reloadKey`，自动播放失败时还原 `muted/volume`；新增 `startAtSec` 变化监听，同窗复用也能定位。 | `tsc -b`、`vite build`、macOS/Windows Release 构建通过；macOS WKWebView 实测走 `hls.js`（MSE），无 MSE 的原生 HLS 分支仅代码级确认。 |
+| **P1-09** | [DanmakuCanvas.tsx](../src/features/watch/DanmakuCanvas.tsx) 暂停时忽略 `currentTime` 微动，只认 `seekRevision` 与播放中的大跳；滚动队列保存入队时刻与已排版结果，延迟上屏按原始时刻计算位置，不再用后一条弹幕的时间戳覆盖队头。 | macOS 暂停 4 秒两张截图 SHA-256 完全一致；Windows 暂停 4 秒截图视觉一致，在屏弹幕未清空、未跳轨。 |
+| **P1-10** | [view.rs](../src-tauri/src/view.rs) 在 `start_once` 失败重试前先 `teardown`，记录并等待 `detach` 的后台收尾任务，`shutdown_all` 并行收尾；[local.rs](../src-tauri/src/local.rs) 的 `Active` 持有会话读锁直到停止；[commands.rs](../src-tauri/src/commands.rs) 删除/删源先停回放再拿写锁。 | `active_replay_holds_the_session_read_lock` 通过；**Windows 实机播放 0:05 时删除整场，确认后视频文件与数据库行均删除、无占用错误**。 |
+
+#### 3.1.2 P1 修复后的剩余验证边界
+
+1. **P1-08 原生 HLS**：macOS WKWebView 实测支持 MSE，实际走 `hls.js`；无 MSE 的 Safari/旧 WebKit 环境仍需专项执行“2 秒分片先到、目标 90 秒”场景。
+2. **P1-01 长合并**：已用挂起 300 秒的假 FFmpeg 覆盖退出取消与子进程回收；尚未生成真实多小时、几十 GB 的大文件做磁盘吞吐计时。
+3. **P1-07 并发**：写锁已在命令入口生效；正常 UI 忙碌时会禁用按钮，未做双窗口/双客户端同时调用式压测。
+
 ---
 
 ### 3.2 P2 · 中危缺陷、竞态、性能与 i18n 问题（20 项）
@@ -194,6 +217,8 @@
 ---
 
 ## 5. 建议修复优先级路线图
+
+> **执行状态（2026-12-03 补记）**：第一批 P1-01/02/03/04/05/06/08/09 与第二批 P1-07/10 已在提交 `ad0751a` 中落地；剩余工作主要是 P2/P3。逐项结果见 §3.1.1 与 [226](226-P1问题确认修复与双平台验收.md)。
 
 1. **第一批（发布前必修 · 数据安全、退出卡死与核心播放）**：
    - **P1-01**：让 `sessions_merge` / `room_merge_sessions` / `finalize_retry` / `packet_counts` 响应关闭取消，并给 `drain_app_tasks` 等待 `media_commands.write()` 设有限超时；
