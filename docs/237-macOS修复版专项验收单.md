@@ -119,8 +119,8 @@ ffmpeg -nostdin -v error -xerror -err_detect explode -i "$FILE" \
 | --- | --- | --- |
 | M01 · D01 / CLEAN-009 | 在独立媒体根创建已知字节的 `.hivecast-burn-macqa.ass`、`.hivecast-copy-macqa`、`.record.post-abcdef12.mp4`、普通近名样本和含有哨兵的 `.hivecast-merge-01234567-89ab-4def-8123-456789abcdef` 目录，用 `touch -t 202001010000` 回拨文件和目录 mtime。另在合并已发布、待登记时保留该组素材，正常启动两次。单独完成一次合并以核对本任务暂存清理。 | 样本和未完成任务材料仍在、散列一致。合并完成后只清理对应任务的临时产物。若使用外置卷，重复一次并记录文件系统与挂载点。[Windows 证据](236-全量审查缺陷汇总与修复清单.md#batch-1-verification) |
 | M02 · D02 / BURN-006、MERGE-006、E2E-004 | 在隔离库为有 JSONL 弹幕的样本启动烧录。在 SQL 中仅对该场次设置 `BEFORE UPDATE OF burn_path` 故障触发器，条件为 `NEW.burn_path IS NOT NULL AND NEW.burn_state='done'`，用 `RAISE(ABORT,'macqa')` 阻止登记。再对有两段的另一合成场次，临时用 `BEFORE INSERT ON record_session` 中止合并登记。确认产物已写出且有回执后先移除触发器。对每个产物做等长改字节并保留 mtime，分别重启与从原位置重试；再放回原字节、改变 mtime 并重复。用各自独立的副本再试缺摘要旧回执与修改合并旁挂内容。 | 坏件拒绝自动登记，诊断明确，待登记证据保留。原件放回后只补登记一次，重启无重复，媒体能严格解码。烧录和合并的源片及旁挂散列一致，故障触发器已移除。[Windows 证据](236-全量审查缺陷汇总与修复清单.md#batch-1-verification) |
-| M03 · D04、D05 / POST-002、POST-005、CLEAN-001、CR-004 | 用 `POST-25.flv` 在剧院跳到约 12 秒，分别在播放和暂停时点转 MP4，用副本再测后处理失败后的重试。临时用仅作用于该场次的 `BEFORE UPDATE OF file_path` 触发器中止首次成品登记，然后清掉触发器，从原入口重试。对成功后的两个独立副本分别测试源已移走及源实际移入废纸篓。确认主片已成功登记、严格解码且有一份媒体备份后再执行仅删源。 | 转成后在原剧院、原位置和播放状态恢复。首次登记失败仍可看原片，重试只登记一份 MP4。仅删源后源封装按钮不可用，主片散列与可播放性保持。实际移走的分支核对废纸篓中对应测试文件及其散列。[Windows 证据](236-全量审查缺陷汇总与修复清单.md#batch-2-verification) |
-| M04 · D25 / OS-005、OS-006 | 在录制或合并活动期间分别按 Cmd+Q、点 Dock 的退出、点菜单栏图标的退出和关窗。先用关闭即退出设置，每个入口先取消，再确认；再试等待任务结束后自动退出。最后改为关窗到托盘，重跑关窗。 | 取消后同一场次及文件连续增长；确认或自动等待后任务先收尾，测试 PID 与所属 FFmpeg 释放；保留同 PID 的窗口、日志和输出片对照。托盘模式关窗继续录制，恢复窗口后状态正确。 |
+| M03 · D04、D05 / POST-002、POST-005、CLEAN-001、CR-004 | 用 `POST-25.flv` 在剧院跳到约 12 秒，分别在播放和暂停时点转 MP4。用仅作用于该场次的 `BEFORE UPDATE OF file_path` 触发器中止首次登记，清除触发器后从原入口重试。对已登记主片的两个独立备份分别测试源已移走、源仍在原路径。后一个分支在点击“仅删源文件”并确认前，核实合成源仍可读并记录 SHA-256，由 HIVECAST 完成搬移。 | 转成后在原剧院、原位置和播放状态恢复。首次登记失败仍可看原片，重试只登记一份 MP4。仅删源后源封装按钮不可用，主片散列与可播放性保持。源仍在原路径的分支核对搬移日志、原路径消失、废纸篓文件散列与源一致。[Windows 证据](236-全量审查缺陷汇总与修复清单.md#batch-2-verification) |
+| M04 · D25 / OS-005、OS-006 | 在录制或合并活动期间分别按 Cmd+Q、点 Dock 的退出、点菜单栏图标的退出和关窗。先用关闭即退出设置，各入口先取消，再确认。对菜单栏状态项用人工可见的菜单执行，记录实际入口。自动退出分支选择“任务完成后退出”，等待一次有限时长的合并或后处理自然完成，也可用正常停录收尾作对照。最后改为关窗到托盘，重跑关窗。 | 取消后同一场次及文件连续增长。自然收尾后检查应用 PID 与所属 FFmpeg 释放，成品可解码，并保留对应窗口、日志及 PID 证据。托盘模式关窗继续录制，恢复窗口后状态正确。 |
 | M05 · D26 / OS-001 | 把一份独立数据根指定为普通哨兵文件，另测不可写目录，终端记录退出码并比较启动前后 `~/Library/Logs/DiagnosticReports`。之后恢复合法测试根启动，再运行同根第二实例。 | 两个路径错误均可诊断并退出 1，哨兵内容不变，无新增崩溃报告或随后启动恢复框。合法根打开主窗，重复实例提示占用、退出 0，首实例仍能正常操作。 |
 | M06 · D27 / LIB-006 | 用 FFmpeg 9 打开 `TH-ZERO-S.mp4`、`TH-KNOWN.mp4`、`TH-SINGLE.h264` 对应录像库。首次生成后刷新、退出页面重进、关应用重启。 | 三个样本均有 968×548 可解码 JPEG，日志保留已知/未知时长与顺序抽帧分支的证据。缓存散列和 mtime 保持，原媒体保持字节一致。缓存目录中用 `ffprobe -v error -show_entries stream=width,height,pix_fmt` 检查 JPEG。 |
 | M07 · Mac D-05 / PLAY-003、PLAY-005 | 用 WKWebView 原生 HLS 从头播放 `LONG-210.mp4`。录屏拍下 177–185 秒及片尾，记录进度、画面时间码和暂停时长。再在播放态和暂停态各拖至 181 秒，核对非零偏移与窗口日志。按下方方法覆盖迟到可定位区间及 8 秒超时。 | 自然切窗及非零起播后，画面时间码与显示进度偏差不超过 1 秒；播到最后一帧。若播放器等不到可定位区间，到 8 秒分支后基于实际画面校准，暂停态也更新；换源后旧等待不修改新片。保留正常实机耗时和受控分支结果。 |
@@ -140,21 +140,29 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml -p hivecast --lib \
 
 ### M07 的 8 秒原生分支
 
-正式构建先跑自然定位。若本机始终立即得到可定位区间，用同一源码执行 `pnpm tauri build --debug --features tauri/devtools --bundles app`，打开调试 bundle 的 Web Inspector，在合成片测试页执行下段。脚本将本地视频对应用暴露的 `seekable` 临时置空。播放或暂停时立即拖到 181 秒，第一次在 4 秒恢复，另一次等 12 秒再恢复，分别记录画面与进度。每次试验结束刷新页面。将正式成品自然定位与调试 bundle 的故障注入分别记录。
+正式构建先跑自然定位。用同一源码执行 `pnpm tauri build --debug --features tauri/devtools --bundles app`，在调试 bundle 的剧院从头加载 `LONG-210.mp4`。保持首个 180 秒窗口，先在 Web Inspector 运行下段，再拖到 181 秒请求新窗口。脚本在新视频源的 `loadedmetadata` 到达时开始计时。用 4 秒与 12 秒各执行一次，并覆盖播放态与暂停态。换源清理分支在等待期间打开另一段录像，核对旧等待的到期时间过去后，进度仍属于当前录像。每次试验结束刷新页面。
+
+核对后端返回了新窗口、有正的窗口内偏移，确认播放器走原生 HLS。在 `Player.tsx` 的 `onLoaded`、`tryStart` 成功处和 8 秒回调分别记录时间、目标偏移与 `video.currentTime`。可用 Web Inspector 的日志断点，或仅在本地调试构建加日志。4 秒恢复时应定位到目标才起播。超时应从媒体实际位置继续，回写 `窗口起点 + currentTime`。单凭 `seekable.length=0` 或画面是否从 0 起播无法判定超时分支。正式成品自然定位与调试构建注入结果各自回填。
 
 ```js
-const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "seekable");
-Object.defineProperty(HTMLMediaElement.prototype, "seekable", {
-  configurable: true,
-  get() { return { length: 0 }; },
-});
-// 运行时将毫秒数改为 4000 或 12000，随后立即进行跨窗定位。
-setTimeout(() => {
-  Object.defineProperty(HTMLMediaElement.prototype, "seekable", descriptor);
-  document.querySelectorAll("video").forEach((video) => {
-    video.dispatchEvent(new Event("progress"));
-  });
-}, 12000);
+{
+  const holdMs = 12000; // 另一轮改为 4000
+  const holdNextVideo = ({ target: video }) => {
+    if (!(video instanceof HTMLVideoElement)) return;
+    document.removeEventListener("loadedmetadata", holdNextVideo, true);
+    Object.defineProperty(video, "seekable", {
+      configurable: true,
+      get: () => ({ length: 0 }),
+    });
+    console.info("QA empty seekable", performance.now(), video.currentTime);
+    setTimeout(() => {
+      delete video.seekable;
+      console.info("QA restored seekable", performance.now(), video.currentTime);
+      video.dispatchEvent(new Event("progress"));
+    }, holdMs);
+  };
+  document.addEventListener("loadedmetadata", holdNextVideo, true);
+}
 ```
 
 ## 4. 共享场景与原候选条件
@@ -165,9 +173,13 @@ setTimeout(() => {
 | M11 · D07、D08、D10 / 真实账号 | 用用户有权限的账号和两个隔离测试身份。关注导入时先在平台 A 发起加载或重试，再转平台 B，等待 A 返回后列表仍归 B，再实际导入选中的单个测试关注。B 站依次生成旧、新二维码，尝试让新票先登记或让旧票在取消后完成；最终只保留当前确认身份，重启一致。换号时同平台发起一次在途开录，并保持另一平台录制。确认新开录所用档位来自当前身份，另一平台场次与 FFmpeg 保持且录像可解码。账号昵称、二维码、Cookie 与流地址均脱敏；无账号或未出现竞态就在该行记录原因。 |
 | M12 · DAN-005 / 抖音游客聊天 | 先确认房间在播，使用测试房主持人或已授权的独立官方端在 60 秒内发送易辨识测试消息。同时在无 Cookie 的 HIVECAST 游客档案打开房间，观察浮层与录制弹幕，记录两端 UTC 时间和仅含测试消息的证据。收到协议帧但没有聊天时，另用同一时间段两个官方端核对测试消息是否公开可见。若测试消息在官方同权限游客端可见而 HIVECAST 未收到，判失败并归档脱敏的协议方法、计数和时间。无对照消息时记“条件未出现”。 |
 | M13 · D11–D21、D29 / 组件及设置 | 连续切页后确认无过期监听、无旧快照覆盖。对隔离任务库造 200 条后一次增 250 条、查到 A 后令全文索引不可查再切词 B。核对事件 450 条、旧结果退出、CSV 仅当前词、索引回退及恢复后回填。用 25 小时前失败与新的成功对照窗口内失败，全局、平台、房间及交集只统计范围内的失败。连续改文件名模板，用英文 `SC` 搜索定位。设错误 FFmpeg 后保留有效值，恢复后试成品开录。普通和紧凑三、四栏测等宽、拖拽、复位，默认相邻列宽差至多 1 px。 |
-| M14 · D22、D23、D28 与 Mac D-06 | 本地运行 `node --test scripts/ci/release-regression.test.mjs` 和 `pnpm check:docs`，再执行真实 FFmpeg 的 `stream::demo::tests::demo_cache_recovers_missing_init_file`（`cargo test --lib` 加 `-- --ignored --exact`）。记录缓存复用、初始化片再生成及测试结果。托管发布与门禁登记实际测试渠道和所用包的散列。 |
+| M14 · D22、D23、D28 与 Mac D-06 | 本地运行 `node --test scripts/ci/release-regression.test.mjs`、`pnpm check:docs` 及真实 FFmpeg 的 `stream::demo::tests::demo_cache_recovers_missing_init_file`。候选包用 `prerelease=true`、`publish=false`、`sign_macos=false` 运行 GitHub Actions。下载同一运行的 arm64 DMG、Windows x64 Setup 和便携 ZIP，复算三份 SHA-256，记录运行编号与候选 SHA。 |
 | M15 · D31 / WATCH-005 | 单看 A，再在监控勾选 A、B 的左右布局，两格播放后切任务再返回，期间两房均在录制。重复快速和普通折返。离页时两套观看资源释放，返回两个新槽按原顺序起播，并行录制保持原场次且严格解码。保存切页前、返回后和落盘记录。 |
 | M16 · 发行与环境 | 对 [原 Mac 245 项记录](234-macOS手工全功能验收单.md)仍受条件限制的分支，使用实际提供的安装包、历史档案、APFS/外置卷、第二屏和真实账号。逐项补原编号，重点记录 DIST-008/009、OS-007/008、E2E-007/008；对不具备的架构、有效账号、签名渠道、外置卷及双屏写明当轮设备条件。 |
+
+M13 运行期故障请在已确认只有合成事件的隔离库中验证。应用开着时先搜词 A，再只移除 `task_event_fts`，保留同步触发器。切到词 B 后应由 LIKE 返回当前结果，实际导出 CSV 核对命中范围。再触发一条新任务事件并确认可搜索。另用干净副本让写入先遇到索引故障。重启后检查新旧事件均已回填。基础事件表本身不可用时应报告错误。
+
+M16 的正式产物验收使用 M14 下载的 arm64 DMG。在 Apple Silicon Mac 上核对 `hdiutil verify`、`lipo -archs`（应为 `arm64`）、包散列、安装及首次打开提示。按当前分发策略记录实际签名与 Gatekeeper 行为。
 
 ## 5. 结果回填
 

@@ -4224,6 +4224,35 @@ mod tests {
     }
 
     #[test]
+    fn csv_export_retries_with_the_current_query_when_fts_disappears() {
+        let folder = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&folder.path().join("hivecast.db")).unwrap();
+        db.exec_batch_for_test(
+            "INSERT INTO task_event (task_id, kind, stage, state, message, at)
+             VALUES ('phase:a', 'post', 'thumbnail', 'failed', 'alpha only', 10),
+                    ('phase:b', 'post', 'thumbnail', 'failed', 'beta current', 11),
+                    ('phase:c', 'post', 'thumbnail', 'done', 'beta completed', 12);
+             DROP TABLE task_event_fts;",
+        )
+        .unwrap();
+        let target = folder.path().join("events.csv");
+        let result = write_task_events_csv(
+            &db,
+            target.to_str().unwrap().into(),
+            Some("beta".into()),
+            Some(true),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!((result.written, result.total), (1, 1));
+        let csv = std::fs::read_to_string(target).unwrap();
+        assert_eq!(csv.lines().count(), 2);
+        assert!(csv.contains("beta current"));
+        assert!(!csv.contains("alpha only") && !csv.contains("beta completed"));
+    }
+
+    #[test]
     fn csv_export_uses_readable_labels_and_blocks_formulas() {
         assert_eq!(csv_stage(None, "merging"), "合并");
         assert_eq!(csv_stage(None, "postprocessing"), "后处理");

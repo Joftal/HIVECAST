@@ -301,7 +301,7 @@ pub struct Db {
     media_locks: Mutex<HashMap<String, std::sync::Weak<tokio::sync::RwLock<()>>>>,
     /// 凭据列的加解密器；密钥文件与库文件同目录。
     secret: crate::secret::Secret,
-    /// FTS 回填是否成功；失败时检索退回 LIKE，不能让全文索引缺失变成 0 条结果。
+    /// 当前进程是否可使用 FTS。启动检查或运行中探测失败时，检索退回 LIKE。
     fts_ready: std::sync::atomic::AtomicBool,
 }
 
@@ -365,7 +365,7 @@ impl Db {
             }
             Err(err) => {
                 tracing::warn!(error = %err, "初始化任务事件全文索引失败，检索将回退 LIKE");
-                if let Err(err) = db.disable_task_event_fts() {
+                if let Err(err) = Self::disable_task_event_fts(&mut db.lock()) {
                     tracing::warn!(error = %err, "停用任务事件全文索引触发器失败");
                 }
                 false
@@ -2240,24 +2240,43 @@ impl Db {
         Ok(count)
     }
 
-    fn disable_task_event_fts(&self) -> Result<(), AppError> {
-        let mut conn = self.lock();
-        let tx = conn.transaction().map_err(db_err)?;
+    fn disable_task_event_fts(conn: &mut Connection) -> rusqlite::Result<()> {
+        let tx = conn.transaction()?;
         // 旧库可能留下触发器；停用后增删改事件也能继续使用普通表。
         tx.execute_batch(
             "DROP TRIGGER IF EXISTS task_event_fts_ai;
              DROP TRIGGER IF EXISTS task_event_fts_ad;
              DROP TRIGGER IF EXISTS task_event_fts_au;
              DELETE FROM app_setting WHERE key = 'db.task_event_fts_v1';",
-        )
-        .map_err(db_err)?;
-        tx.commit().map_err(db_err)
+        )?;
+        tx.commit()
+    }
+
+    fn with_task_event_index<T>(
+        &self,
+        operation: impl Fn(&mut Connection, bool) -> rusqlite::Result<T>,
+    ) -> Result<T, AppError> {
+        let mut conn = self.lock();
+        let ready = self.fts_ready.load(std::sync::atomic::Ordering::Relaxed);
+        match operation(&mut conn, ready) {
+            Err(err) if task_event_index_error(&err) => {
+                // 索引与基础事件表分开保留。清除回填标记后，下次正常启动可从事件表重建。
+                self.fts_ready
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                tracing::warn!(error = %err, "运行中的任务事件全文索引不可用，检索将回退 LIKE");
+                if let Err(err) = Self::disable_task_event_fts(&mut conn) {
+                    tracing::warn!(error = %err, "停用任务事件全文索引触发器失败");
+                }
+                operation(&mut conn, false).map_err(db_err)
+            }
+            result => result.map_err(db_err),
+        }
     }
 
     /// 追加一条阶段事件。id 由 SQLite 自增，传入值会被忽略。
     pub fn task_event(&self, event: &hivecast_ipc::TaskEvent) -> Result<(), AppError> {
-        self.lock()
-            .execute(
+        self.with_task_event_index(|conn, _| {
+            conn.execute(
                 "INSERT INTO task_event (task_id, run_id, kind, stage, state, percent, message, at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
@@ -2270,9 +2289,9 @@ impl Db {
                     event.message,
                     event.at,
                 ],
-            )
-            .map_err(db_err)?;
-        Ok(())
+            )?;
+            Ok(())
+        })
     }
 
     /// 把 session id 或 group id 解析成同一场录制的所有片段 id。
@@ -2318,6 +2337,28 @@ impl Db {
         limit: usize,
     ) -> Result<hivecast_ipc::TaskEventSearch, AppError> {
         let query = query.trim();
+        // trigram 索引至少 3 个字符；短词与纯标点直接走 LIKE 和阶段/状态标签。
+        let can_use_fts = query.chars().count() >= 3 && query.chars().any(char::is_alphanumeric);
+        self.with_task_event_index(|conn, ready| {
+            Self::query_task_events(
+                conn,
+                query,
+                only_failed,
+                platform,
+                limit,
+                ready && can_use_fts,
+            )
+        })
+    }
+
+    fn query_task_events(
+        conn: &Connection,
+        query: &str,
+        only_failed: bool,
+        platform: Option<&str>,
+        limit: usize,
+        use_fts: bool,
+    ) -> rusqlite::Result<hivecast_ipc::TaskEventSearch> {
         let pattern = like_pattern(query);
         let has_query = i64::from(!query.is_empty());
         let only_failed = i64::from(only_failed);
@@ -2331,11 +2372,6 @@ impl Db {
         // 阶段/状态先按中英文标签映射回内部枚举，用 IN 走索引；消息等自由文本才进 FTS。
         let stage_values = crate::labels::matching_stages(query);
         let state_values = crate::labels::matching_states(query);
-        // trigram 索引至少 3 个字符；1–2 字符仍走 message LIKE，但阶段/状态
-        // 已经由 IN 命中，不会每次都对整张表做无索引扫描。
-        let use_fts = self.fts_ready.load(std::sync::atomic::Ordering::Relaxed)
-            && query.chars().count() >= 3
-            && query.chars().any(|ch| ch.is_alphanumeric());
         let mut clauses = vec!["?2 = 0".to_string()];
         if use_fts {
             clauses.push(
@@ -2387,14 +2423,11 @@ impl Db {
                 query.replace('"', "\"\"")
             )));
         }
-        let conn = self.lock();
-        let total: i64 = conn
-            .query_row(
-                &format!("SELECT COUNT(*) {from} {filter}"),
-                rusqlite::params_from_iter(args.iter()),
-                |row| row.get(0),
-            )
-            .map_err(db_err)?;
+        let total: i64 = conn.query_row(
+            &format!("SELECT COUNT(*) {from} {filter}"),
+            rusqlite::params_from_iter(args.iter()),
+            |row| row.get(0),
+        )?;
         let sql = format!(
             "SELECT e.id, e.task_id, e.run_id, e.kind, e.stage, e.state, e.percent, e.message, e.at,
                     s.id, s.group_id, COALESCE(s.room_id, th.room_id),
@@ -2405,33 +2438,28 @@ impl Db {
         );
         let mut hit_args = args;
         hit_args.push(SqlValue::Integer(limit as i64));
-        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
-        let rows = stmt
-            .query_map(rusqlite::params_from_iter(hit_args.iter()), |row| {
-                Ok(hivecast_ipc::TaskEventHit {
-                    id: row.get(0)?,
-                    task_id: row.get(1)?,
-                    run_id: row.get(2)?,
-                    kind: row.get(3)?,
-                    stage: row.get(4)?,
-                    state: row.get(5)?,
-                    percent: row.get(6)?,
-                    message: row.get(7)?,
-                    at: row.get(8)?,
-                    session_id: row.get(9)?,
-                    group_id: row.get(10)?,
-                    room_id: row.get(11)?,
-                    room_key: row.get(12)?,
-                    platform: row.get(13)?,
-                    host_name: row.get(14)?,
-                    room_title: row.get(15)?,
-                })
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(hit_args.iter()), |row| {
+            Ok(hivecast_ipc::TaskEventHit {
+                id: row.get(0)?,
+                task_id: row.get(1)?,
+                run_id: row.get(2)?,
+                kind: row.get(3)?,
+                stage: row.get(4)?,
+                state: row.get(5)?,
+                percent: row.get(6)?,
+                message: row.get(7)?,
+                at: row.get(8)?,
+                session_id: row.get(9)?,
+                group_id: row.get(10)?,
+                room_id: row.get(11)?,
+                room_key: row.get(12)?,
+                platform: row.get(13)?,
+                host_name: row.get(14)?,
+                room_title: row.get(15)?,
             })
-            .map_err(db_err)?;
-        let mut hits = Vec::new();
-        for row in rows {
-            hits.push(row.map_err(db_err)?);
-        }
+        })?;
+        let hits = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(hivecast_ipc::TaskEventSearch { total, hits })
     }
 
@@ -2565,16 +2593,26 @@ impl Db {
         max_history: usize,
         max_events: usize,
     ) -> Result<PrunedTaskData, AppError> {
-        let mut conn = self.lock();
-        let tx = conn.transaction().map_err(db_err)?;
+        self.with_task_event_index(|conn, _| {
+            Self::prune_task_data_in(conn, cutoff, keep_recent, max_history, max_events)
+        })
+    }
+
+    fn prune_task_data_in(
+        conn: &mut Connection,
+        cutoff: i64,
+        keep_recent: usize,
+        max_history: usize,
+        max_events: usize,
+    ) -> rusqlite::Result<PrunedTaskData> {
+        let tx = conn.transaction()?;
         let keep_recent = keep_recent.max(1) as i64;
         let max_history = max_history.max(1) as i64;
         let max_events = max_events.max(1) as i64;
         let mut pruned = PrunedTaskData::default();
 
-        pruned.history += tx
-            .execute(
-                "DELETE FROM task_history
+        pruned.history += tx.execute(
+            "DELETE FROM task_history
                   WHERE state NOT IN ('running', 'queued')
                     AND COALESCE(finished_at, started_at) < ?1
                     AND id NOT IN (
@@ -2583,12 +2621,10 @@ impl Db {
                          ORDER BY COALESCE(finished_at, started_at) DESC, id DESC
                          LIMIT ?2
                     )",
-                params![cutoff, keep_recent],
-            )
-            .map_err(db_err)?;
-        pruned.history += tx
-            .execute(
-                "DELETE FROM task_history
+            params![cutoff, keep_recent],
+        )?;
+        pruned.history += tx.execute(
+            "DELETE FROM task_history
                   WHERE state NOT IN ('running', 'queued')
                     AND id NOT IN (
                         SELECT id FROM task_history
@@ -2596,34 +2632,27 @@ impl Db {
                          ORDER BY COALESCE(finished_at, started_at) DESC, id DESC
                          LIMIT ?1
                     )",
-                params![max_history],
-            )
-            .map_err(db_err)?;
-        pruned.events += tx
-            .execute(
-                // phase:* 是 Run 的阶段事件（缩略图、收尾等），按设计只挂在
-                // run_id 上、不写 task_history；不能当成孤儿事件删掉，否则每次
-                // 收尾都会把刚写入的时间线清空。真正孤儿的 phase 事件由下面的
-                // 时间窗口兜底。
-                "DELETE FROM task_event
+            params![max_history],
+        )?;
+        pruned.events += tx.execute(
+            // phase:* 是 Run 的阶段事件（缩略图、收尾等），按设计只挂在
+            // run_id 上、不写 task_history；不能当成孤儿事件删掉，否则每次
+            // 收尾都会把刚写入的时间线清空。真正孤儿的 phase 事件由下面的
+            // 时间窗口兜底。
+            "DELETE FROM task_event
                   WHERE task_id NOT IN (SELECT id FROM task_history)
                     AND task_id NOT LIKE 'phase:%'",
-                [],
-            )
-            .map_err(db_err)?;
-        pruned.events += tx
-            .execute("DELETE FROM task_event WHERE at < ?1", params![cutoff])
-            .map_err(db_err)?;
-        pruned.events += tx
-            .execute(
-                "DELETE FROM task_event
+            [],
+        )?;
+        pruned.events += tx.execute("DELETE FROM task_event WHERE at < ?1", params![cutoff])?;
+        pruned.events += tx.execute(
+            "DELETE FROM task_event
                   WHERE id NOT IN (
                       SELECT id FROM task_event ORDER BY at DESC, id DESC LIMIT ?1
                   )",
-                params![max_events],
-            )
-            .map_err(db_err)?;
-        tx.commit().map_err(db_err)?;
+            params![max_events],
+        )?;
+        tx.commit()?;
         Ok(pruned)
     }
 
@@ -3796,6 +3825,32 @@ fn enum_in_clause(column: &str, values: &[&str]) -> Option<String> {
         .collect::<Vec<_>>()
         .join(",");
     Some(format!("{column} IN ({list})"))
+}
+
+fn task_event_index_error(err: &rusqlite::Error) -> bool {
+    let (code, message) = match err {
+        rusqlite::Error::SqliteFailure(code, message) => (code, message.as_deref().unwrap_or("")),
+        rusqlite::Error::SqlInputError { error, msg, .. } => (error, msg.as_str()),
+        _ => return false,
+    };
+    if code.extended_code == rusqlite::ffi::SQLITE_CORRUPT_VTAB {
+        return true;
+    }
+    // SQLite 对缺表、同名非 FTS 表等故障返回普通 SQLITE_ERROR。只匹配该索引
+    // 的诊断，避免把基础事件表缺失、数据库锁或磁盘错误当成索引降级。
+    if code.extended_code != rusqlite::ffi::SQLITE_ERROR {
+        return false;
+    }
+    if let Some(table) = message.strip_prefix("no such table: ") {
+        let table = table.strip_prefix("main.").unwrap_or(table);
+        return table == "task_event_fts" || table.starts_with("task_event_fts_");
+    }
+    matches!(
+        message,
+        "no such column: task_event_fts"
+            | "table task_event_fts has no column named body"
+            | "no such module: fts5"
+    )
 }
 
 fn db_err(err: rusqlite::Error) -> AppError {
@@ -5422,6 +5477,114 @@ mod tests {
                 .total,
             1
         );
+    }
+
+    #[test]
+    fn task_event_search_recovers_from_a_missing_index_without_restart() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("hivecast.db");
+        let db = Db::open(&path).unwrap();
+        let mut event = hivecast_ipc::TaskEvent {
+            id: 0,
+            task_id: "phase:recovery".into(),
+            run_id: Some("session:recovery".into()),
+            kind: "post".into(),
+            stage: "thumbnail".into(),
+            state: "failed".into(),
+            percent: 0,
+            message: Some("before index outage".into()),
+            at: 10,
+        };
+        db.task_event(&event).unwrap();
+        let before = db
+            .task_event_search("index outage", true, None, 10)
+            .unwrap();
+        assert_eq!(before.total, 1);
+
+        // 保留三个触发器，检索降级也要解除它们对后续事件写入的影响。
+        db.exec_batch_for_test("DROP TABLE task_event_fts").unwrap();
+        let fallback = db
+            .task_event_search("index outage", true, None, 10)
+            .unwrap();
+        assert_eq!(fallback.total, 1);
+        assert_eq!(fallback.hits[0].id, before.hits[0].id);
+        assert!(!db.fts_ready.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(db.get_setting("db.task_event_fts_v1").unwrap(), None);
+
+        event.message = Some("after index outage".into());
+        event.at = 11;
+        db.task_event(&event).unwrap();
+        let fallback = db.task_event_search("index outage", true, None, 1).unwrap();
+        assert_eq!(fallback.total, 2);
+        assert_eq!(
+            fallback.hits[0].message.as_deref(),
+            Some("after index outage")
+        );
+        drop(db);
+
+        let db = Db::open(&path).unwrap();
+        assert!(db.fts_ready.load(std::sync::atomic::Ordering::Relaxed));
+        let restored = db
+            .task_event_search("index outage", true, None, 10)
+            .unwrap();
+        assert_eq!(restored.total, 2);
+        assert_eq!(restored.hits[1].id, before.hits[0].id);
+    }
+
+    #[test]
+    fn task_event_writes_recover_when_the_index_fails_before_any_search() {
+        let folder = tempfile::tempdir().unwrap();
+        let db = Db::open(&folder.path().join("hivecast.db")).unwrap();
+        let event = hivecast_ipc::TaskEvent {
+            id: 0,
+            task_id: "phase:retry".into(),
+            run_id: Some("session:retry".into()),
+            kind: "post".into(),
+            stage: "thumbnail".into(),
+            state: "done".into(),
+            percent: 100,
+            message: Some("runtime index retry".into()),
+            at: 10,
+        };
+        db.exec_batch_for_test(
+            "CREATE TRIGGER reject_event BEFORE INSERT ON task_event BEGIN
+                 SELECT RAISE(ABORT, 'event constraint');
+             END;",
+        )
+        .unwrap();
+        assert!(db.task_event(&event).is_err());
+        assert!(db.fts_ready.load(std::sync::atomic::Ordering::Relaxed));
+        db.exec_batch_for_test(
+            "DROP TRIGGER reject_event;
+             DROP TABLE task_event_fts;
+             CREATE TABLE task_event_fts (unrelated TEXT);",
+        )
+        .unwrap();
+        db.task_event(&event).unwrap();
+        assert!(!db.fts_ready.load(std::sync::atomic::Ordering::Relaxed));
+        let result = db
+            .task_event_search("index retry", false, None, 10)
+            .unwrap();
+        assert_eq!(result.total, 1);
+        assert_eq!(result.hits[0].message.as_deref(), event.message.as_deref());
+    }
+
+    #[test]
+    fn task_event_pruning_retries_the_transaction_after_index_failure() {
+        let folder = tempfile::tempdir().unwrap();
+        let db = Db::open(&folder.path().join("hivecast.db")).unwrap();
+        db.exec_batch_for_test(
+            "INSERT INTO task_event (task_id, kind, stage, state, percent, message, at)
+             VALUES ('phase:old', 'post', 'thumbnail', 'done', 100, 'old event', 10),
+                    ('phase:new', 'post', 'thumbnail', 'done', 100, 'new event', 30);
+             DROP TABLE task_event_fts;",
+        )
+        .unwrap();
+        let pruned = db.prune_task_data(20, 2, 2, 2).unwrap();
+        assert_eq!(pruned.events, 1);
+        let remaining = db.task_event_search("event", false, None, 10).unwrap();
+        assert_eq!(remaining.total, 1);
+        assert_eq!(remaining.hits[0].message.as_deref(), Some("new event"));
     }
 
     #[test]

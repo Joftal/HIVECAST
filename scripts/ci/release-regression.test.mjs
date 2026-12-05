@@ -104,7 +104,8 @@ test("generated release notes lead with categorized commits and feed cleanly int
   assert.match(body, /### 🔧 工程与维护/);
   assert.match(body, /\*\*installer\*\*：浏览目录自动补齐 HIVECAST/);
   assert.match(body, /compare\/v1\.0\.0\.\.\.v1\.0\.1/);
-  assert.match(body, /HIVECAST-v1\.0\.1-macOS-universal\.dmg/);
+  assert.match(body, /macOS（Apple Silicon \/ arm64）/);
+  assert.match(body, /HIVECAST-v1\.0\.1-macOS-arm64\.dmg/);
   assert.doesNotMatch(body, /当前版本请从发布页手动更新/);
 
   const { latest, elements } = generate(t, [
@@ -113,7 +114,7 @@ test("generated release notes lead with categorized commits and feed cleanly int
       prerelease: false,
       body,
       assets: [
-        { name: "HIVECAST-v1.0.1-macOS-universal.dmg", size: 30 * 1024 * 1024, browser_download_url: "https://example.invalid/universal.dmg" },
+        { name: "HIVECAST-v1.0.1-macOS-arm64.dmg", size: 16 * 1024 * 1024, browser_download_url: "https://example.invalid/arm64.dmg" },
         { name: "HIVECAST-v1.0.1-Windows-x64-setup.exe", size: 15 * 1024 * 1024, browser_download_url: "https://example.invalid/setup.exe" },
         { name: "HIVECAST-v1.0.1-Windows-x64-portable.zip", size: 14 * 1024 * 1024, browser_download_url: "https://example.invalid/portable.zip" },
       ],
@@ -123,13 +124,13 @@ test("generated release notes lead with categorized commits and feed cleanly int
       prerelease: false,
       body: "## 更新内容\n### ✨ 新增功能\n- 首个正式版",
       assets: [
-        { name: "HIVECAST-v1.0.0-macOS-arm64.dmg", size: 16 * 1024 * 1024, browser_download_url: "https://example.invalid/arm64.dmg" },
+        { name: "HIVECAST-v1.0.0-macOS-universal.dmg", size: 30 * 1024 * 1024, browser_download_url: "https://example.invalid/universal.dmg" },
       ],
     },
   ]);
   assert.equal(latest.version, "1.0.1");
-  assert.match(elements.get("spotlight").innerHTML, /macOS 通用版/);
-  assert.match(elements.get("timeline").innerHTML, /macOS Apple Silicon/);
+  assert.match(elements.get("spotlight").innerHTML, /macOS Apple Silicon/);
+  assert.match(elements.get("timeline").innerHTML, /macOS 通用版/);
   assert.deepEqual(latest.notes, [
     { kind: "feat", text: "Windows 采用安装目录优先布局" },
     { kind: "fix", text: "installer：浏览目录自动补齐 HIVECAST" },
