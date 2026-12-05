@@ -1,6 +1,6 @@
 # 995842c macOS 全功能验收证据摘要
 
-本文件是 [234 验收单](../234-macOS手工全功能验收单.md) 的配套材料。原始日志与截图位于本机临时 QA 根：
+本目录归档了 8 张截图及[脱敏日志摘录](defect-log-excerpts.txt)。逐项结果见 [234 macOS 验收单](../../234-macOS手工全功能验收单.md)，双端发布结论见 [233 最终测试报告](../../233-候选版本全功能测试结果与缺陷.md)。原始日志与截图位于 Mac 测试机的临时 QA 根。
 
 ```text
 /private/var/folders/0g/ts3ggjj159s53c2mt4wfxfvm0000gn/T/opencode/hivecast-234/
