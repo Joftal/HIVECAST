@@ -148,8 +148,12 @@ impl AppState {
         if count > 0 {
             tracing::info!(count, "收尾上次异常退出的录制记录");
         }
-        if let Err(err) = db.recover_published_burns() {
-            tracing::warn!(%err, "恢复烧录成品登记失败");
+        let burn_db = db.clone();
+        match tauri::async_runtime::spawn_blocking(move || burn_db.recover_published_burns()).await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!(%err, "恢复烧录成品登记失败"),
+            Err(err) => tracing::warn!(%err, "恢复烧录成品登记任务失败"),
         }
         // 启动时清一次：长期不录制时录制收尾不会触发，磁盘只涨不降。
         crate::retention::enforce_from_settings(&db);
@@ -262,13 +266,6 @@ impl AppState {
             }
             media_fallback = Some((configured, settings.media_root.clone()));
         }
-
-        // 崩溃/强杀可能留下烧录临时 ASS 或后处理临时 MP4；启动时清掉超龄隐藏文件。
-        // NAS/大目录扫盘不能挡住主窗口：放后台 blocking 线程异步清理。
-        let stale_root = std::path::PathBuf::from(&settings.media_root);
-        drop(tauri::async_runtime::spawn_blocking(move || {
-            crate::post::cleanup_stale_temp_files(&stale_root);
-        }));
 
         // 日志目录在设置加载后应用；不可用时保留用户设置、回落到平台默认目录，
         // 并把「设置里写的」与「实际写的」留给 lib.rs 通知。

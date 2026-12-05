@@ -12,25 +12,32 @@
 //! 同目录改名仍然是原子的，不会暴露半个文件；并发创建目标的窗口由调用方
 //! 的命名锁收紧，最坏情况也只是返回 `AlreadyExists` 让上层换名重试。
 
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
-use std::time::{Duration, SystemTime};
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use sha2::{Digest, Sha256};
 use tempfile::{NamedTempFile, PathPersistError, TempPath};
 
-/// 跨盘复制到 exFAT/FAT/SMB 后，mtime 常被截断到 1–2 秒精度。
-/// 登记单比较不能再用严格相等，否则内容完全相同的成品会被判定为“已改变”。
-pub(crate) const TIMESTAMP_TOLERANCE: Duration = Duration::from_secs(2);
-
-pub(crate) fn timestamps_match(
-    actual: SystemTime,
-    expected: SystemTime,
-    tolerance: Duration,
-) -> bool {
-    actual
-        .duration_since(expected)
-        .or_else(|_| expected.duration_since(actual))
-        .is_ok_and(|diff| diff <= tolerance)
+/// 只接受普通文件，流式计算摘要，避免将整段录像载入内存。
+pub(crate) fn file_sha256(path: &Path) -> io::Result<String> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular file",
+        ));
+    }
+    let mut file = std::fs::File::open(path)?;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; 128 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    Ok(STANDARD.encode(digest.finalize()))
 }
 
 /// `persist_noclobber` 是否因为文件系统不支持原子无覆盖改名而失败。
@@ -128,26 +135,6 @@ pub(crate) fn persist_named_noclobber(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn timestamps_allow_cross_volume_rounding() {
-        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        assert!(timestamps_match(
-            base + Duration::from_millis(1_500),
-            base,
-            TIMESTAMP_TOLERANCE
-        ));
-        assert!(timestamps_match(
-            base,
-            base + Duration::from_millis(1_900),
-            TIMESTAMP_TOLERANCE
-        ));
-        assert!(!timestamps_match(
-            base + Duration::from_secs(5),
-            base,
-            TIMESTAMP_TOLERANCE
-        ));
-    }
 
     #[test]
     fn wrapper_still_refuses_to_overwrite() {

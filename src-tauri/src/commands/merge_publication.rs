@@ -184,17 +184,19 @@ pub(super) fn prepare(dir: &Path) -> Result<PathBuf, AppError> {
 pub(super) struct Sidecar {
     ext: String,
     size: u64,
-    modified: std::time::SystemTime,
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 pub(super) fn sidecars(staged: &Path) -> Result<Vec<Sidecar>, AppError> {
     let mut result = Vec::new();
     for ext in &EXTENSIONS[2..] {
-        match staged.with_extension(ext).symlink_metadata() {
+        let path = staged.with_extension(ext);
+        match path.symlink_metadata() {
             Ok(meta) if meta.is_file() => result.push(Sidecar {
                 ext: ext.to_string(),
                 size: meta.len(),
-                modified: meta.modified()?,
+                sha256: Some(crate::fsutil::file_sha256(&path)?),
             }),
             Ok(_) => {
                 return Err(AppError::Path(
@@ -218,43 +220,43 @@ fn basename(path: &str) -> Result<&Path, AppError> {
     }
 }
 
-fn publish_one(
+/// Verify the exact bytes at the current location before publishing or registering.
+/// Returns true if this asset still needs to be published from its workspace.
+fn verify_asset(
     staged: &Path,
     dest: &Path,
     size: u64,
-    modified: std::time::SystemTime,
-) -> Result<(), AppError> {
-    let same_timestamp = |meta: &std::fs::Metadata| {
-        meta.modified().is_ok_and(|actual| {
-            crate::fsutil::timestamps_match(actual, modified, crate::fsutil::TIMESTAMP_TOLERANCE)
-        })
+    sha256: Option<&str>,
+) -> Result<bool, AppError> {
+    let (path, meta) = match staged.symlink_metadata() {
+        Ok(meta) => (staged, meta),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+            dest,
+            dest.symlink_metadata()
+                .map_err(|e| AppError::from_io(e, dest))?,
+        ),
+        Err(e) => return Err(AppError::from_io(e, staged)),
     };
-    match std::fs::symlink_metadata(staged) {
-        Ok(meta) if meta.is_file() && meta.len() == size && same_timestamp(&meta) => {
-            // The checkpoint owns this file. It must survive *every* failed publication,
-            // including Windows denying the attribute change used by TempPath::keep.
-            let mut temp = tempfile::TempPath::try_from_path(staged)?;
-            temp.disable_cleanup(true);
-            crate::fsutil::persist_noclobber(temp, dest)
-                .map_err(|e| AppError::from_io(e.error, dest))?;
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-        _ => {
-            return Err(AppError::User(format!(
-                "合并暂存文件已改变：{}",
-                staged.display()
-            )))
-        }
-    }
-    let meta = std::fs::symlink_metadata(dest).map_err(|e| AppError::from_io(e, dest))?;
-    if !meta.is_file() || meta.len() != size || !same_timestamp(&meta) {
+    let Some(digest) = sha256 else {
         return Err(AppError::User(format!(
-            "待登记成品已改变，请核对文件：{}",
-            dest.display()
+            "旧合并登记单缺少内容校验值，请保留文件备份并移走后重试：{}",
+            path.display()
+        )));
+    };
+    if !meta.is_file() || meta.len() != size || crate::fsutil::file_sha256(path)? != digest {
+        return Err(AppError::User(format!(
+            "待登记的合并文件内容已改变，请核对文件：{}",
+            path.display()
         )));
     }
-    Ok(())
+    Ok(path == staged)
+}
+
+fn publish_staged(staged: &Path, dest: &Path) -> Result<(), AppError> {
+    // Keep the checkpoint's file when publication fails.
+    let mut temp = tempfile::TempPath::try_from_path(staged)?;
+    temp.disable_cleanup(true);
+    crate::fsutil::persist_noclobber(temp, dest).map_err(|e| AppError::from_io(e.error, dest))
 }
 
 /// Commit the ready receipt before exposing any file. A retry can finish an interrupted rename
@@ -266,36 +268,48 @@ pub(super) fn publish(
 ) -> Result<(), AppError> {
     let dir = work_dir(parent, &pending.session.id)?;
     let staged = dir.join("out.mp4");
-    let _names = crate::filename::lock_recording_names();
-    if staged.try_exists()? {
-        let target = postprocess::available_merge_output(
-            parent,
-            &crate::clock::format_now_local("%Y%m%d-%H%M%S"),
-        )?;
-        pending.result.path = target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| AppError::Path(target.display().to_string()))?
-            .to_owned();
-        write_journal(receipt, pending)?;
-    }
-    let target = parent.join(basename(&pending.result.path)?);
-    publish_one(
+    let mut target = parent.join(basename(&pending.result.path)?);
+    let video_staged = verify_asset(
         &staged,
         &target,
         pending.result.size as u64,
-        pending.modified,
+        pending.sha256.as_deref(),
     )?;
+    let mut staged_sidecars = Vec::new();
     for asset in &pending.sidecars {
         if !EXTENSIONS[2..].contains(&asset.ext.as_str()) {
             return Err(AppError::Path(asset.ext.clone()));
         }
-        publish_one(
-            &staged.with_extension(&asset.ext),
+        let path = staged.with_extension(&asset.ext);
+        if verify_asset(
+            &path,
             &target.with_extension(&asset.ext),
             asset.size,
-            asset.modified,
-        )?;
+            asset.sha256.as_deref(),
+        )? {
+            staged_sidecars.push((&asset.ext, path));
+        } else if video_staged {
+            return Err(AppError::Path(path.display().to_string()));
+        }
+    }
+    if video_staged || !staged_sidecars.is_empty() {
+        let _names = crate::filename::lock_recording_names();
+        if video_staged {
+            target = postprocess::available_merge_output(
+                parent,
+                &crate::clock::format_now_local("%Y%m%d-%H%M%S"),
+            )?;
+            pending.result.path = target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| AppError::Path(target.display().to_string()))?
+                .to_owned();
+            write_journal(receipt, pending)?;
+            publish_staged(&staged, &target)?;
+        }
+        for (ext, path) in staged_sidecars {
+            publish_staged(&path, &target.with_extension(ext))?;
+        }
     }
     #[cfg(unix)]
     std::fs::File::open(parent)?.sync_all()?;

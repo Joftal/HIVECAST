@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use hivecast_ipc::{BurnOptions, PostProgress, Settings, TrashInfo};
 use serde::{Deserialize, Serialize};
@@ -184,6 +184,13 @@ struct Ctx {
     app: Option<AppHandle>,
     jobs: Option<Arc<crate::jobs::Jobs>>,
     db: Option<Arc<crate::db::Db>>,
+    manual: Option<ManualPost>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) enum ManualPost {
+    Remux,
+    Retry,
 }
 
 impl Ctx {
@@ -242,6 +249,28 @@ pub async fn run(
     src: &Path,
     cfg: &PostConfig,
     app: Option<&AppHandle>,
+) -> PostOutcome {
+    run_inner(id, session_id, src, cfg, app, None).await
+}
+
+pub(crate) async fn run_manual(
+    id: &str,
+    session_id: &str,
+    src: &Path,
+    cfg: &PostConfig,
+    app: &AppHandle,
+    action: ManualPost,
+) -> PostOutcome {
+    run_inner(id, session_id, src, cfg, Some(app), Some(action)).await
+}
+
+async fn run_inner(
+    id: &str,
+    session_id: &str,
+    src: &Path,
+    cfg: &PostConfig,
+    app: Option<&AppHandle>,
+    manual: Option<ManualPost>,
 ) -> PostOutcome {
     let app_state = app.and_then(|handle| handle.try_state::<crate::state::AppState>());
     let jobs = app_state.as_ref().map(|state| state.jobs.clone());
@@ -333,6 +362,7 @@ pub async fn run(
         app: app.cloned(),
         jobs: jobs.clone(),
         db: app_state.as_ref().map(|state| state.db.clone()),
+        manual,
     };
     ctx.emit(0, "queued", "queued", None);
 
@@ -350,10 +380,45 @@ pub async fn run(
         PostOutcome::source_only(src, STATE_CANCELLED, Some("后处理已取消".into()))
     } else {
         ctx.emit(2, "preparing", "running", None);
-        execute(src, cfg, &ctx).await
+        execute_with_recovery(src, cfg, &ctx).await
     };
 
-    let outcome = settle_outcome(outcome, ctx.cancelled());
+    let mut outcome = settle_outcome(outcome, ctx.cancelled());
+    if manual.is_some() && !outcome.published && outcome.path == src {
+        // 派生文件在发布阶段登记。未产出新文件的分支也要在任务完成前写回。
+        if let Some(db) = &ctx.db {
+            let update = db.get_session(session_id).and_then(|session| {
+                let session = session.ok_or_else(|| AppError::User("录像不存在".into()))?;
+                let main = if outcome.state == STATE_DONE {
+                    src.to_string_lossy()
+                } else {
+                    session
+                        .file_path
+                        .as_deref()
+                        .map(std::borrow::Cow::Borrowed)
+                        .unwrap_or_else(|| src.to_string_lossy())
+                };
+                let size = if outcome.state == STATE_DONE {
+                    outcome.size
+                } else {
+                    session.file_size
+                };
+                db.update_session_post_file(
+                    session_id,
+                    &main,
+                    size,
+                    session.source_path.as_deref(),
+                    &cfg.mode,
+                    &outcome.state,
+                    session.source_deleted,
+                    outcome.error.as_deref(),
+                )
+            });
+            if let Err(err) = update {
+                outcome = PostOutcome::source_only(src, STATE_FAILED, Some(err.to_string()));
+            }
+        }
+    }
     if outcome.state == STATE_DONE {
         ctx.emit(100, "done", "done", None);
     } else if outcome.state == STATE_CANCELLED {
@@ -366,6 +431,53 @@ pub async fn run(
         jobs.finish_external(id, &outcome.state, outcome.error.as_deref());
     }
     outcome
+}
+
+async fn execute_with_recovery(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
+    if let Some(db) = ctx.db.clone().filter(|_| ctx.manual.is_some()) {
+        let session_id = ctx.session_id.clone();
+        match tokio::task::spawn_blocking(move || db.recover_post_output(&session_id))
+            .await
+            .map_err(|err| AppError::Internal(err.to_string()))
+            .and_then(|result| result)
+        {
+            Ok(Some(path)) => {
+                let mut outcome = PostOutcome::source_only(src, STATE_DONE, None);
+                outcome.size = file_size(&path);
+                outcome.path = path;
+                return outcome;
+            }
+            Ok(None) => {}
+            Err(AppError::Published { path, message }) => {
+                return published_post_failure(src, path, message, false)
+            }
+            Err(err) => {
+                let mut outcome =
+                    PostOutcome::source_only(src, STATE_FAILED, Some(err.to_string()));
+                outcome.published = true;
+                return outcome;
+            }
+        }
+    }
+    execute(src, cfg, ctx).await
+}
+
+fn published_post_failure(src: &Path, path: String, message: String, burn: bool) -> PostOutcome {
+    let file = PathBuf::from(&path);
+    let error = if burn {
+        format!("烧录成品已保存到 {path}，重试或重启可补登记：{message}")
+    } else {
+        format!("后处理成品已保存到 {path}，可重试登记：{message}")
+    };
+    PostOutcome {
+        size: file_size(&file),
+        path: file,
+        source_path: src.to_path_buf(),
+        state: STATE_FAILED.into(),
+        error: Some(error),
+        delete_source: None,
+        published: true,
+    }
 }
 
 /// 退出/取消只能覆盖真正失败且没有发布成品的任务。
@@ -667,108 +779,6 @@ fn inject_progress_args(args: &mut Vec<OsString>, output: &Path) {
     args.insert(at, OsString::from("-nostats"));
     args.insert(at, OsString::from("pipe:2"));
     args.insert(at, OsString::from("-progress"));
-}
-
-/// 启动时清理崩溃/强杀留下的临时文件：烧录临时 ASS 与后处理临时 MP4。
-/// 只删除超过 1 小时的隐藏文件，避免误删另一个实例正在写的产物。
-const STALE_TEMP_AGE: Duration = Duration::from_secs(60 * 60);
-
-fn is_stale_temp_name(name: &str) -> bool {
-    if name.starts_with(".hivecast-burn-") && name.ends_with(".ass") {
-        return true;
-    }
-    if name.starts_with(".hivecast-copy-") || name.starts_with(".hivecast-ass-") {
-        return true;
-    }
-    if !name.starts_with('.') {
-        return false;
-    }
-    // temp_path 的格式：.<原文件名>.post-<8 位十六进制>.<任意扩展名>
-    // 自定义后处理可能是 mkv/ts/mov，不能只清 .mp4。
-    let Some(pos) = name.rfind(".post-") else {
-        return false;
-    };
-    let tail = &name[pos + ".post-".len()..];
-    let Some(dot) = tail.rfind('.') else {
-        return false;
-    };
-    let nonce = &tail[..dot];
-    !tail[dot + 1..].is_empty()
-        && nonce.len() == 8
-        && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-pub(crate) fn cleanup_stale_temp_files(root: &Path) -> usize {
-    let now = SystemTime::now();
-    let mut stack = vec![(root.to_path_buf(), 0usize)];
-    let mut removed = 0usize;
-    while let Some((dir, depth)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            if file_type.is_dir() {
-                let merge_workspace = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .and_then(|name| name.strip_prefix(".hivecast-merge-"))
-                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
-                if merge_workspace {
-                    let stale = entry
-                        .metadata()
-                        .ok()
-                        .and_then(|meta| meta.modified().ok())
-                        .is_none_or(|modified| {
-                            now.duration_since(modified)
-                                .unwrap_or_default()
-                                .ge(&STALE_TEMP_AGE)
-                        });
-                    if stale && std::fs::remove_dir_all(&path).is_ok() {
-                        tracing::info!(dir = %path.display(), "启动清理：已删除失效的合并暂存目录");
-                    }
-                    continue;
-                }
-                if depth < 4 {
-                    stack.push((path, depth + 1));
-                }
-                continue;
-            }
-            if !file_type.is_file() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if !is_stale_temp_name(name) {
-                continue;
-            }
-            let stale = entry
-                .metadata()
-                .ok()
-                .and_then(|meta| meta.modified().ok())
-                .is_none_or(|modified| {
-                    now.duration_since(modified)
-                        .unwrap_or_default()
-                        .ge(&STALE_TEMP_AGE)
-                });
-            if stale && std::fs::remove_file(&path).is_ok() {
-                removed += 1;
-            }
-        }
-    }
-    if removed > 0 {
-        tracing::info!(
-            target: "hivecast_lib::post",
-            removed,
-            root = %root.display(),
-            "启动清理：已删除上次退出遗留的临时后处理文件"
-        );
-    }
-    removed
 }
 
 /// 烧录输出：`foo.danmaku.mp4`；已存在则顺延 `.danmaku.1.mp4`，绝不覆盖。
@@ -1499,6 +1509,18 @@ async fn finish_command(
         .await
         .map_err(|e| AppError::Internal(e.to_string()))
         .and_then(|r| r)
+    } else if let Some((db, action)) = ctx.db.clone().zip(ctx.manual) {
+        let session = ctx.session_id.clone();
+        let mode = cfg.mode.clone();
+        let source = src.to_owned();
+        let staged = temp.to_owned();
+        let target = target.to_owned();
+        tokio::task::spawn_blocking(move || {
+            db.publish_post_output(&session, action, &mode, &source, &staged, &target)
+        })
+        .await
+        .map_err(|err| AppError::Internal(err.to_string()))
+        .and_then(|r| r)
     } else {
         commit_output(src, temp, target)
             .await
@@ -1507,18 +1529,12 @@ async fn finish_command(
     let target = match committed {
         Ok(path) => path,
         Err(AppError::Published { path, message }) => {
-            let published = PathBuf::from(&path);
-            return PostOutcome {
-                size: file_size(&published),
-                path: published,
-                source_path: src.to_path_buf(),
-                state: STATE_FAILED.to_string(),
-                error: Some(format!(
-                    "烧录成品已保存到 {path}，重试或重启可补登记：{message}"
-                )),
-                delete_source: None,
-                published: true,
-            };
+            return published_post_failure(
+                src,
+                path,
+                message,
+                cfg.mode == settings::POST_MODE_BURN,
+            );
         }
         Err(err) => {
             let _ = tokio::fs::remove_file(temp).await;
@@ -2403,6 +2419,7 @@ mod tests {
             app: None,
             db: None,
             jobs: None,
+            manual: None,
         };
         let mut cfg = PostConfig::default();
         cfg.burn.resolution = "1080p".into();
@@ -2479,6 +2496,7 @@ mod tests {
                 app: None,
                 db: None,
                 jobs: None,
+                manual: None,
             };
             let mut cfg = PostConfig::default();
             cfg.burn.resolution = resolution.into();
@@ -2538,6 +2556,7 @@ mod tests {
             app: None,
             db: None,
             jobs: None,
+            manual: None,
         };
         let mut cfg = PostConfig::default();
         cfg.burn.resolution = "1080p".into();
@@ -2599,6 +2618,7 @@ mod tests {
             app: None,
             db: None,
             jobs: None,
+            manual: None,
         };
         let mut cfg = PostConfig::default();
         cfg.burn.resolution = "1080p".into();
@@ -3194,47 +3214,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn stale_temp_cleanup_only_removes_old_hidden_products() {
-        use std::time::{Duration, UNIX_EPOCH};
-        let dir = std::env::temp_dir().join(format!("hivecast-temp-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let old = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let files = [
-            (".hivecast-burn-1234abcd.ass", true),
-            (".live.mp4.post-1234abcd.mp4", true),
-            (".hivecast-burn-new.ass", false),
-            (".live.mp4.post-1234abcd.txt", false),
-            ("normal.mp4", false),
-        ];
-        for (name, stale) in files {
-            let path = dir.join(name);
-            std::fs::write(&path, b"x").unwrap();
-            if stale {
-                let file = std::fs::File::options().write(true).open(&path).unwrap();
-                file.set_modified(old).unwrap();
-            }
-        }
-        let stale_merge = dir.join(format!(".hivecast-merge-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&stale_merge).unwrap();
-        std::fs::write(stale_merge.join("out.mp4"), b"x").unwrap();
-        let stale_dir_aged = std::fs::File::open(&stale_merge)
-            .and_then(|file| file.set_modified(old))
-            .is_ok();
-        let fresh_merge = dir.join(format!(".hivecast-merge-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&fresh_merge).unwrap();
-        let removed = cleanup_stale_temp_files(&dir);
-        assert_eq!(removed, 2, "只应删除超龄的临时 ASS/MP4");
-        assert!(!dir.join(".hivecast-burn-1234abcd.ass").exists());
-        assert!(!dir.join(".live.mp4.post-1234abcd.mp4").exists());
-        assert!(dir.join(".hivecast-burn-new.ass").exists());
-        assert!(dir.join("normal.mp4").exists());
-        if stale_dir_aged {
-            assert!(!stale_merge.exists(), "超龄合并暂存目录应删除");
-        }
-        assert!(fresh_merge.exists(), "新合并暂存目录不能误删");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
     #[test]
     fn published_burn_failure_survives_exit_cancellation() {
         let mut outcome = PostOutcome::source_only(

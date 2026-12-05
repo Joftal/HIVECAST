@@ -9,6 +9,7 @@ use std::sync::{OnceLock, RwLock};
 static STORE: OnceLock<RwLock<BTreeMap<String, String>>> = OnceLock::new();
 /// 凭据状态（ok / expired）；单独存，避免为了读状态去解密 Cookie。
 static STATUS: OnceLock<RwLock<BTreeMap<String, String>>> = OnceLock::new();
+static GENERATIONS: OnceLock<RwLock<BTreeMap<String, u64>>> = OnceLock::new();
 
 fn store() -> &'static RwLock<BTreeMap<String, String>> {
     STORE.get_or_init(|| RwLock::new(BTreeMap::new()))
@@ -16,6 +17,25 @@ fn store() -> &'static RwLock<BTreeMap<String, String>> {
 
 fn status_store() -> &'static RwLock<BTreeMap<String, String>> {
     STATUS.get_or_init(|| RwLock::new(BTreeMap::new()))
+}
+
+fn generations() -> &'static RwLock<BTreeMap<String, u64>> {
+    GENERATIONS.get_or_init(|| RwLock::new(BTreeMap::new()))
+}
+
+pub(crate) fn generation(platform: &str) -> u64 {
+    generations()
+        .read()
+        .expect("凭据代次被污染")
+        .get(platform)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn advance_generation(platform: &str) {
+    let mut versions = generations().write().expect("凭据代次被污染");
+    let version = versions.entry(platform.to_owned()).or_default();
+    *version = version.wrapping_add(1);
 }
 
 /// 启动时把库里的凭据灌进内存，之后 HTTP 层直接按 URL 取用。
@@ -44,6 +64,7 @@ pub fn set(platform: &str, cookie: &str) {
         .expect("凭据表被污染")
         .insert(platform.to_string(), cookie.to_string());
     set_status(platform, "ok");
+    advance_generation(platform);
 }
 
 pub fn remove(platform: &str) {
@@ -52,14 +73,18 @@ pub fn remove(platform: &str) {
         .write()
         .expect("凭据状态表被污染")
         .remove(platform);
+    advance_generation(platform);
 }
 
 /// 同步凭据状态；调用方负责先把状态写进数据库。
 pub fn set_status(platform: &str, status: &str) {
-    status_store()
+    let previous = status_store()
         .write()
         .expect("凭据状态表被污染")
         .insert(platform.to_string(), status.to_string());
+    if previous.as_deref() != Some(status) {
+        advance_generation(platform);
+    }
 }
 
 /// 只有 Cookie 存在且状态为 ok 才算登录态可用。

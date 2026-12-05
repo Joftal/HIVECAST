@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
 import { Checkbox } from "../../components/arc/checkbox/checkbox";
@@ -112,14 +112,17 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
   const [result, setResult] = useState<ImportRoomsResult | null>(null);
   const [poolResult, setPoolResult] = useState<DouyinPoolAddResult | null>(null);
   const [reload, setReload] = useState(0);
+  const activeLoad = useRef<{ retrying: boolean } | null>(null);
 
   // 每次重新打开都从 B 站开始；切换平台由下面的加载 effect 负责重新拉取。
   useEffect(() => {
     if (open) setSource("bilibili");
   }, [open]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
+    const load = { retrying: false };
+    activeLoad.current = load;
     let cancelled = false;
     setPhase("follows");
     setUsers([]);
@@ -262,6 +265,7 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
 
     return () => {
       cancelled = true;
+      activeLoad.current = null;
     };
   }, [open, reload, source]);
 
@@ -382,25 +386,32 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
   }
 
   async function retryStatuses() {
-    if (phase === "status") return;
+    const load = activeLoad.current;
+    if (!load || load.retrying || phase !== "statusError") return;
     // 斗鱼和抖音没有独立的「关注 -> 状态」第二阶段，整页重载即可。
     if (source !== "bilibili") {
       setReload((value) => value + 1);
       return;
     }
+    load.retrying = true;
     setPhase("status");
     try {
       const live = await bilibiliFollowStatuses(users.map((user) => user.uid));
+      if (activeLoad.current !== load) return;
       setStatuses(new Map(live.map((item) => [item.uid, item])));
       setPhase("ready");
     } catch (err) {
+      if (activeLoad.current !== load) return;
       setPhase("statusError");
       notify.error(err);
+    } finally {
+      load.retrying = false;
     }
   }
 
   async function submit() {
-    if (importing) return;
+    const load = activeLoad.current;
+    if (!load || importing || phase !== "ready") return;
     const chosen = users
       .filter((user) => selected.has(user.uid))
       .map((user) => ({
@@ -447,17 +458,19 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
             videoLoop: false,
           }));
           imported = await roomsImport(items, monitor, autoRecord);
-          setResult(imported);
+          if (activeLoad.current === load) setResult(imported);
         }
 
         if (pending.length > 0) {
           pooled = await douyinPoolAdd(pending, monitor, autoRecord);
-          setPoolResult(pooled);
-          setDouyinMeta((current) => {
-            const next = new Map(current);
-            for (const item of pending) next.set(item.uid, { ...item, inPool: true });
-            return next;
-          });
+          if (activeLoad.current === load) {
+            setPoolResult(pooled);
+            setDouyinMeta((current) => {
+              const next = new Map(current);
+              for (const item of pending) next.set(item.uid, { ...item, inPool: true });
+              return next;
+            });
+          }
         }
       } else {
         const items: ImportRoomInput[] = chosen.map(({ user, status }) => ({
@@ -477,10 +490,10 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
           internalRoomId: null,
         }));
         imported = await roomsImport(items, monitor, autoRecord);
-        setResult(imported);
+        if (activeLoad.current === load) setResult(imported);
       }
 
-      setSelected(new Set());
+      if (activeLoad.current === load) setSelected(new Set());
       await onImported?.();
       if (imported && imported.failed.length > 0) {
         notify.warning(imported.failed[0].message, t("monitor.importFollow.failedTitle"));
@@ -507,7 +520,7 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
     } catch (err) {
       notify.error(err);
     } finally {
-      setImporting(false);
+      if (activeLoad.current === load) setImporting(false);
     }
   }
 

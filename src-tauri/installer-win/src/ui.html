@@ -796,6 +796,8 @@ const I18N = {
     optShow: "自定义安装选项",
     optHide: "收起安装选项",
     installBtn: "立即安装",
+    installAppRunning: "检测到 HIVECAST 正在运行，请先关闭应用后再安装或升级。",
+    installDirNonEmpty: "目录非空，请选择新的 HIVECAST 专用子目录",
     upgradeBtn: "立即升级",
     footNote: "安装到当前用户目录，数据与日志默认随目录存放",
     step0: "校验 SHA-256 并释放主程序",
@@ -833,6 +835,8 @@ const I18N = {
     optShow: "Customize options",
     optHide: "Hide options",
     installBtn: "Install Now",
+    installAppRunning: "HIVECAST is running. Close it before installing or upgrading.",
+    installDirNonEmpty: "This folder is not empty. Choose a new folder for HIVECAST.",
     upgradeBtn: "Upgrade Now",
     footNote: "Installs for current user · Data & logs stay in install folder",
     step0: "Verify SHA-256 & extract binary",
@@ -868,6 +872,7 @@ const state = {
   optionsOpen: false,
   busy: false,
   installedExe: "",
+  readyErrorKey: null,
   installDir: BOOT.installDir || ""
 };
 
@@ -896,6 +901,9 @@ function applyTheme() {
 }
 
 function renderTexts() {
+  if (state.readyErrorKey) {
+    document.getElementById("readyError").textContent = t(state.readyErrorKey);
+  }
   document.getElementById("versionPill").textContent = "v" + BOOT.version;
   document.getElementById("langBtn").textContent = state.lang === "zh" ? "EN" : "中";
   const purgeChecked = document.getElementById("purgeDataCheck").checked;
@@ -975,7 +983,7 @@ function setOptionsOpen(open) {
   renderTexts();
 }
 
-function showError(msg, installDirError) {
+function showError(msg, installDirError, readyErrorKey = null) {
   state.busy = false;
   if (state.mode === "uninstall") {
     showView("viewUninstall");
@@ -984,6 +992,7 @@ function showError(msg, installDirError) {
     box.classList.add("show");
   } else {
     showView("viewReady");
+    state.readyErrorKey = readyErrorKey;
     const box = document.getElementById("readyError");
     box.textContent = msg;
     box.classList.add("show");
@@ -1032,6 +1041,10 @@ window.__installerEvent = function (ev) {
       document.getElementById("uninstallDoneBtn").style.display = "block";
       showView("viewDone");
       break;
+    case "installAppRunning":
+    case "installDirNonEmpty":
+      showError(t(ev.type), ev.type === "installDirNonEmpty", ev.type);
+      break;
     case "installDirError":
     case "error":
       showError(ev.message || "Unknown error", ev.type === "installDirError");
@@ -1070,6 +1083,7 @@ document.getElementById("browseBtn").addEventListener("click", () => {
 });
 document.getElementById("installBtn").addEventListener("click", () => {
   if (state.busy) return;
+  state.readyErrorKey = null;
   document.getElementById("readyError").classList.remove("show");
   state.busy = true;
   state.installDir = document.getElementById("installDirInput").value.trim();

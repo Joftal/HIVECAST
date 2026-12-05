@@ -1860,6 +1860,8 @@ dependencies = [
  "libc",
  "md5",
  "native-tls",
+ "objc2",
+ "objc2-app-kit",
  "qrcode",
  "rand",
  "reqwest",

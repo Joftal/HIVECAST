@@ -67,6 +67,7 @@ export default function App() {
   const lastTab = useRef<TabKey>("monitor");
   const [ffmpegMissing, setFfmpegMissing] = useState(false);
   const ffmpegToastShown = useRef(false);
+  const ffmpegStatusSeq = useRef(0);
   const notify = useNotify();
   // 观看页全屏时收起顶栏，把整块窗口让给画面。
   const [immersive, setImmersive] = useState(false);
@@ -145,8 +146,11 @@ export default function App() {
   // 启动和保存设置后都重新探测一次：用户可能刚补上 ffmpeg 或换掉路径。
   const refreshFfmpeg = useCallback(() => {
     if (!isTauri()) return;
+    const seq = ++ffmpegStatusSeq.current;
     void ffmpegStatus()
-      .then((status) => setFfmpegMissing(status.path === null))
+      .then((status) => {
+        if (seq === ffmpegStatusSeq.current) setFfmpegMissing(status.path === null);
+      })
       .catch(() => undefined);
   }, []);
 
@@ -196,12 +200,14 @@ export default function App() {
   // ffmpeg 缺失是持久环境问题：用一条不自动消失的顶层 warning toast 代替页面内的横条。
   useEffect(() => {
     if (!ffmpegMissing) {
+      notify.dismiss("ffmpeg-missing");
       ffmpegToastShown.current = false;
       return;
     }
     if (ffmpegToastShown.current) return;
     ffmpegToastShown.current = true;
     notify.toast({
+      id: "ffmpeg-missing",
       type: "warning",
       title: t("app.ffmpegMissing"),
       action: {
@@ -555,7 +561,7 @@ export default function App() {
           <Suspense fallback={<WatchSkeleton />}>
             <WatchPage
               seed={watchSeed}
-              onSeedApplied={() => setWatchSeed(null)}
+              onSeedApplied={(nonce) => setWatchSeed((current) => current?.nonce === nonce ? null : current)}
               onImmersiveChange={setImmersive}
             />
           </Suspense>

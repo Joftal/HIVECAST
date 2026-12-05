@@ -101,13 +101,17 @@ export type LayoutOptions = {
   hit?: number;
 };
 
+function countAlignedDividers(node: SplitNode, dir: Split["dir"]): number {
+  if (node.kind === "leaf" || node.dir !== dir) return 0;
+  return 1 + countAlignedDividers(node.a, dir) + countAlignedDividers(node.b, dir);
+}
+
 /** 按容器尺寸算出每个叶子的像素矩形，以及每条分割线的可拖拽区域。 */
 export function computeLayout(tree: SplitNode, width: number, height: number, options?: LayoutOptions) {
   const pad = options?.pad ?? STAGE_PAD;
   const gap = options?.gap ?? STAGE_GAP;
   // 有缝时拖拽区就是缝本身；无缝时留一条更薄的命中带，悬浮才画线。
   const hit = Math.max(gap, options?.hit ?? 8);
-  const overhang = (hit - gap) / 2;
   const cells = new Map<number, Rect>();
   const dividers: Divider[] = [];
   const walk = (node: SplitNode, rect: Rect, path: string) => {
@@ -115,13 +119,22 @@ export function computeLayout(tree: SplitNode, width: number, height: number, op
       cells.set(node.index, rect);
       return;
     }
-    const avail = Math.max(0, (node.dir === "row" ? rect.width : rect.height) - gap);
-    const first = Math.round(avail * node.ratio);
+    const size = node.dir === "row" ? rect.width : rect.height;
+    const firstDividers = countAlignedDividers(node.a, node.dir);
+    const secondDividers = countAlignedDividers(node.b, node.dir);
+    // 同轴子树的比例只分配画面尺寸；每条缝预留一次。
+    const dividerCount = firstDividers + secondDividers + 1;
+    const spacing = Math.min(gap, size / dividerCount);
+    const avail = Math.max(0, size - spacing * dividerCount);
+    const firstContent = Math.min(avail, Math.round(avail * node.ratio));
+    const first = firstContent + spacing * firstDividers;
+    const second = avail - firstContent + spacing * secondDividers;
+    const overhang = (hit - spacing) / 2;
     if (node.dir === "row") {
       walk(node.a, { left: rect.left, top: rect.top, width: first, height: rect.height }, path + "a");
       walk(
         node.b,
-        { left: rect.left + first + gap, top: rect.top, width: avail - first, height: rect.height },
+        { left: rect.left + first + spacing, top: rect.top, width: second, height: rect.height },
         path + "b",
       );
       dividers.push({
@@ -136,7 +149,7 @@ export function computeLayout(tree: SplitNode, width: number, height: number, op
       walk(node.a, { left: rect.left, top: rect.top, width: rect.width, height: first }, path + "a");
       walk(
         node.b,
-        { left: rect.left, top: rect.top + first + gap, width: rect.width, height: avail - first },
+        { left: rect.left, top: rect.top + first + spacing, width: rect.width, height: second },
         path + "b",
       );
       dividers.push({

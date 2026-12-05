@@ -330,10 +330,7 @@ pub fn build(
     let available_history = closed_group_count + standalone_count;
     let failed_24h = history_runs
         .iter()
-        .filter(|run| {
-            matches!(run.state.as_str(), "failed" | "partial")
-                && run_failure_at(run).is_some_and(|at| now - at <= DAY_SECS)
-        })
+        .filter(|run| run.failed_recently)
         .count() as i64;
 
     let kept_groups: HashSet<&str> = history_runs
@@ -436,7 +433,7 @@ impl RunDraft {
         self.room = room_of(db, rooms, &representative.room_id);
         self.finalize_manifest_ready = manifest_groups
             .get(&session_group_key(representative))
-            .is_some_and(|path| Path::new(path).is_file());
+            .is_some_and(|path| crate::recorder::split_manifest_needs_recovery(Path::new(path)));
         self.started_at = members
             .iter()
             .map(|member| member.started_at)
@@ -669,8 +666,9 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
             .iter()
             .all(|session| session.status == "finished");
     if let Some(task) = draft.finalize_tasks.last() {
-        let stale_failure =
-            all_members_finished && matches!(task.state.as_str(), "failed" | "interrupted");
+        let stale_failure = all_members_finished
+            && !draft.finalize_manifest_ready
+            && matches!(task.state.as_str(), "failed" | "interrupted");
         if stale_failure {
             draft.finalize_tasks.clear();
             draft.finalizing = false;
@@ -739,10 +737,15 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
             .iter()
             .any(|session| session.status == "recording");
     // aborted 只表示「没有正常收尾」，磁盘满/掉盘要算失败；app_exit 单独算中断。
-    let session_failed = group_members.iter().any(|session| {
-        session.status == "failed"
-            || (session.status == "aborted" && session.reason.as_deref() != Some("app_exit"))
-    });
+    let session_failure_at = group_members
+        .iter()
+        .filter(|session| {
+            session.status == "failed"
+                || (session.status == "aborted" && session.reason.as_deref() != Some("app_exit"))
+        })
+        .map(|session| session.ended_at.unwrap_or(session.started_at))
+        .max();
+    let session_failed = session_failure_at.is_some();
     let session_interrupted = group_members
         .iter()
         .any(|session| session.reason.as_deref() == Some("app_exit"));
@@ -757,6 +760,51 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
         .record_task
         .as_ref()
         .is_some_and(|task| is_active(task) && task.stage.as_deref() != Some("starting"));
+    if draft.finalize_manifest_ready
+        && !draft.finalizing
+        && !session_active
+        && !starting_active
+        && !record_active
+    {
+        draft.finalize_failed = true;
+        draft.finalize_finished = false;
+        if draft.finalize_message.is_none() {
+            draft.finalize_message = Some(
+                crate::i18n::text(
+                    "还有分段未完成收尾，请检查源文件后重试",
+                    "Some segments still need finalization. Check the source files and retry.",
+                )
+                .into(),
+            );
+        }
+        if !draft
+            .finalize_tasks
+            .iter()
+            .any(|task| matches!(task.state.as_str(), "failed" | "interrupted"))
+        {
+            if let Some(session) = draft.session.as_ref() {
+                draft.finalize_tasks.clear();
+                draft.finalize_tasks.push(TaskView {
+                    id: format!("pending-finalize:{}", session.id),
+                    kind: "finalize".into(),
+                    title: crate::i18n::text("录制收尾", "Finalize recording").into(),
+                    detail: None,
+                    state: "failed".into(),
+                    stage: Some("finalize".into()),
+                    percent: 0,
+                    message: draft.finalize_message.clone(),
+                    session_id: Some(session.id.clone()),
+                    room_id: Some(session.room_id.clone()),
+                    started_at: session.ended_at.unwrap_or(session.started_at),
+                    finished_at: session.ended_at,
+                    clip_index: None,
+                    clip_count: 0,
+                    queue: "auto".into(),
+                    queued_at: None,
+                });
+            }
+        }
+    }
     // 收尾任务也是一种 running，但它只是挂在后台等所有片段后处理完成；
     // 真正的处理活动看 post/remux 片段任务，否则「收尾中 + post 排队」会被吞成运行中。
     let processing_active = draft
@@ -912,18 +960,13 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
     tasks.extend(draft.finalize_tasks);
     tasks.extend(draft.tasks);
 
-    // 场次已经 finished 说明收尾产物已落库；这时残留的旧 finalize 失败任务
-    // 没有可恢复的清单，不能继续给用户一个点了只会报错的「重试收尾」。
+    // 已登记首段可能是 finished，仍需以未完成的清单判断整场能否重试。
     let finalize_retry_ready = draft.finalize_manifest_ready
         && stages
             .iter()
-            .any(|stage| stage.key == "finalize" && stage.state == "failed")
-        && group_members
-            .iter()
-            .any(|member| member.status != "finished");
+            .any(|stage| stage.key == "finalize" && stage.state == "failed");
 
-    // 任务中心“最近异常”按 Run 结束时间过滤 24 小时。对几天前旧录像的
-    // 烧录/后处理，结束时间必须取任务本身的完成时刻，否则失败会被藏掉。
+    // 列表按全组最后活动排序；失败汇总只看失败任务或失败场次的时间。
     let ended_at = if group_members
         .iter()
         .any(|member| member.status == "recording")
@@ -943,6 +986,17 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
             .max()
     };
 
+    let failed_recently = matches!(state, "failed" | "partial")
+        && tasks
+            .iter()
+            .filter(|task| {
+                task.state == "failed" || (task.kind == "finalize" && task.state == "interrupted")
+            })
+            .map(|task| task.finished_at.unwrap_or(task.started_at))
+            .chain(session_failure_at)
+            .max()
+            .is_some_and(|at| now - at <= DAY_SECS);
+
     RunView {
         id: draft.id,
         room,
@@ -950,6 +1004,7 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
         stage,
         started_at: draft.started_at,
         ended_at,
+        failed_recently,
         duration_ms,
         bytes: bytes.min(i64::MAX as u64) as i64,
         quality,
@@ -957,23 +1012,6 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
         stages,
         finalize_retry_ready,
     }
-}
-
-/// Run 内最近一次“失败/中断”的时间。
-///
-/// `RunView.ended_at` 取的是全组最后活动时间，可能来自后来一次成功导出；
-/// 用它判断 24 小时异常会把几天前的旧失败重新算成“最近失败”。
-fn run_failure_at(run: &RunView) -> Option<i64> {
-    run.tasks
-        .iter()
-        .filter(|task| matches!(task.state.as_str(), "failed" | "interrupted"))
-        .filter_map(|task| task.finished_at.or(Some(task.started_at)))
-        .max()
-        .or_else(|| {
-            matches!(run.state.as_str(), "failed" | "partial")
-                .then_some(run.ended_at)
-                .flatten()
-        })
 }
 
 fn current_processing_stage(draft: &RunDraft) -> String {
@@ -1782,10 +1820,11 @@ mod tests {
         let mut done = task("manual:session-1:2", "danmaku", "done", None);
         done.started_at = 200;
         done.finished_at = Some(250);
-        let run = finish_run(draft(vec![failed, done]), 300);
-        // Run 最后活动时间是最近成功的 250，但 24h 异常应看失败任务的 150。
+        let now = 150 + DAY_SECS + 1;
+        assert!(finish_run(draft(vec![failed.clone(), done.clone()]), now - 1).failed_recently);
+        let run = finish_run(draft(vec![failed, done]), now);
         assert_eq!(run.ended_at, Some(250));
-        assert_eq!(run_failure_at(&run), Some(150));
+        assert!(!run.failed_recently);
     }
 
     #[test]
@@ -2020,6 +2059,7 @@ mod tests {
         draft.finalize_manifest_ready = true;
         let run = finish_run(draft, 300);
         assert!(run.finalize_retry_ready);
+        assert_eq!(incident_task(&run).unwrap().kind, "finalize");
     }
 
     #[test]
@@ -2086,6 +2126,21 @@ mod tests {
         draft.finalize_tasks = vec![failed];
         draft.finalize_manifest_ready = true;
         let run = finish_run(draft, 300);
+        assert!(run.finalize_retry_ready);
+    }
+
+    #[test]
+    fn finished_first_clip_with_pending_manifest_still_needs_finalize_retry() {
+        let mut draft = RunDraft::new("session:session-1".into());
+        draft.session = Some(recorded_session("done"));
+        draft.ended_at = Some(200);
+        draft.finalize_manifest_ready = true;
+        draft
+            .finalize_tasks
+            .push(task("finalize:session-1", "finalize", "done", None));
+        let run = finish_run(draft, 300);
+        assert_eq!(run.state, "failed");
+        assert_eq!(run.stages[1].state, "failed");
         assert!(run.finalize_retry_ready);
     }
 
@@ -2203,6 +2258,22 @@ mod tests {
 
         assert_eq!(run.state, "failed");
         assert_eq!(run.stages[1].state, "failed");
+    }
+
+    #[test]
+    fn interrupted_finalize_counts_as_recent_failure_when_run_is_failed() {
+        let mut session = recorded_session("source");
+        session.status = "aborted".into();
+        session.reason = Some("app_exit".into());
+        let mut draft = draft(Vec::new());
+        draft.session = Some(session);
+        let mut finalize = task("finalize:session-1", "finalize", "interrupted", None);
+        finalize.finished_at = Some(250);
+        draft.finalize_tasks.push(finalize);
+
+        let run = finish_run(draft, 250 + DAY_SECS);
+        assert_eq!(run.state, "failed");
+        assert!(run.failed_recently);
     }
 
     fn recorded_session(post_state: &str) -> RecordSession {
@@ -2759,6 +2830,7 @@ mod tests {
             stage: "done".into(),
             started_at: ended_at - 10,
             ended_at: Some(ended_at),
+            failed_recently: false,
             duration_ms: 1_000,
             bytes: 1,
             quality: None,

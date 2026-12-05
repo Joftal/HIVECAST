@@ -42,11 +42,65 @@ static REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static REFRESH_WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 /// 凭据的「比较 + 写回」必须原子：续期、重新扫码、手动保存、删除都可能并发。
 static CREDENTIAL_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static BILIBILI_QR: std::sync::Mutex<QrOperation> = std::sync::Mutex::new(QrOperation {
+    generation: 0,
+    key: None,
+});
 /// 账号凭据或续期状态发生变化时通知前端重新拉取，替代靠猜时间的 setTimeout。
 pub const EVENT_ACCOUNT_REFRESH: &str = "account://refresh";
 
 pub(crate) fn credential_write_guard() -> std::sync::MutexGuard<'static, ()> {
     CREDENTIAL_WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+struct QrOperation {
+    generation: u64,
+    key: Option<String>,
+}
+
+impl QrOperation {
+    fn replace(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.key = None;
+        self.generation
+    }
+
+    fn set_ticket(&mut self, generation: u64, key: &str) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        self.key = Some(key.to_owned());
+        true
+    }
+
+    fn owns(&self, key: &str) -> bool {
+        self.key.as_deref() == Some(key)
+    }
+
+    fn cancel(&mut self, key: &str) {
+        if self.owns(key) {
+            self.replace();
+        }
+    }
+
+    fn commit<T>(
+        &mut self,
+        key: &str,
+        write: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<Option<T>, AppError> {
+        if !self.owns(key) {
+            return Ok(None);
+        }
+        let value = write()?;
+        self.cancel(key);
+        Ok(Some(value))
+    }
+}
+
+fn qr_operation() -> std::sync::MutexGuard<'static, QrOperation> {
+    BILIBILI_QR
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -228,6 +282,7 @@ pub const QR_TTL_SECONDS: i64 = 180;
 
 /// 开始扫码：返回二维码内容、key 与后端渲染好的 SVG。
 pub async fn bilibili_qr_start() -> Result<QrTicket, AppError> {
+    let generation = qr_operation().replace();
     tracing::info!(platform = "bilibili", "开始获取登录二维码");
     let url = format!("{PASSPORT}/x/passport-login/web/qrcode/generate?source=main-fe-header");
     let envelope: Envelope<QrData> = http::get_json(&url, REFERER, &[])
@@ -244,6 +299,9 @@ pub async fn bilibili_qr_start() -> Result<QrTicket, AppError> {
         }
     };
     let svg = render_qr(&data.url)?;
+    if !qr_operation().set_ticket(generation, &data.qrcode_key) {
+        return Err(AppError::User("二维码已失效，请刷新".into()));
+    }
     tracing::info!(
         platform = "bilibili",
         expires_in = QR_TTL_SECONDS,
@@ -293,6 +351,19 @@ fn qr_error(message: impl Into<String>) -> QrPoll {
     }
 }
 
+fn qr_expired() -> QrPoll {
+    QrPoll {
+        state: "expired".into(),
+        message: "二维码已失效，请刷新".into(),
+        expires_in: 0,
+        credential: None,
+    }
+}
+
+pub(crate) fn bilibili_qr_cancel(key: &str) {
+    qr_operation().cancel(key.trim());
+}
+
 /// 轮询扫码状态；已确认时顺带把登录态落库。
 pub async fn bilibili_qr_poll(db: &Db, qrcode_key: &str) -> Result<QrPoll, AppError> {
     let key = qrcode_key.trim();
@@ -300,12 +371,18 @@ pub async fn bilibili_qr_poll(db: &Db, qrcode_key: &str) -> Result<QrPoll, AppEr
         tracing::warn!(platform = "bilibili", "扫码轮询缺少 qrcode_key");
         return Err(AppError::User("缺少 qrcode_key".into()));
     }
+    if !qr_operation().owns(key) {
+        return Ok(qr_expired());
+    }
     let url = qr_poll_url(key)?;
     let fetched: http::FetchedWithHeaders<Envelope<PollData>> =
         http::get_json_with_headers(&url, REFERER, &[])
             .await
             .map_err(AppError::from)?;
 
+    if !qr_operation().owns(key) {
+        return Ok(qr_expired());
+    }
     let expires_in = fetched
         .data
         .data
@@ -391,11 +468,18 @@ pub async fn bilibili_qr_poll(db: &Db, qrcode_key: &str) -> Result<QrPoll, AppEr
                 return Ok(qr_error(format!("登录校验失败：{err}")));
             }
         };
-        let row = match store_account(db, "bilibili", &merged, &account) {
-            Ok(row) => row,
-            Err(err) => {
-                tracing::warn!(platform = "bilibili", error = %err, "扫码成功但保存账号失败");
-                return Ok(qr_error(format!("保存登录状态失败：{err}")));
+        let row = {
+            let _credentials = credential_write_guard();
+            let mut operation = qr_operation();
+            match operation.commit(key, || {
+                store_account_locked(db, "bilibili", &merged, &account)
+            }) {
+                Ok(Some(row)) => row,
+                Ok(None) => return Ok(qr_expired()),
+                Err(err) => {
+                    tracing::warn!(platform = "bilibili", error = %err, "扫码成功但保存账号失败");
+                    return Ok(qr_error(format!("保存登录状态失败：{err}")));
+                }
             }
         };
         wake_refresh_loop("扫码登录");
@@ -1020,8 +1104,21 @@ pub(crate) fn store_account(
     cookie: &str,
     account: &Account,
 ) -> Result<CredentialRow, AppError> {
-    tracing::debug!(platform, account = %account.name, uid = %account.uid, "保存平台凭据");
     let _guard = credential_write_guard();
+    let row = store_account_locked(db, platform, cookie, account)?;
+    if platform == "bilibili" {
+        qr_operation().replace();
+    }
+    Ok(row)
+}
+
+fn store_account_locked(
+    db: &Db,
+    platform: &str,
+    cookie: &str,
+    account: &Account,
+) -> Result<CredentialRow, AppError> {
+    tracing::debug!(platform, account = %account.name, uid = %account.uid, "保存平台凭据");
     let row = CredentialRow {
         platform: platform.to_string(),
         account_id: String::new(),
@@ -1099,6 +1196,9 @@ pub fn delete(db: &Db, platform: &str) -> Result<(), AppError> {
         err
     })?;
     credential::remove(platform);
+    if platform == "bilibili" {
+        qr_operation().replace();
+    }
     tracing::info!(platform, "已删除平台凭据");
     Ok(())
 }
@@ -1266,6 +1366,40 @@ pub async fn revalidate(db: &Db, app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_current_qr_confirmation_reaches_the_account_write() {
+        let mut operation = QrOperation {
+            generation: 0,
+            key: None,
+        };
+        let old = operation.replace();
+        assert!(operation.set_ticket(old, "old"));
+        let new = operation.replace();
+        assert!(operation.set_ticket(new, "new"));
+        assert!(!operation.set_ticket(old, "old"));
+        let unreachable_write =
+            || -> Result<(), AppError> { panic!("obsolete QR wrote an account") };
+        assert!(operation
+            .commit("old", unreachable_write)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            operation.commit("new", || Ok("saved")).unwrap(),
+            Some("saved")
+        );
+        assert!(operation
+            .commit("new", unreachable_write)
+            .unwrap()
+            .is_none());
+        let closed = operation.replace();
+        assert!(operation.set_ticket(closed, "closed"));
+        operation.cancel("closed");
+        assert!(operation
+            .commit("closed", unreachable_write)
+            .unwrap()
+            .is_none());
+    }
 
     #[test]
     fn extracts_cookie_pairs_from_set_cookie() {

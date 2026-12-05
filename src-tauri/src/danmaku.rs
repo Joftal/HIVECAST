@@ -3915,19 +3915,24 @@ async fn douyin_session(
     let mut stream = crate::douyin_ws::open(&conn.room.room_key).await?;
     let mut window = Instant::now();
     let mut count = 0u32;
-    let mut last_flush = Instant::now();
+    let mut flush_tick = tokio::time::interval(BATCH_WINDOW);
+    flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
-        if conn.closed.load(Ordering::SeqCst) {
-            flush(app, conn, batch);
-            return Ok(());
-        }
-        let events =
-            match tokio::time::timeout(Duration::from_millis(200), stream.next_events()).await {
-                Err(_) => Vec::new(),
-                Ok(Err(err)) => return Err(err),
-                Ok(Ok(events)) => events,
-            };
+        // 刷弹幕时让当前读取继续等待，避免在收到数据帧、尚未发完 ACK 时丢掉它。
+        let read = stream.next_events();
+        tokio::pin!(read);
+        let events = loop {
+            tokio::select! {
+                events = &mut read => break events?,
+                _ = flush_tick.tick() => {
+                    if conn.closed.load(Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                    flush(app, conn, batch);
+                }
+            }
+        };
         for event in events {
             let message = DanmakuMessage {
                 offset_ms: 0,
@@ -3945,10 +3950,6 @@ async fn douyin_session(
                 super_chat: None,
             };
             accept(conn, &mut window, &mut count, batch, message);
-        }
-        if last_flush.elapsed() >= BATCH_WINDOW {
-            flush(app, conn, batch);
-            last_flush = Instant::now();
         }
     }
 }

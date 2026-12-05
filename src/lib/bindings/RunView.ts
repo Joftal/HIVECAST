@@ -18,7 +18,11 @@ state: string,
 /**
  * recording / starting / finalizing / postprocessing / merging / exporting / queued / done / failed / cancelled / interrupted
  */
-stage: string, startedAt: number, endedAt: number | null, durationMs: number, bytes: number, quality: string | null, tasks: Array<TaskView>, stages: Array<StageView>,
+stage: string, startedAt: number, endedAt: number | null,
+/**
+ * 与任务中心汇总使用同一快照和 24 小时失败判据。
+ */
+failedRecently: boolean, durationMs: number, bytes: number, quality: string | null, tasks: Array<TaskView>, stages: Array<StageView>,
 /**
  * 收尾阶段失败/中断且还有可恢复的分片清单，才允许「重试收尾」。
  */

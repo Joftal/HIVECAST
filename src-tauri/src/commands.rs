@@ -60,11 +60,11 @@ pub async fn ffmpeg_status() -> Result<FfmpegStatus, AppError> {
 #[tauri::command]
 pub async fn demo_stream(state: State<'_, AppState>) -> Result<StreamDescriptor, AppError> {
     let mut guard = state.demo.lock().await;
+    let dir = demo::ensure_demo(&state.cache_root).await?;
     if let Some(existing) = guard.as_ref() {
         return Ok(existing.clone());
     }
 
-    let dir = demo::ensure_demo(&state.cache_root).await?;
     state.server.register("demo", dir);
 
     let descriptor = StreamDescriptor {
@@ -942,6 +942,8 @@ pub async fn room_remove(
     id: String,
 ) -> Result<(), AppError> {
     tracing::info!(target: "hivecast_lib::commands", room_id = %id, "移除房间");
+    // 先使正在取流或排队的旧开录失效。已实际启动的录制再走正常停录收尾。
+    let follow_removed = state.recorder.mark_room_removed(&id).await?;
     if state.recorder.is_recording(&id) {
         if let Err(err) = state.recorder.stop(&app, &id, "stopped").await {
             tracing::warn!(target: "hivecast_lib::commands", room_id = %id, error = %err, "移除房间时停止录制失败");
@@ -952,8 +954,6 @@ pub async fn room_remove(
     state.recorder.resume_auto(&id);
     // 关注池项一起删掉：只解绑会让池扫描把刚移除的房间重新转正。
     // 用户想恢复关注批量，重新导入关注即可。
-    let follow_removed = state.db.delete_douyin_follow_for_room(&id)?;
-    state.db.delete_room(&id)?;
     if follow_removed > 0 {
         tracing::info!(
             target: "hivecast_lib::commands",
@@ -986,19 +986,23 @@ pub async fn room_refresh(
 
     if info.is_live {
         state.recorder.clear_offline(&room.id);
+        let fresh = state
+            .db
+            .get_room(&id)?
+            .ok_or_else(|| AppError::User("房间不存在".into()))?;
         // 和监控同一套门槛（B9）：手动暂停监控、手动停过这一场、刚自然结束
         // 还在静默期、连续失败冷却中——这些情况下「刷新」都不该把录制止起来。
         // 以前只看 auto_record，点一下刷新就能绕过用户刚做的停录决定。
-        if room.auto_record
+        if fresh.auto_record
             && !state.recorder.is_recording(&room.id)
-            && !room.monitor_paused
+            && !fresh.monitor_paused
+            && crate::monitor::auto_record_allowed(&fresh, &info.room_name)
             && !state.recorder.auto_suppressed(&room.id, info.started_at)
             && !state.recorder.auto_blocked(&room.id, info.started_at)
             && !state.recorder.in_failure_cooldown(&room.id)
         {
             // 用刚写回库的房间记录开录：画质 / 线路 / 开播时间都以这次刷新为准。
             let room_id = room.id.clone();
-            let fresh = state.db.get_room(&room_id)?.unwrap_or(room);
             // start_checked 会再查一遍「已被移除 / 监控已暂停」和失败冷却，
             // 与监控路径完全同构，避免刷新走一条更宽松的旁路。
             if let Err(err) = state
@@ -1468,6 +1472,16 @@ fn file_label(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+fn require_post_registered(db: &crate::db::Db, id: &str) -> Result<(), AppError> {
+    if db.has_pending_post_output(id)? {
+        return Err(AppError::User(crate::i18n::text(
+            "这段录像有待登记的后处理成品，请先重试后处理",
+            "This recording has an output waiting to be registered. Retry post-processing first.",
+        ).into()));
+    }
+    Ok(())
+}
+
 fn session_video(session: &RecordSession, active: bool) -> Result<PathBuf, AppError> {
     if active {
         return Err(AppError::User("这段还在录制，先停下再处理".into()));
@@ -1511,58 +1525,31 @@ pub async fn session_remux(
     // 每次手动转封装都用独立任务 ID：固定 `manual:{id}` 会在重试时
     // ON CONFLICT 覆写上一条失败历史，任务中心就看不到真实的重试轨迹。
     let task_id = format!("manual:{session_id}:{}", uuid::Uuid::new_v4());
-    let outcome = crate::post::run(&task_id, &session_id, &path, &cfg, Some(&app)).await;
+    let outcome = crate::post::run_manual(
+        &task_id,
+        &session_id,
+        &path,
+        &cfg,
+        &app,
+        crate::post::ManualPost::Remux,
+    )
+    .await;
+    let _ = app.emit(EVENT_ROOMS_CHANGED, ());
     if outcome.state != crate::post::STATE_DONE {
         let reason = outcome.error.unwrap_or_else(|| "转封装失败".to_string());
-        // 失败/取消也要落库，媒体库才能给出可重试的徽标；主文件保持在原位置。
-        let kept_path = session
-            .file_path
-            .clone()
-            .unwrap_or_else(|| path.display().to_string());
-        let _ = state.db.update_session_post_file(
-            &session_id,
-            &kept_path,
-            session.file_size,
-            session.source_path.as_deref(),
-            "convert",
-            &outcome.state,
-            session.source_deleted,
-            Some(&reason),
-        );
-        let _ = app.emit(EVENT_ROOMS_CHANGED, ());
         return Err(if outcome.state == crate::post::STATE_CANCELLED {
             AppError::User(reason)
         } else {
             AppError::Ffmpeg(reason)
         });
     }
-    // 手动转封装保留源：第一次转封装时把原文件登记为母带，主文件切到新 mp4。
-    // 已经存在 source_path 时沿用原状态，不能把用户「仅删源」的结果重置成未删，
-    // 否则媒体库会显示一个已经不在回收站外的源文件。
-    let switched = outcome.path != path;
-    let source_path = session
-        .source_path
-        .clone()
-        .or_else(|| switched.then(|| path.display().to_string()));
-    let source_deleted = source_path.is_some() && session.source_deleted;
-    state.db.update_session_post_file(
-        &session_id,
-        &outcome.path.display().to_string(),
-        outcome.size,
-        source_path.as_deref(),
-        "convert",
-        "done",
-        source_deleted,
-        None,
-    )?;
     tracing::info!(
         target: "hivecast_lib::commands",
         session_id = %session_id,
         out = %outcome.path.display(),
-        source = ?source_path,
+        source = %path.display(),
         "手动转封装完成并切换主文件"
     );
-    let _ = app.emit(EVENT_ROOMS_CHANGED, ());
     Ok(PostResult {
         kind: "remux".into(),
         path: outcome.path.display().to_string(),
@@ -1996,7 +1983,8 @@ pub async fn post_retry(
     if !matches!(
         session.post_state.as_str(),
         crate::post::STATE_FAILED | crate::post::STATE_CANCELLED
-    ) {
+    ) && !state.db.has_pending_post_output(&session_id)?
+    {
         return Err(AppError::User("只有失败或已取消的后处理才能重试".into()));
     }
     let source = session
@@ -2019,38 +2007,15 @@ pub async fn post_retry(
         cfg.mode = session.post_mode.clone();
     }
     let task_id = format!("manual:{session_id}:retry:{}", uuid::Uuid::new_v4());
-    let outcome = crate::post::run(&task_id, &session_id, &source_path, &cfg, Some(&app)).await;
-    let mode = cfg.mode.clone();
-    if outcome.state == crate::post::STATE_DONE {
-        let main = outcome.path.display().to_string();
-        let keep_source = if outcome.path == source_path {
-            session.source_path.clone()
-        } else {
-            Some(source.clone())
-        };
-        state.db.update_session_post_file(
-            &session_id,
-            &main,
-            outcome.size,
-            keep_source.as_deref(),
-            &mode,
-            &outcome.state,
-            session.source_deleted,
-            None,
-        )?;
-    } else {
-        // 重试失败时主文件仍是源封装，只更新失败原因，不能把可播放路径改坏。
-        state.db.update_session_post_file(
-            &session_id,
-            session.file_path.as_deref().unwrap_or(&source),
-            session.file_size,
-            session.source_path.as_deref(),
-            &mode,
-            &outcome.state,
-            session.source_deleted,
-            outcome.error.as_deref(),
-        )?;
-    }
+    let outcome = crate::post::run_manual(
+        &task_id,
+        &session_id,
+        &source_path,
+        &cfg,
+        &app,
+        crate::post::ManualPost::Retry,
+    )
+    .await;
     let _ = app.emit(EVENT_ROOMS_CHANGED, ());
     if outcome.state != crate::post::STATE_DONE {
         // 失败/取消必须冒泡成错误：前端此前只按 Ok 提示成功，会把失败说成完成（文档 196-11）。
@@ -2103,6 +2068,7 @@ pub async fn media_delete_source(
     ensure_session_idle(&session)?;
     // 确认不是录制中、没有活跃任务后再改烧录登记状态；否则失败路径也会
     // 先动库，用户看到的状态与操作结果不一致。
+    require_post_registered(&state.db, &session_id)?;
     state.db.recover_burn_output(&session_id)?;
     let Some(main) = session.file_path.as_deref() else {
         return Err(AppError::User("这段录像没有主文件".into()));
@@ -2295,7 +2261,8 @@ struct PendingMerge {
     sidecars: Vec<merge_publication::Sidecar>,
     result: PostResult,
     session: MergeRegistration,
-    modified: std::time::SystemTime,
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 // A merge receipt only needs the facts that cannot be recovered from its output.
@@ -2317,7 +2284,14 @@ async fn finish_merge_registration(
     parent: &Path,
     mut pending: PendingMerge,
 ) -> Result<PostResult, AppError> {
-    merge_publication::publish(receipt, parent, &mut pending)?;
+    let owned_receipt = receipt.to_owned();
+    let parent = parent.to_owned();
+    let mut pending = tokio::task::spawn_blocking(move || {
+        merge_publication::publish(&owned_receipt, &parent, &mut pending)?;
+        Ok::<_, AppError>(pending)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))??;
     let path = Path::new(&pending.result.path);
     // Receipts written before measured durations were stored used the input estimate.
     if pending.result.duration_ms.is_none() && pending.session.duration_ms > 0 {
@@ -2527,13 +2501,18 @@ async fn execute_merge(
     );
     session.danmaku_path = chat.path.as_ref().map(|_| "out.jsonl".to_owned());
     merged.path = "out.mp4".into();
-    let pending = PendingMerge {
-        sidecars: merge_publication::sidecars(&staged)?,
-        result: merged,
-        session,
-        modified: staged.metadata()?.modified()?,
-    };
-    merge_publication::checkpoint(&dir, &pending)?;
+    let pending = tokio::task::spawn_blocking(move || {
+        let pending = PendingMerge {
+            sidecars: merge_publication::sidecars(&staged)?,
+            result: merged,
+            session,
+            sha256: Some(crate::fsutil::file_sha256(&staged)?),
+        };
+        merge_publication::checkpoint(&dir, &pending)?;
+        Ok::<_, AppError>(pending)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))??;
     finish_merge_registration(db, receipt, parent, pending).await
 }
 
@@ -2820,7 +2799,7 @@ mod tests {
                 danmaku_path: None,
                 danmaku_count: 0,
             },
-            modified: std::time::SystemTime::now(),
+            sha256: None,
         };
         std::fs::write(
             &receipt,
@@ -3271,7 +3250,7 @@ mod tests {
                 danmaku_count: 1,
             },
             sidecars: merge_publication::sidecars(&staged).unwrap(),
-            modified: staged.metadata().unwrap().modified().unwrap(),
+            sha256: Some(crate::fsutil::file_sha256(&staged).unwrap()),
         };
         merge_publication::checkpoint(&dir, &pending).unwrap();
         std::fs::create_dir(&receipt).unwrap(); // The journal's rename is refused.
@@ -3287,14 +3266,43 @@ mod tests {
         let moved = tmp.path().join("new-portable-root");
         std::fs::rename(&root, &moved).unwrap();
         let receipt = moved.join("pending.json");
-        let merge_publication::Journal::Ready(recovered) =
-            merge_publication::load(&receipt).unwrap()
-        else {
-            panic!("expected ready receipt")
+        let read_pending = || match merge_publication::load(&receipt).unwrap() {
+            merge_publication::Journal::Ready(pending) => *pending,
+            _ => panic!("expected ready receipt"),
         };
+        let recovered = read_pending();
         assert!(Path::new(&recovered.result.path).is_relative());
         db.exec_batch_for_test("DROP TRIGGER fail").unwrap();
-        let out = finish_merge_registration(&db, &receipt, &moved, *recovered)
+        let output = moved.join(&recovered.result.path);
+        let journal = std::fs::read(&receipt).unwrap();
+        for path in [output.clone(), output.with_extension("jsonl")] {
+            let original = std::fs::read(&path).unwrap();
+            let modified = path.metadata().unwrap().modified().unwrap();
+            let corrupt = vec![0; original.len()];
+            std::fs::write(&path, &corrupt).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            let error = finish_merge_registration(&db, &receipt, &moved, read_pending())
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("内容已改变"));
+            assert!(db.list_sessions(Some("room"), 10, 0).unwrap().is_empty());
+            assert_eq!(std::fs::read(&receipt).unwrap(), journal);
+            assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+            std::fs::write(path, original).unwrap();
+        }
+        let mut legacy = read_pending();
+        legacy.sha256 = None;
+        let err = finish_merge_registration(&db, &receipt, &moved, legacy)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("缺少内容校验值"));
+        assert_eq!(std::fs::read(&receipt).unwrap(), journal);
+        let out = finish_merge_registration(&db, &receipt, &moved, read_pending())
             .await
             .unwrap();
         assert_eq!(
@@ -4592,6 +4600,11 @@ pub async fn bilibili_qr_start() -> Result<QrTicket, AppError> {
 }
 
 #[tauri::command]
+pub fn bilibili_qr_cancel(qrcode_key: String) {
+    crate::account::bilibili_qr_cancel(&qrcode_key);
+}
+
+#[tauri::command]
 pub async fn bilibili_qr_poll(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -4900,6 +4913,7 @@ pub async fn media_delete(
 
     if delete_file {
         // 仅删库记录时不能访问外置盘点待登记成品：外置盘离线仍应允许清掉失效行。
+        require_post_registered(&state.db, &session_id)?;
         state.db.recover_burn_output(&session_id)?;
         delete_recording_files(&state.db, &session).await?;
     }
@@ -4947,6 +4961,9 @@ pub async fn media_delete_group(
     }
     // 确认整场均非录制中且无活跃后处理后再补登记烧录，避免被拒绝的删除请求改动库状态。
     if delete_file {
+        for session in &sessions {
+            require_post_registered(&state.db, &session.id)?;
+        }
         for session in &sessions {
             state.db.recover_burn_output(&session.id)?;
         }
@@ -5131,6 +5148,7 @@ pub fn task_run_events(
     run_id: String,
     before_at: Option<i64>,
     before_id: Option<i64>,
+    after_id: Option<i64>,
     limit: Option<usize>,
 ) -> Result<hivecast_ipc::TaskEventPage, AppError> {
     let mut event_run_ids = vec![run_id.clone()];
@@ -5143,9 +5161,11 @@ pub fn task_run_events(
         }
     }
     let before = before_at.zip(before_id);
-    let mut page = state
-        .db
-        .task_event_page(&event_run_ids, before, limit.unwrap_or(200))?;
+    let limit = limit.unwrap_or(200);
+    let mut page = match after_id {
+        Some(id) => state.db.task_event_after(&event_run_ids, id, limit)?,
+        None => state.db.task_event_page(&event_run_ids, before, limit)?,
+    };
     for event in &mut page.events {
         crate::i18n::localize_burn_message(&event.kind, &mut event.message);
     }

@@ -38,6 +38,8 @@ type Props = {
   windowMs?: number;
   /** 新窗口应该从流内第几秒开始播（不传就从头播）。 */
   startAtSec?: number;
+  /** 恢复之前暂停的录像时，定位到原位置后等待用户点播放。 */
+  startPaused?: boolean;
   /** 请求跳到整段的某个位置；落在窗口外由外层重开一个窗口。 */
   onSeek?: (positionMs: number) => void;
   /** 播放位置（相对整段开头）变化，录像回放用它驱动弹幕轨。 */
@@ -84,6 +86,13 @@ const EMPTY_STATS: PlayerStats = {
   dropRate: 0,
   dropRatio: 0,
 };
+
+function containsSeekTarget(ranges: TimeRanges, target: number): boolean {
+  for (let index = 0; index < ranges.length; index += 1) {
+    if (ranges.start(index) <= target && target <= ranges.end(index)) return true;
+  }
+  return false;
+}
 
 type PlayerButtonProps = {
   children: ReactNode;
@@ -210,6 +219,7 @@ export default function Player({
   startMs = 0,
   windowMs,
   startAtSec,
+  startPaused = false,
   onSeek,
   onPositionChange,
   onPlayingChange,
@@ -346,7 +356,11 @@ export default function Player({
   const playingChangeRef = useRef(onPlayingChange);
   playingChangeRef.current = onPlayingChange;
 
+  const startPausedRef = useRef(startPaused);
+  startPausedRef.current = startPaused;
+
   const startPlayback = (video: HTMLVideoElement) => {
+    if (startPausedRef.current) return;
     startingRef.current = true;
     video.muted = true;
     void video
@@ -474,18 +488,15 @@ export default function Player({
         video.removeEventListener("loadedmetadata", tryStart);
       };
       const tryStart = () => {
-        if (started) return;
-        const ranges = video.seekable;
-        const end = ranges.length > 0 ? ranges.end(ranges.length - 1) : 0;
-        if (end + 0.25 < target) return;
-        started = true;
+        if (started || !containsSeekTarget(video.seekable, target)) return;
         try {
           video.currentTime = target;
           seekFloorRef.current = target;
         } catch {
-          /* seekable 在个别 WebKit 版本上会瞬时变化，先把进度基准落到实际位置 */
-          seekFloorRef.current = video.currentTime;
+          // WebKit 的范围可能刚变化，等下一次更新后再尝试。
+          return;
         }
+        started = true;
         finish();
         startPlayback(video);
       };
@@ -497,6 +508,9 @@ export default function Player({
         started = true;
         // 无法再等 seekable：从当前位置起播，进度基准跟实际画面走。
         seekFloorRef.current = video.currentTime;
+        const position = startMs + video.currentTime * 1000;
+        setPositionMs(position);
+        onPositionChange?.(position);
         finish();
         startPlayback(video);
       }, 8_000);
@@ -519,7 +533,7 @@ export default function Player({
   // 同窗复用：后端可能返回同一个 url、只更新 offsetMs。此时 hls 不会重建，
   // 必须由 startAtSec 变化把 local currentTime 拉到新位置。
   // 仅在 url 未变时触发，避免新 url 首次起播时与 hls.js / Safari onLoaded 竞态。
-  const lastStartUrlRef = useRef(url);
+  const lastStartUrlRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     const sameUrl = lastStartUrlRef.current === url;
     lastStartUrlRef.current = url;
@@ -543,9 +557,7 @@ export default function Player({
         cleanup();
         return;
       }
-      const ranges = video.seekable;
-      const end = ranges.length > 0 ? ranges.end(ranges.length - 1) : 0;
-      if (end + 0.25 < target) return;
+      if (!containsSeekTarget(video.seekable, target)) return;
       try {
         video.currentTime = target;
         seekFloorRef.current = target;
@@ -737,7 +749,12 @@ export default function Player({
   }, [hotkeys, vod, positionMs, scrubMs, startMs, windowMs, mediaDuration, durationMs, onSeek, onPositionChange, onToggleDanmaku, volume]);
 
   const muted = volume === 0;
-  const pipSupported = typeof document !== "undefined" && document.pictureInPictureEnabled !== false;
+  const pipSupported =
+    typeof document !== "undefined" &&
+    document.pictureInPictureEnabled === true &&
+    typeof document.exitPictureInPicture === "function" &&
+    typeof HTMLVideoElement !== "undefined" &&
+    typeof HTMLVideoElement.prototype.requestPictureInPicture === "function";
 
   useEffect(() => {
     setElapsed(0);
@@ -750,11 +767,15 @@ export default function Player({
     else setReloadKey((value) => value + 1);
   };
 
-  const togglePip = () => {
+  const togglePip = async () => {
     const video = videoRef.current;
-    if (!video || !pipSupported) return;
-    if (document.pictureInPictureElement) void document.exitPictureInPicture();
-    else void video.requestPictureInPicture().catch(() => undefined);
+    if (!pipSupported || typeof video?.requestPictureInPicture !== "function") return;
+    try {
+      if (document.pictureInPictureElement) await document.exitPictureInPicture();
+      else await video.requestPictureInPicture();
+    } catch {
+      // WebView 可能因视频尚未就绪或系统策略拒绝切换。
+    }
   };
 
   const playbackPct = durationMs && durationMs > 0 ? Math.min(100, ((scrubMs ?? positionMs) / durationMs) * 100) : 0;

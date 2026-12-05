@@ -1325,6 +1325,8 @@ pub struct RunView {
     pub started_at: i64,
     #[ts(type = "number | null")]
     pub ended_at: Option<i64>,
+    /// 与任务中心汇总使用同一快照和 24 小时失败判据。
+    pub failed_recently: bool,
     #[ts(type = "number")]
     pub duration_ms: i64,
     #[ts(type = "number")]

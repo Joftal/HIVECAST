@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（SemVer，不带 v；正式版例 0.2.0，预发布例 0.2.0-rc.1）'
+        description: '发行版本（如 0.2.0 或 0.2.0-rc.1，不支持 v 前缀和 + 构建元数据）'
         required: true
         type: string
       prerelease:
@@ -42,18 +42,22 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
     steps:
-      - name: Check SemVer and release channel
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .node-version
+
+      - name: Check version and release channel
         id: check
         env:
           VERSION: ${{ inputs.version }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
-          SEMVER='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$'
-          if [[ ! "$VERSION" =~ $SEMVER ]]; then
-            echo "::error::版本号必须是 SemVer，例如 0.2.0 或 0.2.0-rc.1，不能带 v 前缀"
-            exit 1
-          fi
+          node scripts/ci/set-version.mjs --check "$VERSION"
           if [[ "$VERSION" == *-* ]]; then IS_PRE=true; else IS_PRE=false; fi
           if [[ "$IS_PRE" != "$PRERELEASE" ]]; then
             echo "::error::版本号 $VERSION 与 prerelease=$PRERELEASE 不一致：带 - 后缀必须勾选预发布，正式版不能勾选"
@@ -378,11 +382,25 @@ jobs:
             echo "::error::版本号与 prerelease 输入不一致"
             exit 1
           fi
+          packages=(
+            "HIVECAST-v${VERSION}-Windows-x64-setup.exe"
+            "HIVECAST-v${VERSION}-Windows-x64-portable.zip"
+            "HIVECAST-v${VERSION}-macOS-universal.dmg"
+          )
+          attachments=()
+          for package in "${packages[@]}"; do
+            path="release-assets/$package"
+            if [[ ! -f "$path" || ! -s "$path" ]]; then
+              echo "::error::发布资产缺失或为空：$package"
+              exit 1
+            fi
+            attachments+=("$path")
+          done
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
             echo "::error::tag v$VERSION 已存在，拒绝覆盖发布"
             exit 1
           fi
-          (cd release-assets && sha256sum HIVECAST-* > SHA256SUMS.txt)
+          (cd release-assets && sha256sum -- "${packages[@]}" > SHA256SUMS.txt)
           ls -lh release-assets
           cat release-assets/SHA256SUMS.txt
 
@@ -406,7 +424,7 @@ jobs:
             ')
             args+=("--latest=$latest")
           fi
-          gh release create "v$VERSION" release-assets/* \
+          gh release create "v$VERSION" "${attachments[@]}" release-assets/SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "HIVECAST v$VERSION" \

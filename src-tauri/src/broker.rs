@@ -27,6 +27,7 @@ struct StreamKey {
     platform: String,
     room_key: String,
     qn: u32,
+    credential_generation: u64,
 }
 
 impl StreamKey {
@@ -35,6 +36,7 @@ impl StreamKey {
             platform: room.platform.to_string(),
             room_key: room.room_key.clone(),
             qn,
+            credential_generation: crate::credential::generation(&room.platform),
         }
     }
 }
@@ -180,7 +182,9 @@ impl StreamBroker {
         inner.group_inflight.remove(&key);
         match result {
             Ok(plan) => {
-                if inner.epoch != epoch {
+                if inner.epoch != epoch
+                    || key.credential_generation != crate::credential::generation(&key.platform)
+                {
                     tracing::debug!(
                         platform = room.platform,
                         room = %room.room_key,
@@ -193,6 +197,10 @@ impl StreamBroker {
                     inner.failures.remove(&gate_key);
                 }
                 let plan = Arc::new(plan);
+                inner.groups.retain(|cached, _| {
+                    cached.platform != key.platform
+                        || cached.credential_generation == key.credential_generation
+                });
                 inner.groups.insert(
                     key,
                     Cached {
@@ -203,7 +211,9 @@ impl StreamBroker {
                 Ok(plan)
             }
             Err(err) => {
-                if inner.epoch != epoch {
+                if inner.epoch != epoch
+                    || key.credential_generation != crate::credential::generation(&key.platform)
+                {
                     tracing::debug!(
                         platform = room.platform,
                         room = %room.room_key,
@@ -465,6 +475,28 @@ fn backoff(attempts: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_credentials_rekeys_only_the_affected_platform_plans() {
+        let mut a = RoomRef {
+            platform: "test-p1-platform-a".into(),
+            room_key: "123".into(),
+            canonical_url: String::new(),
+            input: String::new(),
+        };
+        let mut b = a.clone();
+        b.platform = "test-p1-platform-b".into();
+        let first = StreamKey::new(&a, 100);
+        let other = StreamKey::new(&b, 100);
+        crate::credential::set(&a.platform, "fixture=first");
+        assert_ne!(StreamKey::new(&a, 100), first);
+        assert_eq!(StreamKey::new(&b, 100), other);
+        crate::credential::remove(&a.platform);
+        let removed = StreamKey::new(&a, 100);
+        assert_ne!(removed, first);
+        a.platform = b.platform;
+        assert_eq!(StreamKey::new(&a, 100), other);
+    }
 
     #[test]
     fn backoff_grows_and_caps() {

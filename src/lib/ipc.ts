@@ -672,6 +672,10 @@ export async function bilibiliQrStart(): Promise<QrTicket> {
   return invoke<QrTicket>("bilibili_qr_start");
 }
 
+export async function bilibiliQrCancel(qrcodeKey: string): Promise<void> {
+  return invoke<void>("bilibili_qr_cancel", { qrcodeKey });
+}
+
 export async function bilibiliQrPoll(qrcodeKey: string): Promise<QrPoll> {
   return invoke<QrPoll>("bilibili_qr_poll", { qrcodeKey });
 }
@@ -753,11 +757,13 @@ export async function taskRunEvents(
   runId: string,
   before?: { at: number; id: number },
   limit = 200,
+  afterId?: number,
 ): Promise<TaskEventPage> {
   return invoke<TaskEventPage>("task_run_events", {
     runId,
     beforeAt: before?.at ?? null,
     beforeId: before?.id ?? null,
+    afterId: afterId ?? null,
     limit,
   });
 }

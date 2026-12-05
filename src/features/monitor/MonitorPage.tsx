@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Button, Switch, cx } from "../../components/ui/Controls";
@@ -618,6 +618,7 @@ export default function MonitorPage({
   const [qualities, setQualities] = useState<QualityInfo[] | null>(null);
   const [optionsKey, setOptionsKey] = useState<{ roomId: string; qn: number } | null>(null);
   const [lineBusy, setLineBusy] = useState(false);
+  const optionsRequest = useRef(0);
   const [removeDone, setRemoveDone] = useState(false);
 
   // 详情抽屉不再展示录制列表，只为「已录」汇总取一次 totalBytes。
@@ -728,10 +729,15 @@ export default function MonitorPage({
     };
   }, [load, requestReload]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setLines(null);
     setQualities(null);
     setOptionsKey(null);
+    setLineBusy(false);
+    return () => { optionsRequest.current += 1; };
+  }, [selectedId]);
+
+  useEffect(() => {
     setRemoveDone(false);
     setDrawerSummary(null);
     if (!selectedId || !isTauri()) return;
@@ -955,20 +961,25 @@ export default function MonitorPage({
   };
 
   const loadOptions = async (roomId: string, qn: number, force = false) => {
+    if (selectedIdRef.current !== roomId) return;
     if (!force && optionsKey?.roomId === roomId && optionsKey.qn === qn && qualities) return;
+    const request = ++optionsRequest.current;
+    const isCurrent = () => request === optionsRequest.current && selectedIdRef.current === roomId;
     setLineBusy(true);
     try {
       const next = await roomStreamOptions(roomId, qn);
-      if (selectedIdRef.current !== roomId) return;
+      if (!isCurrent()) return;
       setQualities(next.qualities);
       setLines(next.lines);
       setOptionsKey({ roomId, qn });
     } catch (err) {
+      if (!isCurrent()) return;
       setQualities(null);
       setLines([]);
+      setOptionsKey(null);
       notify.error(err);
     } finally {
-      setLineBusy(false);
+      if (isCurrent()) setLineBusy(false);
     }
   };
 

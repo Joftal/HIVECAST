@@ -17,6 +17,7 @@ import { formatDroppedFrames } from "./playerStats";
 import SplitStage, { type DragPayload, type DropZone, type SplitStageHandle } from "./SplitStage";
 import {
   buildTree,
+  computeLayout,
   leafCount,
   parseLayout,
   portraitTree,
@@ -29,7 +30,6 @@ import { LayoutGlyph, type LayoutKind } from "../../components/ui/LayoutGlyph";
 import {
   isTauri,
   layoutGet,
-  layoutSet,
   onRoomChanged,
   onRoomsChanged,
   onViewChanged,
@@ -48,7 +48,7 @@ import {
   type ViewSlotInfo,
 } from "../../lib/ipc";
 import { lineText, qualityText, unavailableQualityHint } from "../../lib/platformText";
-import { whenViewsIdle } from "../../lib/viewLifecycle";
+import { runViewTransition, saveWatchLayout, whenViewsIdle, whenWatchLayoutSaved } from "../../lib/viewLifecycle";
 import { useWatchPrefs } from "../../lib/watchPrefs";
 import { patchRoomView } from "../monitor/roomViewPatch";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -61,7 +61,7 @@ type Props = {
   /** 从监控页多选进入时带过来的房间；nonce 变化才会重新应用。 */
   seed?: WatchSeed | null;
   /** 应用完立刻通知上层清空 seed，避免切回本页时又覆盖一次。 */
-  onSeedApplied?: () => void;
+  onSeedApplied?: (nonce: number) => void;
   /** 全屏时上层要收起顶栏；退出全屏再放回来。 */
   onImmersiveChange?: (immersive: boolean) => void;
 };
@@ -138,16 +138,22 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
   useEffect(() => {
     if (!isTauri()) return;
     let disposed = false;
-    let offView: (() => void) | undefined;
-    let offRooms: (() => void) | undefined;
-    let offRoom: (() => void) | undefined;
+    const listeners: (() => void)[] = [];
     let roomsTimer: number | undefined;
+    const keepListener = async (registration: Promise<() => void>) => {
+      try {
+        const off = await registration;
+        if (disposed) off();
+        else listeners.push(off);
+      } catch (err) {
+        if (!disposed) notify.error(err);
+      }
+    };
 
     void (async () => {
       // 先等上一次「离开观看页」的挂起跑完，避免读到还没清掉的旧槽位。
-      await whenViewsIdle();
-      // seed 由下面的 effect 应用，这里别抢着恢复旧布局。
-      const seeded = Boolean(seed && seed.nonce !== seedRef.current);
+      await Promise.all([whenViewsIdle(), whenWatchLayoutSaved()]);
+      if (disposed) return;
       let canPersist = true;
       try {
         const [raw, nextRooms, nextSlots] = await Promise.all([layoutGet(), roomsList(), viewSlots()]);
@@ -157,8 +163,9 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
         setRoomsLoaded(true);
         const savedLayout = parseLayout(raw);
         if (raw && !savedLayout) canPersist = false;
-        if (seeded) {
-          // 等 applySeed 把 order/tree 一次设好。
+        if (seed || seedRef.current !== 0) {
+          // 监控指定的布局已由 applySeed 应用，启动快照不能覆盖它。
+          canPersist = true;
         } else if (nextSlots.length > 0) {
           // 已有会话（例如开发时热更新）：以会话为准，只套用同路数的版式。
           const ids = [...nextSlots].sort((a, b) => a.slot - b.slot).map((session) => session.roomId);
@@ -168,7 +175,9 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
           // 上次离开时的布局：先摆好格子（离线房间保留占位），再逐路拉起。
           setOrder(savedLayout.rooms);
           setTree(savedLayout.tree);
-          await restore(savedLayout.rooms);
+          await runViewTransition(async () => {
+            if (!disposed && seedRef.current === 0) await restore(savedLayout.rooms);
+          });
         }
       } catch (err) {
         if (!disposed) notify.error(err);
@@ -176,25 +185,24 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
       if (disposed) return;
       persistOk.current = canPersist;
       setBooted(true);
-      offView = await onViewChanged((next) => setSlots(next));
-      offRooms = await onRoomsChanged(() => {
+      void keepListener(onViewChanged((next) => { if (!disposed) setSlots(next); }));
+      void keepListener(onRoomsChanged(() => {
+        if (disposed) return;
         // 集合级变化（添加/移除/导入）仍然整表重拉；单房间变化走下面的增量事件。
         if (roomsTimer !== undefined) window.clearTimeout(roomsTimer);
         roomsTimer = window.setTimeout(() => {
-          void roomsList().then(setRooms).catch(() => undefined);
+          void roomsList().then((next) => { if (!disposed) setRooms(next); }).catch(() => undefined);
         }, 200);
-      });
-      offRoom = await onRoomChanged((view) => {
-        setRooms((prev) => patchRoomView(prev, view) ?? prev);
-      });
+      }));
+      void keepListener(onRoomChanged((view) => {
+        if (!disposed) setRooms((prev) => patchRoomView(prev, view) ?? prev);
+      }));
     })();
 
     return () => {
       disposed = true;
       if (roomsTimer !== undefined) window.clearTimeout(roomsTimer);
-      offView?.();
-      offRooms?.();
-      offRoom?.();
+      for (const off of listeners) off();
     };
     // 只在挂载时跑一次；seed 变化由下面的 effect 处理
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -224,7 +232,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
     const payload = serializeLayout(count, tree, order);
     latestLayout.current = payload;
     const timer = window.setTimeout(() => {
-      void layoutSet(payload).catch(() => undefined);
+      void saveWatchLayout(payload);
     }, 500);
     return () => window.clearTimeout(timer);
   }, [tree, order, count, booted]);
@@ -243,15 +251,19 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
   useEffect(() => {
     return () => {
       if (isTauri() && persistOk.current && latestLayout.current) {
-        void layoutSet(latestLayout.current).catch(() => undefined);
+        void saveWatchLayout(latestLayout.current);
       }
     };
   }, []);
 
   useEffect(() => {
-    if (!seed || seed.nonce === seedRef.current) return;
+    if (!seed) return;
     seedRef.current = seed.nonce;
-    void applySeed(seed.ids, seed.kind).finally(() => onSeedApplied?.());
+    let disposed = false;
+    void applySeed(seed.ids, seed.kind, () => disposed).finally(() => {
+      if (!disposed) onSeedApplied?.(seed.nonce);
+    });
+    return () => { disposed = true; };
     // applySeed 用最新 tabs，不需要进依赖
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seed]);
@@ -297,40 +309,43 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
   }
 
   /** 从监控页多选进入：先摆好格子与版式，再按差异复用/新开槽位，不整页重建。 */
-  async function applySeed(ids: string[], kind?: LayoutKind) {
+  async function applySeed(ids: string[], kind: LayoutKind | undefined, disposed: () => boolean) {
     const wanted = ids.slice(0, MAX_SLOTS);
     const layout = treeFor(kind, wanted.length);
     setOrder(wanted);
     setTree(layout.tree);
     setVariant(layout.variant);
     setPortrait(layout.portrait);
+    if (isTauri()) {
+      persistOk.current = true;
+      latestLayout.current = serializeLayout(wanted.length, layout.tree, wanted);
+      void saveWatchLayout(latestLayout.current);
+    }
     setBusy(true);
     try {
-      await whenViewsIdle();
-      const current = await viewSlots();
-      const wantedSet = new Set(wanted);
-      await Promise.all(
-        current
-          .filter((session) => !wantedSet.has(session.roomId))
-          .map((session) => viewClose(session.slot).catch(() => undefined)),
-      );
-      const opened = new Set(current.map((session) => session.roomId));
-      await Promise.all(
-        wanted.map(async (id) => {
-          if (opened.has(id)) return;
-          try {
-            await viewOpen(id);
-          } catch {
-            // 单路失败保留占位，不影响其它格
-          }
-        }),
-      );
+      await runViewTransition(async () => {
+        if (disposed()) return;
+        const current = await viewSlots();
+        if (disposed()) return;
+        const wantedSet = new Set(wanted);
+        await Promise.all(
+          current
+            .filter((session) => !wantedSet.has(session.roomId))
+            .map((session) => viewClose(session.slot).catch(() => undefined)),
+        );
+        if (disposed()) return;
+        const opened = new Set(current.map((session) => session.roomId));
+        await Promise.all(wanted.filter((id) => !opened.has(id)).map((id) =>
+          viewOpen(id).catch(() => undefined),
+        ));
+      });
+      if (disposed()) return;
       setPanelOpen(false);
       await load();
     } catch (err) {
-      notify.error(err);
+      if (!disposed()) notify.error(err);
     } finally {
-      setBusy(false);
+      if (!disposed()) setBusy(false);
     }
   }
 
@@ -1478,38 +1493,18 @@ function SlotCell({
 }
 
 
-type Rect = { x: number; y: number; w: number; h: number };
-
-function miniRects(node: SplitNode, box: Rect, gap: number, out: Map<number, Rect>) {
-  if (node.kind === "leaf") {
-    out.set(node.index, box);
-    return;
-  }
-  const horizontal = node.dir === "row";
-  const avail = (horizontal ? box.w : box.h) - gap;
-  const first = Math.max(0, avail * node.ratio);
-  if (horizontal) {
-    miniRects(node.a, { ...box, w: first }, gap, out);
-    miniRects(node.b, { ...box, x: box.x + first + gap, w: Math.max(0, avail - first) }, gap, out);
-  } else {
-    miniRects(node.a, { ...box, h: first }, gap, out);
-    miniRects(node.b, { ...box, y: box.y + first + gap, h: Math.max(0, avail - first) }, gap, out);
-  }
-}
-
 /** 候选放置器里的小版式图：画出当前切法，并把目标格点亮。 */
 function MiniLayout({ tree, target }: { tree: SplitNode; target: number }) {
-  const rects = new Map<number, Rect>();
-  miniRects(tree, { x: 0, y: 0, w: 100, h: 64 }, 2.5, rects);
+  const { cells } = computeLayout(tree, 100, 64, { pad: 0, gap: 2.5 });
   return (
     <svg viewBox="0 0 100 64" className="h-8 w-full" aria-hidden>
-      {Array.from(rects.entries()).map(([index, rect]) => (
+      {Array.from(cells.entries()).map(([index, rect]) => (
         <rect
           key={index}
-          x={rect.x}
-          y={rect.y}
-          width={rect.w}
-          height={rect.h}
+          x={rect.left}
+          y={rect.top}
+          width={rect.width}
+          height={rect.height}
           rx={3}
           fill={index === target ? "var(--c-accent)" : "var(--c-line-strong)"}
           opacity={index === target ? 0.9 : 0.55}

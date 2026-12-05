@@ -62,7 +62,7 @@ pub fn set_configured_path(path: Option<PathBuf>) {
     clear_probe_caches();
     let normalized = path.map(|path| selection_candidate(&path));
     if let Some(candidate) = normalized.as_ref() {
-        if is_runnable(candidate) {
+        if is_ffmpeg(candidate) {
             tracing::info!(path = %candidate.display(), "使用手动指定的 ffmpeg");
         } else {
             tracing::warn!(
@@ -106,7 +106,7 @@ pub fn resolve_with_source() -> Option<(PathBuf, &'static str)> {
     // 每个候选最多 5 秒，PATH 很长时不能无限串行等下去。
     let deadline = Instant::now() + Duration::from_secs(8);
     if let Some(path) = configured_path() {
-        if is_runnable(&path) {
+        if is_ffmpeg(&path) {
             return Some((path, "manual"));
         }
     }
@@ -118,7 +118,7 @@ pub fn resolve_with_source() -> Option<(PathBuf, &'static str)> {
                 break;
             }
             let candidate = dir.join(exe_name());
-            if is_runnable(&candidate) {
+            if is_ffmpeg(&candidate) {
                 return Some((candidate, "path"));
             }
         }
@@ -130,7 +130,7 @@ pub fn resolve_with_source() -> Option<(PathBuf, &'static str)> {
             break;
         }
         let candidate = dir.join(exe_name());
-        if is_runnable(&candidate) {
+        if is_ffmpeg(&candidate) {
             return Some((candidate, "candidate"));
         }
     }
@@ -390,6 +390,9 @@ pub fn validate_selection(raw: &str) -> Result<PathBuf, String> {
             format!("{} 不是可用的 ffmpeg：{detail}", candidate.display())
         });
     }
+    if !has_ffmpeg_banner(&output.stdout) {
+        return Err(format!("{} 不是 FFmpeg 可执行文件", candidate.display()));
+    }
     // 不 canonicalize：Homebrew 的 /opt/homebrew/bin/ffmpeg 是符号链接，
     // 解析到 Cellar/版本号后，brew upgrade 会让配置直接失效。保留用户选的稳定入口。
     Ok(candidate)
@@ -471,6 +474,23 @@ fn version_of(path: &Path) -> Option<String> {
     }
 }
 
+fn has_ffmpeg_banner(stdout: &[u8]) -> bool {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .any(|line| line.starts_with("ffmpeg version "))
+}
+
+fn is_ffmpeg(path: &Path) -> bool {
+    if crate::process::probes_stopped() || !path.is_file() {
+        return false;
+    }
+    crate::process::tool_probe(
+        crate::process::background(path).arg("-version"),
+        TOOL_TIMEOUT,
+    )
+    .is_ok_and(|output| output.status.success() && has_ffmpeg_banner(&output.stdout))
+}
+
 fn is_runnable(path: &Path) -> bool {
     if crate::process::probes_stopped() || !path.is_file() {
         return false;
@@ -499,6 +519,15 @@ mod tests {
     fn relative_paths_are_rejected() {
         assert!(validate_selection("ffmpeg").is_err());
         assert!(validate_selection("").is_err());
+    }
+
+    #[test]
+    fn ffmpeg_banner_distinguishes_ffprobe_and_other_tools() {
+        assert!(has_ffmpeg_banner(
+            b"ffmpeg version 8.0\r\nconfiguration: ..."
+        ));
+        assert!(!has_ffmpeg_banner(b"ffprobe version 8.0\r\n"));
+        assert!(!has_ffmpeg_banner(b"wrapper version 1.0\n"));
     }
 
     #[test]

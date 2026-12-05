@@ -20,6 +20,7 @@ use crate::error::AppError;
 use crate::platform::RoomInfo;
 
 mod burn_output;
+mod post_output;
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS room (\n    id TEXT PRIMARY KEY,\n    platform TEXT NOT NULL,\n    room_key TEXT NOT NULL,\n    platform_uid TEXT,\n    -- 关注导入标记：抖音关注房可用 follow/feed 批量状态，手动房仍走单房\n    batch_follow INTEGER NOT NULL DEFAULT 0,\n    -- 平台内部房间号：抖音批量状态用 19 位 room_id，room_key 是 web_rid\n    internal_room_id TEXT,\n    canonical_url TEXT NOT NULL,\n    title TEXT NOT NULL DEFAULT '',\n    host_name TEXT NOT NULL DEFAULT '',\n    avatar_url TEXT,\n    cover_url TEXT,\n    area_name TEXT,\n    is_live INTEGER NOT NULL DEFAULT 0,\n    started_at INTEGER,\n    online INTEGER,\n    auto_record INTEGER NOT NULL DEFAULT 1,\n    monitor_paused INTEGER NOT NULL DEFAULT 0,\n    record_qn INTEGER NOT NULL DEFAULT 10000,\n    view_qn INTEGER NOT NULL DEFAULT 0,\n    record_line TEXT,\n    last_checked_at INTEGER,\n    created_at INTEGER NOT NULL,\n    updated_at INTEGER NOT NULL,\n    -- 软删除：移除房间只打时间戳，录像历史仍挂在它上面\n    removed_at INTEGER,\n    last_session_id TEXT,\n    last_session_started_at INTEGER,\n    last_session_duration_ms INTEGER NOT NULL DEFAULT 0,\n    last_session_status TEXT,\n    last_session_reason TEXT,\n    last_session_file_size INTEGER NOT NULL DEFAULT 0,\n    last_session_quality TEXT,\n    note TEXT NOT NULL DEFAULT '',\n    tags TEXT NOT NULL DEFAULT '',\n    title_include TEXT,\n    title_exclude TEXT,\n    split_max_duration_sec INTEGER,\n    split_max_size_mb INTEGER,\n    notify_live INTEGER,\n    notify_error INTEGER,\n    UNIQUE (platform, room_key)\n);\n\n-- 抖音关注池：离线关注没有 web_rid，先留在这里等开播；开播拿到 web_rid 后
 -- 转成正式 room，`promoted_room_id` 指回房间。
@@ -49,8 +50,42 @@ CREATE INDEX IF NOT EXISTS idx_douyin_follow_pending
 
 CREATE TABLE IF NOT EXISTS record_session (\n    id TEXT PRIMARY KEY,\n    room_id TEXT NOT NULL REFERENCES room(id) ON DELETE CASCADE,\n    started_at INTEGER NOT NULL,\n    ended_at INTEGER,\n    status TEXT NOT NULL,\n    reason TEXT,\n    file_path TEXT,\n    file_size INTEGER NOT NULL DEFAULT 0,\n    duration_ms INTEGER NOT NULL DEFAULT 0,\n    quality TEXT,\n    line TEXT,\n    error TEXT,\n    danmaku_path TEXT,\n    danmaku_count INTEGER NOT NULL DEFAULT 0,\n    -- 分割录制：同一场直播的片段共享 group_id，clip_index 从 0 递增\n    group_id TEXT,\n    clip_index INTEGER NOT NULL DEFAULT 0,\n    split_reason TEXT,\n    split_manifest TEXT,\n    -- 后处理：源封装母带 + 派生文件。source_deleted 只表示源已进回收站。\n    source_path TEXT,\n    post_mode TEXT NOT NULL DEFAULT 'source',\n    post_state TEXT NOT NULL DEFAULT 'done',\n    source_deleted INTEGER NOT NULL DEFAULT 0,\n    post_error TEXT,\n    burn_options TEXT,\n    burn_task_id TEXT,\n    burn_path TEXT,\n    burn_state TEXT NOT NULL DEFAULT 'none',\n    burn_error TEXT,\n    quality_history TEXT,\n    burn_receipt TEXT,\n    auto_ass INTEGER NOT NULL DEFAULT 0\n);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_room\n    ON record_session (room_id, started_at DESC);\n\nCREATE INDEX IF NOT EXISTS idx_record_session_status\n    ON record_session (status, started_at DESC);\n\n-- 任务中心按开始时间倒序扫全表；没有这个索引时每次轮询都会临时排序。\nCREATE INDEX IF NOT EXISTS idx_record_session_started\n    ON record_session (started_at DESC);\n";
 
+const TASK_EVENT_FTS_SCHEMA: &str = "
+-- 跨 Run 检索的全文索引：trigram 支持 `LIKE '%foo%'` 的任意子串，
+-- 但至少 3 个字符才进索引；1–2 字符由调用方回退到阶段/状态枚举与 LIKE。
+-- rowid 直接复用 task_event.id，触发器保证增删改同步，避免检索到已删除事件。
+CREATE VIRTUAL TABLE IF NOT EXISTS task_event_fts USING fts5(
+    body,
+    tokenize = 'trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS task_event_fts_ai AFTER INSERT ON task_event BEGIN
+    INSERT INTO task_event_fts(rowid, body)
+    VALUES (new.id,
+        COALESCE(new.message, '') || ' ' || new.stage || ' ' || new.state || ' ' ||
+        new.kind || ' ' || new.task_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS task_event_fts_ad AFTER DELETE ON task_event BEGIN
+    DELETE FROM task_event_fts WHERE rowid = old.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS task_event_fts_au
+AFTER UPDATE OF message, stage, state, kind, task_id ON task_event BEGIN
+    DELETE FROM task_event_fts WHERE rowid = old.id;
+    INSERT INTO task_event_fts(rowid, body)
+    VALUES (new.id,
+        COALESCE(new.message, '') || ' ' || new.stage || ' ' || new.state || ' ' ||
+        new.kind || ' ' || new.task_id);
+END;
+";
+
 /// 后续里程碑追加的表：与初始 SCHEMA 分开，避免每次都要改那一行超长字符串。
 const EXTRA_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS post_output_receipt (
+    session_id TEXT PRIMARY KEY REFERENCES record_session(id) ON DELETE CASCADE,
+    receipt TEXT NOT NULL
+);
 -- 同一秒内的多条场次必须有稳定次序，否则 OFFSET 分页可能重复或漏行。
 CREATE INDEX IF NOT EXISTS idx_record_session_started_id
     ON record_session (started_at DESC, id DESC);
@@ -113,36 +148,11 @@ CREATE TABLE IF NOT EXISTS task_event (
 CREATE INDEX IF NOT EXISTS idx_task_event_run
     ON task_event (run_id, at);
 
+CREATE INDEX IF NOT EXISTS idx_task_event_run_id
+    ON task_event (run_id, id);
+
 CREATE INDEX IF NOT EXISTS idx_task_event_task
     ON task_event (task_id, at);
-
--- 跨 Run 检索的全文索引：trigram 支持 `LIKE '%foo%'` 的任意子串，
--- 但至少 3 个字符才进索引；1–2 字符由调用方回退到阶段/状态枚举与 LIKE。
--- rowid 直接复用 task_event.id，触发器保证增删改同步，避免检索到已删除事件。
-CREATE VIRTUAL TABLE IF NOT EXISTS task_event_fts USING fts5(
-    body,
-    tokenize = 'trigram'
-);
-
-CREATE TRIGGER IF NOT EXISTS task_event_fts_ai AFTER INSERT ON task_event BEGIN
-    INSERT INTO task_event_fts(rowid, body)
-    VALUES (new.id,
-        COALESCE(new.message, '') || ' ' || new.stage || ' ' || new.state || ' ' ||
-        new.kind || ' ' || new.task_id);
-END;
-
-CREATE TRIGGER IF NOT EXISTS task_event_fts_ad AFTER DELETE ON task_event BEGIN
-    DELETE FROM task_event_fts WHERE rowid = old.id;
-END;
-
-CREATE TRIGGER IF NOT EXISTS task_event_fts_au
-AFTER UPDATE OF message, stage, state, kind, task_id ON task_event BEGIN
-    DELETE FROM task_event_fts WHERE rowid = old.id;
-    INSERT INTO task_event_fts(rowid, body)
-    VALUES (new.id,
-        COALESCE(new.message, '') || ' ' || new.stage || ' ' || new.state || ' ' ||
-        new.kind || ' ' || new.task_id);
-END;
 
 -- 一条录像登记在册的全部文件：主文件、源封装母带、后处理派生文件。
 -- record_session 的 file_path/source_path 仍是播放与兼容的主索引，这张表负责完整清单。
@@ -354,7 +364,10 @@ impl Db {
                 true
             }
             Err(err) => {
-                tracing::warn!(error = %err, "回填任务事件全文索引失败，检索将回退 LIKE");
+                tracing::warn!(error = %err, "初始化任务事件全文索引失败，检索将回退 LIKE");
+                if let Err(err) = db.disable_task_event_fts() {
+                    tracing::warn!(error = %err, "停用任务事件全文索引触发器失败");
+                }
                 false
             }
         };
@@ -899,15 +912,20 @@ impl Db {
     ///
     /// 不能只把 promoted_room_id 置空：关注仍在池里，下一轮扫描会把刚删掉的
     /// 房间重新转正，用户会看到「删了又回来」。要恢复关注批量，重新导入即可。
-    pub fn delete_douyin_follow_for_room(&self, room_id: &str) -> Result<usize, AppError> {
-        let removed = self
-            .lock()
-            .execute(
-                "DELETE FROM douyin_follow WHERE promoted_room_id = ?1",
-                params![room_id],
-            )
-            .map_err(db_err)?;
-        Ok(removed)
+    fn delete_douyin_follow_for_room_in(
+        conn: &Connection,
+        room_id: &str,
+    ) -> Result<usize, AppError> {
+        conn.execute(
+            "DELETE FROM douyin_follow WHERE promoted_room_id = ?1",
+            params![room_id],
+        )
+        .map_err(db_err)
+    }
+
+    #[cfg(test)]
+    fn delete_douyin_follow_for_room(&self, room_id: &str) -> Result<usize, AppError> {
+        Self::delete_douyin_follow_for_room_in(&self.lock(), room_id)
     }
 
     /// 没有结构性变化时的写库：只更新在线人数与检测时间，且最多 min_interval 秒一次（G2）。
@@ -987,16 +1005,19 @@ impl Db {
     /// 一起带走（文件还在磁盘上，媒体库却再也看不到）。这里只打 removed_at，
     /// 监控列表把它过滤掉，历史录像仍能从该房间的「录制文件」里找到；
     /// 重新添加同一房间会清掉标记并恢复它。
-    pub fn delete_room(&self, id: &str) -> Result<(), AppError> {
+    pub fn delete_room(&self, id: &str) -> Result<usize, AppError> {
         let now = now_ts();
-        self.lock()
-            .execute(
-                "UPDATE room SET removed_at = ?2, monitor_paused = 1, updated_at = ?2
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(db_err)?;
+        let removed = Self::delete_douyin_follow_for_room_in(&tx, id)?;
+        tx.execute(
+            "UPDATE room SET removed_at = ?2, monitor_paused = 1, updated_at = ?2
                   WHERE id = ?1",
-                params![id, now],
-            )
-            .map_err(db_err)?;
-        Ok(())
+            params![id, now],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(removed)
     }
 
     /// 恢复一个软删除的房间：重新进入监控列表，并马上安排一次检查。
@@ -2086,6 +2107,7 @@ impl Db {
                             OR split_manifest IS NOT NULL
                             OR burn_state = 'running'
                             OR burn_receipt IS NOT NULL
+                            OR EXISTS (SELECT 1 FROM post_output_receipt WHERE session_id=record_session.id)
                             OR post_state IN ('recording','sealed','posting','validating','committing'))
                   GROUP BY COALESCE(group_id,id)
                   ORDER BY MIN(started_at) DESC",
@@ -2166,7 +2188,26 @@ impl Db {
     /// 触发器已经接管新事件，因此只需把历史行按 id 写进索引。
     fn ensure_task_event_fts(&self) -> Result<usize, AppError> {
         let mut conn = self.lock();
-        let ready: Option<String> = conn
+        let tx = conn.transaction().map_err(db_err)?;
+        let existing_objects: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_schema
+                  WHERE (type = 'table' AND name = 'task_event_fts')
+                     OR (type = 'trigger' AND tbl_name = 'task_event'
+                         AND name IN ('task_event_fts_ai', 'task_event_fts_ad', 'task_event_fts_au'))",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        tx.execute_batch(TASK_EVENT_FTS_SCHEMA).map_err(db_err)?;
+        // 即使旧库有回填标记，也要确认当前表能执行真正的 FTS 查询。
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_event_fts WHERE task_event_fts MATCH 'hivecast')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(db_err)?;
+        let ready: Option<String> = tx
             .query_row(
                 "SELECT value FROM app_setting WHERE key = 'db.task_event_fts_v1'",
                 [],
@@ -2174,10 +2215,10 @@ impl Db {
             )
             .optional()
             .map_err(db_err)?;
-        if ready.as_deref() == Some("1") {
+        if existing_objects == 4 && ready.as_deref() == Some("1") {
+            tx.commit().map_err(db_err)?;
             return Ok(0);
         }
-        let tx = conn.transaction().map_err(db_err)?;
         tx.execute("DELETE FROM task_event_fts", [])
             .map_err(db_err)?;
         let count = tx
@@ -2197,6 +2238,20 @@ impl Db {
         .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(count)
+    }
+
+    fn disable_task_event_fts(&self) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(db_err)?;
+        // 旧库可能留下触发器；停用后增删改事件也能继续使用普通表。
+        tx.execute_batch(
+            "DROP TRIGGER IF EXISTS task_event_fts_ai;
+             DROP TRIGGER IF EXISTS task_event_fts_ad;
+             DROP TRIGGER IF EXISTS task_event_fts_au;
+             DELETE FROM app_setting WHERE key = 'db.task_event_fts_v1';",
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)
     }
 
     /// 追加一条阶段事件。id 由 SQLite 自增，传入值会被忽略。
@@ -2387,6 +2442,26 @@ impl Db {
         before: Option<(i64, i64)>,
         limit: usize,
     ) -> Result<hivecast_ipc::TaskEventPage, AppError> {
+        self.task_event_window(run_ids, before, None, limit)
+    }
+
+    /// 活动 Run 按追加 id 正向翻页，包含时钟回拨或延迟写入的事件。
+    pub fn task_event_after(
+        &self,
+        run_ids: &[String],
+        after_id: i64,
+        limit: usize,
+    ) -> Result<hivecast_ipc::TaskEventPage, AppError> {
+        self.task_event_window(run_ids, None, Some(after_id), limit)
+    }
+
+    fn task_event_window(
+        &self,
+        run_ids: &[String],
+        before: Option<(i64, i64)>,
+        after_id: Option<i64>,
+        limit: usize,
+    ) -> Result<hivecast_ipc::TaskEventPage, AppError> {
         if run_ids.is_empty() {
             return Ok(hivecast_ipc::TaskEventPage {
                 events: Vec::new(),
@@ -2411,10 +2486,17 @@ impl Db {
                 values.push(SqlValue::Integer(at));
                 values.push(SqlValue::Integer(id));
             }
+            let order = if let Some(id) = after_id {
+                where_sql.push_str(" AND id > ?");
+                values.push(SqlValue::Integer(id));
+                "id ASC"
+            } else {
+                "at DESC, id DESC"
+            };
             let sql = format!(
                 "SELECT id, task_id, run_id, kind, stage, state, percent, message, at
                    FROM task_event WHERE {where_sql}
-                  ORDER BY at DESC, id DESC LIMIT ?"
+                  ORDER BY {order} LIMIT ?"
             );
             values.push(SqlValue::Integer(limit as i64 + 1));
             let mut stmt = conn.prepare(&sql).map_err(db_err)?;
@@ -2437,11 +2519,16 @@ impl Db {
                 events.push(row.map_err(db_err)?);
             }
         }
-        // 跨分块合并后仍只保留最新的一页；多取 1 条判断是否还有更早。
-        events.sort_by_key(|event| std::cmp::Reverse((event.at, event.id)));
+        if after_id.is_some() {
+            events.sort_by_key(|event| event.id);
+        } else {
+            events.sort_by_key(|event| std::cmp::Reverse((event.at, event.id)));
+        }
         let has_more = events.len() > limit;
         events.truncate(limit);
-        events.reverse();
+        if after_id.is_none() {
+            events.reverse();
+        }
         Ok(hivecast_ipc::TaskEventPage { events, has_more })
     }
 
@@ -4241,7 +4328,7 @@ mod tests {
     }
 
     #[test]
-    fn burn_registration_tolerates_cross_volume_timestamp_rounding() {
+    fn burn_registration_requires_matching_bytes_and_tolerates_timestamp_rounding() {
         let (db, _path) = temp_db("burn-mtime-tolerance");
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("show.flv");
@@ -4278,15 +4365,65 @@ mod tests {
                     .is_some_and(|name| name.starts_with("show.danmaku") && name.ends_with(".mp4"))
             })
             .expect("发布的烧录文件");
-        let file = std::fs::File::options().write(true).open(&output).unwrap();
-        let modified = file.metadata().unwrap().modified().unwrap();
-        file.set_modified(modified + std::time::Duration::from_secs(1))
+        let receipt = || {
+            db.lock()
+                .query_row(
+                    "SELECT burn_receipt FROM record_session WHERE id='s'",
+                    [],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .unwrap()
+        };
+        let journal = receipt().unwrap();
+        let mut legacy: serde_json::Value = serde_json::from_str(&journal).unwrap();
+        legacy.as_object_mut().unwrap().remove("sha256");
+        let legacy = legacy.to_string();
+        db.lock()
+            .execute(
+                "UPDATE record_session SET burn_receipt=?1 WHERE id='s'",
+                [&legacy],
+            )
             .unwrap();
-        drop(file);
+        assert!(db
+            .recover_burn_output("s")
+            .unwrap_err()
+            .to_string()
+            .contains("缺少内容校验值"));
+        assert_eq!(receipt(), Some(legacy));
+        db.lock()
+            .execute(
+                "UPDATE record_session SET burn_receipt=?1 WHERE id='s'",
+                [&journal],
+            )
+            .unwrap();
 
+        let modified = output.metadata().unwrap().modified().unwrap();
+        std::fs::write(&output, b"damage").unwrap();
+        let set_modified = |at| {
+            std::fs::File::options()
+                .write(true)
+                .open(&output)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        set_modified(modified);
+        assert!(db
+            .recover_burn_output("s")
+            .unwrap_err()
+            .to_string()
+            .contains("内容已改变"));
+        assert_eq!(receipt(), Some(journal));
+        assert_eq!(std::fs::read(&output).unwrap(), b"damage");
+        assert_eq!(db.get_session("s").unwrap().unwrap().burn_state, "failed");
+        assert!(db.get_session("s").unwrap().unwrap().burn_path.is_none());
+
+        std::fs::write(&output, b"burned").unwrap();
+        set_modified(modified + std::time::Duration::from_secs(1));
         let recovered = db.recover_burn_output("s").unwrap();
         assert_eq!(recovered.as_deref(), Some(output.as_path()));
         assert_eq!(db.get_session("s").unwrap().unwrap().burn_state, "done");
+        assert!(receipt().is_none());
     }
 
     #[test]
@@ -5242,6 +5379,52 @@ mod tests {
     }
 
     #[test]
+    fn broken_task_event_index_allows_startup_writes_and_later_backfill() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("hivecast.db");
+        let db = Db::open(&path).unwrap();
+        db.lock()
+            .execute_batch(
+                "DROP TABLE task_event_fts;
+                 CREATE TABLE task_event_fts (unrelated TEXT);",
+            )
+            .unwrap();
+        drop(db);
+
+        let db = Db::open(&path).unwrap();
+        assert!(!db.fts_ready.load(std::sync::atomic::Ordering::Relaxed));
+        db.task_event(&hivecast_ipc::TaskEvent {
+            id: 0,
+            task_id: "post:legacy".into(),
+            run_id: Some("session:legacy".into()),
+            kind: "post".into(),
+            stage: "thumbnail".into(),
+            state: "failed".into(),
+            percent: 0,
+            message: Some("fallback evidence".into()),
+            at: 10,
+        })
+        .unwrap();
+        assert_eq!(
+            db.task_event_search("fallback evidence", true, None, 10)
+                .unwrap()
+                .total,
+            1
+        );
+        db.lock().execute("DROP TABLE task_event_fts", []).unwrap();
+        drop(db);
+
+        let db = Db::open(&path).unwrap();
+        assert!(db.fts_ready.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(
+            db.task_event_search("fallback evidence", true, None, 10)
+                .unwrap()
+                .total,
+            1
+        );
+    }
+
+    #[test]
     fn task_events_keeps_the_newest_events_when_capped() {
         let (db, _path) = temp_db("task-event-newest");
         for at in 1..=5 {
@@ -5320,6 +5503,49 @@ mod tests {
             last.events.iter().map(|event| event.at).collect::<Vec<_>>(),
             vec![1]
         );
+    }
+
+    #[test]
+    fn task_event_after_fills_a_burst_and_keeps_backdated_insertions() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let ids: Vec<String> = vec!["session:parent".into(), "session:clip".into()];
+        let append = |sequence: i64| {
+            db.task_event(&hivecast_ipc::TaskEvent {
+                id: 0,
+                task_id: "post:fixture".into(),
+                run_id: Some(ids[sequence as usize % ids.len()].clone()),
+                kind: "post".into(),
+                stage: "postprocessing".into(),
+                state: "running".into(),
+                percent: 0,
+                message: Some(sequence.to_string()),
+                at: 500 - sequence,
+            })
+            .unwrap();
+        };
+        for seq in 1..=200 {
+            append(seq);
+        }
+        let initial = db.task_event_page(&ids, None, 200).unwrap();
+        let watermark = initial.events.iter().map(|event| event.id).max().unwrap();
+        for seq in 201..=450 {
+            append(seq);
+        }
+        let page = db.task_event_after(&ids, watermark, 200).unwrap();
+        assert_eq!(page.events.len(), 200);
+        assert!(page.has_more);
+        let next = db
+            .task_event_after(&ids, page.events.last().unwrap().id, 200)
+            .unwrap();
+        assert_eq!(next.events.len(), 50);
+        assert!(!next.has_more);
+        let received: Vec<i64> = page
+            .events
+            .iter()
+            .chain(&next.events)
+            .map(|event| event.message.as_deref().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(received, (201..=450).collect::<Vec<_>>());
     }
 
     #[test]

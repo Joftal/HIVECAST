@@ -67,7 +67,10 @@ pub fn run() {
             let handle = app.handle().clone();
             crate::lifecycle::install_exit_handle(handle.clone());
 
-            let paths = paths::resolve(&handle).map_err(Box::<dyn std::error::Error>::from)?;
+            let paths = paths::resolve(&handle).unwrap_or_else(|err| {
+                let context = i18n::text("无法解析 HIVECAST 应用目录", "Cannot resolve HIVECAST application folders");
+                exit_startup(&handle, 1, &format!("{context}: {err}"));
+            });
 
             // 单实例锁：两个进程同时录同一批房间会抢分片、抢缩略图缓存（A7）。
             // 锁跟着进程走，崩溃遗留的 lock 文件不会挡住下次启动。
@@ -85,40 +88,18 @@ pub fn run() {
                             paths.data_dir.display()
                         )
                     };
-                    tracing::error!("{message}");
-                    let _ = handle
-                        .notification()
-                        .builder()
-                        .title("HIVECAST")
-                        .body(&message)
-                        .show();
-                    return Err(message.into());
+                    exit_startup(&handle, 1, &message);
                 }
                 Err(err) => {
-                    tracing::warn!(%err, "已有实例在运行，本次启动退出");
-                    eprintln!(
-                        "{}",
+                    tracing::debug!(%err, "单实例锁已被占用");
+                    exit_startup(
+                        &handle,
+                        0,
                         i18n::text(
-                            "HIVECAST 已在运行，本次启动退出",
-                            "HIVECAST is already running. This launch will exit."
-                        )
-                    );
-                    if let Err(err) = handle
-                        .notification()
-                        .builder()
-                        .title("HIVECAST")
-                        .body(i18n::text(
                             "HIVECAST 已在运行，本次启动已退出",
                             "HIVECAST is already running. This launch has exited.",
-                        ))
-                        .show()
-                    {
-                        tracing::warn!(%err, "系统通知发送失败");
-                    }
-                    // 给通知留出送达时间，再干净退出；文件日志也要落盘。
-                    std::thread::sleep(std::time::Duration::from_millis(300));
-                    logging::shutdown();
-                    std::process::exit(0);
+                        ),
+                    );
                 }
             };
             app.manage(lock);
@@ -127,13 +108,17 @@ pub fn run() {
             let state = match tauri::async_runtime::block_on(AppState::init(&handle, &paths)) {
                 Ok(state) => state,
                 Err(err) => {
-                    tracing::error!(error = %err, "应用状态初始化失败，启动中止");
-                    return Err(Box::<dyn std::error::Error>::from(err));
+                    let context = i18n::text("HIVECAST 初始化失败", "HIVECAST initialization failed");
+                    exit_startup(&handle, 1, &format!("{context}: {err}"));
                 }
             };
             let media_fallback = state.media_fallback.clone();
             let log_fallback = state.log_fallback.clone();
             app.manage(state);
+            #[cfg(target_os = "macos")]
+            if let Err(err) = crate::lifecycle::install_macos_quit_handler() {
+                tracing::error!(%err, "无法安装 macOS 退出请求保护");
+            }
             // 媒体目录回落是「静默改了用户设置」，必须明确告诉用户（H2）。
             if let Some((configured, actual)) = media_fallback {
                 if let Err(err) = handle
@@ -312,9 +297,10 @@ pub fn run() {
                 }
             }
 
-            let window = win_builder
-                .build()
-                .map_err(|err| Box::<dyn std::error::Error>::from(err.to_string()))?;
+            let window = win_builder.build().unwrap_or_else(|err| {
+                let context = i18n::text("无法创建 HIVECAST 主窗口", "Cannot create the HIVECAST main window");
+                exit_startup(&handle, 1, &format!("{context}: {err}"));
+            });
 
             #[cfg(target_os = "windows")]
             {
@@ -429,6 +415,7 @@ pub fn run() {
             commands::credential_save,
             commands::credential_delete,
             commands::bilibili_qr_start,
+            commands::bilibili_qr_cancel,
             commands::bilibili_qr_poll,
             commands::bilibili_refresh_now,
             commands::douyu_qr_start,
@@ -478,7 +465,7 @@ pub fn run() {
         .expect("failed to build HIVECAST");
 
     app.run(|handle, event| {
-        // Cmd+Q / Dock 退出也走同一套任务检查；只有 quit_now 置过 force 才放行。
+        // Tauri 发出的退出请求也要检查活动任务，已确认的退出由 quit_now 放行。
         if let tauri::RunEvent::ExitRequested { api, .. } = &event {
             if !crate::lifecycle::force_quit() {
                 let tasks = handle
@@ -505,14 +492,41 @@ pub fn run() {
         }
         if let tauri::RunEvent::Exit = event {
             tracing::info!("应用开始退出收尾");
-            // macOS Dock 退出 / terminate() 等路径可能直接触发 RunEvent::Exit 而不经过 ExitRequested，
-            // 在此再做一次幂等补写，确保防抖期内或临时写库失败后的窗口几何不丢失。
+            // 在最终退出时幂等收尾，并补写尚在防抖期的窗口几何。
             crate::window_state::flush_now(handle);
             tauri::async_runtime::block_on(drain_app_tasks(handle));
             logging::shutdown();
             tracing::info!("应用退出收尾完成");
         }
     });
+}
+
+/// Tauri 会将 setup 返回的错误变成 panic，需在回调内完成诊断和退出。
+fn exit_startup(app: &tauri::AppHandle, code: i32, message: &str) -> ! {
+    use std::io::Write;
+
+    if code == 0 {
+        tracing::warn!("{message}");
+    } else {
+        tracing::error!("{message}");
+    }
+    let _ = writeln!(std::io::stderr().lock(), "{message}");
+    if let Err(err) = app
+        .notification()
+        .builder()
+        .title("HIVECAST")
+        .body(message)
+        .show()
+    {
+        tracing::warn!(%err, "系统通知发送失败");
+    }
+    if app.try_state::<AppState>().is_some() {
+        tauri::async_runtime::block_on(drain_app_tasks(app));
+    }
+    // 给系统通知留出送达时间，并确保日志线程完成收尾。
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    logging::shutdown();
+    std::process::exit(code);
 }
 
 /// 退出收尾最多等多久；超过后主线程继续退出，避免一个卡死的 FFmpeg 让

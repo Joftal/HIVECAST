@@ -68,7 +68,7 @@ impl Thumbs {
     /// 已经生成过的直接返回可访问地址，省一次 ffmpeg。
     pub fn url_for(&self, session_id: &str) -> Option<String> {
         let path = self.dir.join(format!("{session_id}.jpg"));
-        path.is_file().then(|| {
+        has_image(&path).then(|| {
             self.server
                 .asset_url("thumbs", &format!("{session_id}.jpg"))
         })
@@ -198,64 +198,78 @@ impl Thumbs {
             .await
             .map_err(|err| AppError::from_io(err, &self.dir))?;
         let out = self.dir.join(format!("{session_id}.jpg"));
-        let mut command = crate::process::background_async(ffmpeg::binary());
-        command
-            .arg("-hide_banner")
-            .arg("-nostdin")
-            .arg("-loglevel")
-            .arg("error")
-            .arg("-y");
-        if duration_ms > 0 {
-            // 每个采样点各开一个输入：-ss 放在 -i 前面走快速跳转，只解到目标帧。
-            for point in seek_points(duration_ms) {
-                command
-                    .arg("-ss")
-                    .arg(format!("{:.3}", point as f64 / 1000.0))
-                    .arg("-i")
-                    .arg(source);
-            }
-            command
-                .arg("-filter_complex")
-                .arg(grid_filter())
-                .arg("-frames:v")
-                .arg("1")
-                .arg("-q:v")
-                .arg("4")
-                .arg(&out);
+        let duration_ms = if duration_ms > 0 {
+            duration_ms
         } else {
-            // 时长未知（正在录、或者容器没写时长）时退回一次解码取 9 帧。
-            command
-                .arg("-i")
-                .arg(source)
-                .arg("-vf")
-                .arg(tile_filter(0))
-                .arg("-frames:v")
-                .arg("1")
-                .arg("-q:v")
-                .arg("4")
-                .arg(&out);
-        }
-        let child = command
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|err| AppError::Internal(format!("无法启动 ffmpeg：{err}")))?;
-        crate::process::track_child(&child);
-        let output = child
-            .wait_with_output()
-            .await
-            .map_err(|err| AppError::Internal(format!("等待 ffmpeg 失败：{err}")))?;
-        if !output.status.success() {
-            let text = String::from_utf8_lossy(&output.stderr);
-            return Err(AppError::Ffmpeg(format!("缩略图生成失败：{}", text.trim())));
-        }
-        if !out.is_file() {
-            return Err(AppError::Ffmpeg("缩略图生成失败：没有输出文件".into()));
-        }
+            crate::post::media_duration_ms(source)
+                .await
+                .and_then(|ms| i64::try_from(ms).ok())
+                .unwrap_or(0)
+        };
+        let image = if duration_ms > 0 {
+            match render(source, &self.dir, duration_ms).await {
+                Ok(image) => image,
+                Err(AppError::Ffmpeg(err)) => {
+                    tracing::debug!(id = %session_id, %err, "定位抽帧失败，改为顺序抽帧");
+                    render(source, &self.dir, 0).await?
+                }
+                Err(err) => return Err(err),
+            }
+        } else {
+            render(source, &self.dir, 0).await?
+        };
+        image
+            .persist(&out)
+            .map_err(|err| AppError::from_io(err.error, &out))?;
         Ok(out)
     }
+}
+
+fn has_image(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
+async fn render(
+    source: &Path,
+    dir: &Path,
+    duration_ms: i64,
+) -> Result<tempfile::TempPath, AppError> {
+    let image = tempfile::Builder::new()
+        .prefix(".thumb-")
+        .suffix(".jpg")
+        .tempfile_in(dir)
+        .map_err(|err| AppError::from_io(err, dir))?
+        .into_temp_path();
+    let mut command = crate::process::background_async(ffmpeg::binary());
+    command.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"]);
+    if duration_ms > 0 {
+        // 每个采样点各开一个输入：-ss 放在 -i 前面走快速跳转，只解到目标帧。
+        for point in seek_points(duration_ms) {
+            command
+                .arg("-ss")
+                .arg(format!("{:.3}", point as f64 / 1000.0))
+                .arg("-i")
+                .arg(source);
+        }
+        command.arg("-filter_complex").arg(grid_filter());
+    } else {
+        command.arg("-i").arg(source).arg("-vf").arg(tile_filter());
+    }
+    command
+        .args(["-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "4"])
+        .arg(&image);
+    let output = crate::process::media_probe(&mut command, std::time::Duration::from_secs(45))
+        .await
+        .map_err(|err| AppError::Internal(format!("运行缩略图 ffmpeg 失败：{err}")))?;
+    if !output.status.success() {
+        let text = String::from_utf8_lossy(&output.stderr);
+        return Err(AppError::Ffmpeg(format!("缩略图生成失败：{}", text.trim())));
+    }
+    if !has_image(&image) {
+        return Err(AppError::Ffmpeg("缩略图生成失败：没有有效输出文件".into()));
+    }
+    Ok(image)
 }
 
 /// 九个采样点：每格取该段的中点，t = 时长 x (k + 0.5) / 9。
@@ -285,21 +299,22 @@ pub fn xstack_layout() -> String {
     parts.join("|")
 }
 
-/// 每格统一缩到 320x180 并补黑边，保证九宫格行列严格对齐。
-fn cell_filter(index: usize) -> String {
+/// 每格统一缩到 320x180 并补边，保持偶数尺寸以便输出 YUV 4:2:0。
+fn cell_filter() -> String {
     format!(
-        "[{index}:v]scale={CELL_WIDTH}:{CELL_HEIGHT}:force_original_aspect_ratio=decrease,\
-pad={CELL_WIDTH}:{CELL_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=0x101010,\
-trim=end_frame=1,setpts=PTS-STARTPTS[v{index}]"
+        "scale={CELL_WIDTH}:{CELL_HEIGHT}:force_original_aspect_ratio=decrease:force_divisible_by=2,\
+pad={CELL_WIDTH}:{CELL_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=0x101010,setsar=1"
     )
 }
 
 /// 完整滤镜图：9 路输入各自取 1 帧，再按固定坐标拼成 3x3。
 pub fn grid_filter() -> String {
     let mut graph = String::new();
+    let cell = cell_filter();
     for index in 0..9 {
-        graph.push_str(&cell_filter(index));
-        graph.push(';');
+        graph.push_str(&format!(
+            "[{index}:v]{cell},trim=end_frame=1,setpts=PTS-STARTPTS[v{index}];"
+        ));
     }
     for index in 0..9 {
         graph.push_str(&format!("[v{index}]"));
@@ -311,15 +326,13 @@ pub fn grid_filter() -> String {
     graph
 }
 
-/// 时长未知时的兜底滤镜：按固定速率取帧再拼九宫格。
-pub fn tile_filter(duration_ms: i64) -> String {
-    let seconds = (duration_ms.max(0) as f64) / 1000.0;
-    let fps = if seconds > 0.0 {
-        (9.0 / seconds).clamp(0.000_1, 1.0)
-    } else {
-        0.1
-    };
-    format!("fps={fps:.6},scale={CELL_WIDTH}:-2,tile=3x3:padding={PAD}:margin=0:color=0x101010")
+/// 顺序抽帧从第一帧开始。时间戳停滞时按帧数推进，短片用末帧补满。
+fn tile_filter() -> String {
+    format!(
+        "select='isnan(prev_selected_t)+gte(t-prev_selected_t,1)+gte(n-prev_selected_n,120)',{},\
+tpad=stop_mode=clone:stop=8,tile=3x3:padding={PAD}:margin=0:color=0x101010",
+        cell_filter()
+    )
 }
 
 #[cfg(test)]
@@ -358,10 +371,46 @@ mod tests {
         );
     }
 
-    #[test]
-    fn unknown_duration_falls_back_to_a_fixed_rate() {
-        let filter = tile_filter(0);
-        assert!(filter.starts_with("fps=0.100000,"), "{filter}");
-        assert!(filter.contains("tile=3x3"));
+    #[tokio::test]
+    #[ignore = "需要真实 FFmpeg"]
+    async fn unknown_duration_fallback_fills_grid_from_one_portrait_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("one-frame.h264");
+        let mut ffmpeg = crate::process::background_async(ffmpeg::binary());
+        let status = ffmpeg
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=white:s=80x120:r=25",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "libx264",
+            ])
+            .arg(&source)
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+
+        let image = render(&source, dir.path(), 0).await.unwrap();
+        let decoded = crate::process::background_async(crate::ffmpeg::binary())
+            .args(["-v", "error", "-xerror", "-i"])
+            .arg(&image)
+            .args(["-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"])
+            .output()
+            .await
+            .unwrap();
+        assert!(decoded.status.success(), "{decoded:?}");
+        assert_eq!(decoded.stdout.len(), 968 * 548);
+        for y in [90, 274, 458] {
+            for x in [160, 484, 808] {
+                assert!(decoded.stdout[y * 968 + x] > 230);
+            }
+        }
+        assert!(decoded.stdout[90 * 968 + 20] < 32);
     }
 }

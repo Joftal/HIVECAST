@@ -16,6 +16,12 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use crate::settings::{self, CLOSE_TRAY};
 use crate::state::AppState;
 
+#[cfg(target_os = "macos")]
+mod macos_quit;
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos_quit::install as install_macos_quit_handler;
+
 /// 有任务挡着退出：payload 是 `ActiveTask[]`。
 pub const EVENT_CLOSE_BLOCKED: &str = "app://close-blocked";
 /// 任务已经全部结束，可以安全退出。
@@ -29,6 +35,9 @@ static WATCHING: AtomicBool = AtomicBool::new(false);
 /// 退出收尾只允许启动一次；期间再次关窗/点托盘不能重复弹拦截提示。
 static QUITTING: AtomicBool = AtomicBool::new(false);
 static EXIT_STARTED: AtomicBool = AtomicBool::new(false);
+/// 已完成应用收尾后，给 Windows 的事件循环留出关闭原生窗口的时间。
+#[cfg(windows)]
+const NATIVE_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// 启动时安装的唯一 Wry AppHandle；托盘/Cmd+Q 的泛型回调也能用它
 /// 调用具体的 `drain_app_tasks`。
 static EXIT_HANDLE: OnceLock<AppHandle> = OnceLock::new();
@@ -147,10 +156,9 @@ pub fn should_quit_on_close<R: Runtime>(app: &AppHandle<R>, tray_ready: bool) ->
 
 /// 托盘「退出」、Cmd+Q、Dock 退出：跳过托盘设置，直接按退出处理。
 pub fn on_quit_requested<R: Runtime>(app: &AppHandle<R>) {
-    quit_or_warn(app);
-}
-
-fn quit_or_warn<R: Runtime>(app: &AppHandle<R>) {
+    if QUITTING.load(Ordering::SeqCst) {
+        return;
+    }
     let tasks = {
         let state = app.state::<AppState>();
         active_tasks(&state)
@@ -196,8 +204,31 @@ pub fn quit_now<R: Runtime>(app: &AppHandle<R>) {
     }
     tauri::async_runtime::spawn(async move {
         crate::drain_app_tasks(&handle).await;
+        #[cfg(windows)]
+        arm_native_exit_timeout();
         handle.exit(0);
     });
+}
+
+#[cfg(windows)]
+fn arm_native_exit_timeout() {
+    // Windows 偶尔在原生关窗后停在 Tauri 的退出事件之前。独立于事件循环
+    // 和异步运行时计时，只在本应用完成收尾后才允许终止自身。
+    if let Err(err) = std::thread::Builder::new()
+        .name("hivecast-exit-timeout".into())
+        .spawn(|| {
+            std::thread::sleep(NATIVE_EXIT_TIMEOUT);
+            tracing::warn!(
+                timeout_secs = NATIVE_EXIT_TIMEOUT.as_secs(),
+                "Windows 原生退出超时，结束已收尾的应用进程"
+            );
+            crate::logging::flush();
+            std::thread::sleep(Duration::from_millis(200));
+            std::process::exit(0);
+        })
+    {
+        tracing::warn!(%err, "无法启动 Windows 退出超时保护");
+    }
 }
 
 /// 前端点了「任务完成后退出」。

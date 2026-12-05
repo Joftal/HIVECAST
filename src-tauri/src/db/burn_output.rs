@@ -1,5 +1,4 @@
 use std::path::{Component, Path, PathBuf};
-use std::time::SystemTime;
 
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
@@ -14,7 +13,8 @@ struct BurnReceipt {
     name: String,
     beside_source: bool,
     size: u64,
-    modified: SystemTime,
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 impl Db {
@@ -28,13 +28,12 @@ impl Db {
         let session = self
             .get_session(session_id)?
             .ok_or_else(|| AppError::User("录像不存在".into()))?;
-        let meta = std::fs::metadata(temp)?;
         let mut temp = tempfile::TempPath::try_from_path(temp)?;
         let mut receipt = BurnReceipt {
             name: String::new(),
             beside_source: session.source_path.as_deref().map(Path::new) == Some(source),
-            size: meta.len(),
-            modified: meta.modified()?,
+            size: std::fs::symlink_metadata(&temp)?.len(),
+            sha256: Some(crate::fsutil::file_sha256(&temp)?),
         };
         let published = {
             let _names = crate::filename::lock_recording_names();
@@ -135,31 +134,57 @@ impl Db {
             .filter(|p| p.is_absolute())
             .ok_or_else(|| AppError::User("录像目录尚未定位".into()))?;
         let path = base.with_file_name(&receipt.name);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta)
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // 保留离线卷的回执。目录可读且成品已移走时，允许重新烧录。
+                std::fs::read_dir(path.parent().expect("absolute output directory"))?;
+                self.fail_burn_recovery(id, &raw, "待登记烧录文件已移走或丢失", true)?;
+                return Ok(None);
+            }
+            Err(e) => return Err(AppError::from_io(e, path)),
+        };
+        let problem = match receipt.sha256 {
+            Some(digest)
                 if meta.is_file()
                     && meta.len() == receipt.size
-                    && crate::fsutil::timestamps_match(
-                        meta.modified()?,
-                        receipt.modified,
-                        crate::fsutil::TIMESTAMP_TOLERANCE,
-                    ) =>
+                    && crate::fsutil::file_sha256(&path)? == digest =>
             {
                 self.finish_session_burn(id, &path.to_string_lossy())?;
-                Ok(Some(path))
+                return Ok(Some(path));
             }
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(AppError::from_io(e, path)),
-            _ => {
-                // An offline volume is retryable. A removed/replaced file on an online
-                // volume is never claimed by this session, and can be encoded again.
-                std::fs::read_dir(path.parent().expect("absolute output directory"))?;
-                self.lock().execute(
-                    "UPDATE record_session SET burn_receipt=NULL, burn_state='failed', burn_error='待登记烧录文件已缺失或改变' WHERE id=?1 AND burn_receipt=?2",
-                    (id, raw),
-                ).map_err(db_err)?;
-                Ok(None)
-            }
-        }
+            Some(_) => "待登记烧录成品内容已改变",
+            None => "旧烧录登记单缺少内容校验值",
+        };
+        let message = format!("{problem}，请核对并移走该文件后重试：{}", path.display());
+        self.fail_burn_recovery(id, &raw, &message, false)?;
+        Err(AppError::User(message))
+    }
+
+    fn fail_burn_recovery(
+        &self,
+        id: &str,
+        receipt: &str,
+        message: &str,
+        clear: bool,
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "UPDATE task_history SET state='failed', stage='failed', message=?3,
+                    finished_at=COALESCE(finished_at, ?4)
+              WHERE id=(SELECT burn_task_id FROM record_session WHERE id=?1 AND burn_receipt=?2)",
+            (id, receipt, message, crate::db::now_ts()),
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "UPDATE record_session SET burn_state='failed', burn_error=?3,
+                    burn_receipt=CASE WHEN ?4 THEN NULL ELSE burn_receipt END
+              WHERE id=?1 AND burn_receipt=?2",
+            (id, receipt, message, clear),
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)
     }
 
     pub(crate) fn recover_published_burns(&self) -> Result<(), AppError> {

@@ -27,6 +27,7 @@ use crate::stream::StreamServer;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(12);
 const STOP_TIMEOUT: Duration = Duration::from_secs(4);
+const WINDOW_ORIGIN_TIMEOUT: Duration = Duration::from_secs(3);
 /// 同时回放上限：每条占一个 ffmpeg 进程和一整套 HLS 分片。
 const MAX_ACTIVE: usize = 3;
 /// 一个窗口的时长。
@@ -73,6 +74,7 @@ struct Active {
     /// 打开时的实际文件；转封装/二次烧录后路径可能变化，命中缓存前必须比对。
     path: PathBuf,
     duration_ms: i64,
+    autorotate: bool,
     start_ms: i64,
     window_ms: i64,
     /// 回放期间一直持有的会话读锁。删除/删源要等它释放，避免 Windows 上
@@ -159,20 +161,27 @@ impl LocalPlayer {
 
         let wanted_path = PathBuf::from(&path);
         // 若同一槽位已在播放同一文件，直接沿用已探测时长，避免窗口内跳转或换窗重复 ffprobe。
-        let cached_duration = {
+        let cached_media = {
             let guard = self.current.lock().expect("本地回放状态被污染");
             guard
                 .get(&slot)
                 .filter(|active| active.path == wanted_path)
-                .map(|active| active.duration_ms)
+                .map(|active| (active.duration_ms, active.autorotate))
         };
-        let duration_ms = match cached_duration {
-            Some(ms) => ms,
+        let (duration_ms, autorotate) = match cached_media {
+            Some(media) => media,
             None => {
                 let mut duration_ms = session.duration_ms.max(0);
+                let media = crate::post::probe_burn_source(&wanted_path).await.ok();
+                let autorotate = media.as_ref().is_some_and(|media| {
+                    media.rotation.is_some_and(|angle| {
+                        let normalized = angle.rem_euclid(360.0);
+                        angle.is_finite() && normalized.min(360.0 - normalized) >= 0.01
+                    })
+                });
                 // 旧库或墙钟收尾可能留下 duration_ms=0 或偏小值（P0-02 / R-01），
                 // 首次打开时按文件实际容器时长校准，避免片尾被 HLS 窗口截断。
-                if let Some(measured) = crate::post::media_duration_ms(Path::new(&path)).await {
+                if let Some(measured) = media.map(|media| media.duration_ms) {
                     if measured > 0 {
                         let measured = i64::try_from(measured).unwrap_or(i64::MAX);
                         let should_persist = variant == PlaybackVariant::Main
@@ -203,7 +212,7 @@ impl LocalPlayer {
                 if self.closed.load(Ordering::SeqCst) {
                     return Err(AppError::User("应用正在退出".into()));
                 }
-                duration_ms
+                (duration_ms, autorotate)
             }
         };
         let wanted = position_ms.unwrap_or(0).clamp(0, duration_ms);
@@ -265,15 +274,35 @@ impl LocalPlayer {
             }
         }
 
-        let (start_ms, window_ms) = window_for(wanted, duration_ms);
+        let (seek_ms, nominal_window_ms) = window_for(wanted, duration_ms);
+        let ffmpeg = ffmpeg::binary();
+        // 流拷贝会保留关键帧前卷。窗口的媒体时间零点要和原片首包对齐，
+        // ffmpeg 的裁剪终点则仍按原来请求的范围计算。
+        let start_ms = if seek_ms > 0 && !autorotate {
+            probe_window_origin(&ffmpeg, &wanted_path, seek_ms)
+                .await
+                .filter(|origin| origin.abs_diff(seek_ms) < WINDOW_MS as u64 && *origin <= wanted)
+                .unwrap_or(seek_ms)
+                .max(0)
+        } else {
+            seek_ms
+        };
+        let window_ms = (seek_ms + nominal_window_ms - start_ms).max(1);
         let dir = self.root.join(format!("{}-{}", session_id, now_ms()));
         tokio::fs::create_dir_all(&dir).await.map_err(|err| {
             tracing::warn!(session_id, dir = %dir.display(), error = %err, "本地回放：创建分片目录失败");
             AppError::from_io(err, &dir)
         })?;
 
-        let mut child = match spawn_window(Path::new(&path), &dir, start_ms, window_ms, duration_ms)
-        {
+        let mut child = match spawn_window(
+            &ffmpeg,
+            &wanted_path,
+            &dir,
+            seek_ms,
+            nominal_window_ms,
+            duration_ms,
+            autorotate,
+        ) {
             Ok(child) => child,
             Err(err) => {
                 tracing::warn!(session_id, file = %path, error = %err, "本地回放：启动 ffmpeg 失败");
@@ -340,6 +369,7 @@ impl LocalPlayer {
         tracing::info!(
             session_id,
             file = %path,
+            seek_ms,
             start_ms,
             window_ms,
             dir = %dir.display(),
@@ -355,6 +385,7 @@ impl LocalPlayer {
                     child,
                     path: wanted_path,
                     duration_ms,
+                    autorotate,
                     start_ms,
                     window_ms,
                     _media: media,
@@ -457,14 +488,92 @@ fn ffmpeg_window_duration_ms(start_ms: i64, window_ms: i64, duration_ms: i64) ->
     }
 }
 
+/// 用与 HLS 转封装相同的输入定位和流选择读取首包的原片 PTS。
+async fn probe_window_origin(ffmpeg: &str, path: &Path, seek_ms: i64) -> Option<i64> {
+    let output = crate::process::media_probe(
+        crate::process::background_async(ffmpeg)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-copyts",
+                "-start_at_zero",
+                "-ss",
+            ])
+            .arg(format!("{:.3}", seek_ms as f64 / 1000.0))
+            .arg("-i")
+            .arg(path)
+            .args([
+                "-map",
+                "0:V:0",
+                "-map",
+                "0:a:0?",
+                "-c",
+                "copy",
+                "-frames:v",
+                "1",
+                "-frames:a",
+                "1024",
+                "-avoid_negative_ts",
+                "disabled",
+                "-f",
+                "framecrc",
+                "pipe:1",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null()),
+        WINDOW_ORIGIN_TIMEOUT,
+    )
+    .await
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    first_packet_ms(std::str::from_utf8(&output.stdout).ok()?)
+}
+
+fn first_packet_ms(framecrc: &str) -> Option<i64> {
+    // framecrc 的包行依次为流编号、DTS、PTS 等，时间基在各流的 #tb 头。
+    let mut time_bases = [None; 2];
+    let mut first_pts = [None; 2];
+    for line in framecrc.lines() {
+        if let Some((index, ratio)) = line
+            .strip_prefix("#tb ")
+            .and_then(|line| line.split_once(':'))
+        {
+            let stream = index.parse::<usize>().ok()?;
+            let (num, den) = ratio.trim().split_once('/')?;
+            let scale = num.parse::<f64>().ok()? / den.parse::<f64>().ok()?;
+            if !scale.is_finite() || scale <= 0.0 {
+                return None;
+            }
+            *time_bases.get_mut(stream)? = Some(scale);
+        } else if !line.starts_with('#') && !line.trim().is_empty() {
+            let mut columns = line.split(',').map(str::trim);
+            let stream = columns.next()?.parse::<usize>().ok()?;
+            let pts = columns.nth(1)?.parse::<i64>().ok()?;
+            let scale = (*time_bases.get(stream)?)?;
+            first_pts
+                .get_mut(stream)?
+                .get_or_insert((pts as f64 * scale * 1000.0).round() as i64);
+        }
+    }
+    // 视频必须存在；时间零点取首个视频和音频呈现时间中的较早者。
+    let video = first_pts[0]?;
+    Some(first_pts[1].map_or(video, |audio| audio.min(video)))
+}
+
 fn spawn_window(
+    ffmpeg: &str,
     path: &Path,
     dir: &Path,
     start_ms: i64,
     window_ms: i64,
     duration_ms: i64,
+    autorotate: bool,
 ) -> Result<Child, AppError> {
-    let mut command = crate::process::background_async(ffmpeg::binary());
+    let mut command = crate::process::background_async(ffmpeg);
     let limit_ms = ffmpeg_window_duration_ms(start_ms, window_ms, duration_ms);
     command
         .arg("-hide_banner")
@@ -484,11 +593,32 @@ fn spawn_window(
         .arg("-t")
         .arg(format!("{:.3}", limit_ms as f64 / 1000.0))
         .arg("-map")
-        .arg("0:v:0")
+        .arg("0:V:0")
         .arg("-map")
-        .arg("0:a:0?")
-        .arg("-c")
-        .arg("copy")
+        .arg("0:a:0?");
+    if autorotate {
+        // MPEG-TS 不携带容器的显示矩阵。仅对带旋转的录像应用 FFmpeg 的
+        // 自动旋转，将显示方向编码进像素。逐段发布以便转码时尽快开始播放。
+        command.args([
+            "-vf",
+            "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-force_key_frames",
+            "expr:gte(t,n_forced*2)",
+            "-c:a",
+            "copy",
+        ]);
+    } else {
+        command.args(["-c", "copy"]);
+    }
+    command
         .arg("-f")
         .arg("hls")
         .arg("-hls_time")
@@ -497,7 +627,7 @@ fn spawn_window(
         // 用 mpegts 而不是 fmp4 —— ffmpeg 9 把 flv 文件转 fmp4 时会写出缺 tfhd
         // 的 moof，hls.js 直接 mediaSourceRequiresReset，实测不可用。
         .arg("-hls_playlist_type")
-        .arg("vod")
+        .arg(if autorotate { "event" } else { "vod" })
         .arg("-hls_flags")
         .arg("independent_segments")
         .arg("-hls_segment_filename")
@@ -629,6 +759,85 @@ mod tests {
             76_766 + TAIL_WINDOW_MARGIN_MS
         );
         assert_eq!(ffmpeg_window_duration_ms(0, WINDOW_MS, 0), WINDOW_MS);
+    }
+
+    #[test]
+    fn packet_origin_uses_first_presentation_timestamp_across_streams() {
+        let video = "#tb 0: 1/10240\n0, 253952, 256000, 1024, 8672, 0xfe890c15\n";
+        let audio = "#tb 1: 1/48000\n1, 1189888, 1189888, 1024, 188, 0x6ddc55aa\n";
+        assert_eq!(first_packet_ms(video), Some(25_000));
+        assert_eq!(first_packet_ms(&format!("{video}{audio}")), Some(24_789));
+        assert_eq!(first_packet_ms(audio), None);
+        assert_eq!(first_packet_ms("#tb 0: 1/0\n0, 0, 0\n"), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "需要本机 FFmpeg"]
+    async fn replay_window_uses_the_copied_keyframe_time_as_its_origin() {
+        let root = tempfile::tempdir().unwrap();
+        let clip = root.path().join("long-gop.mp4");
+        let tools = ffmpeg::binary();
+        assert!(Command::new(&tools)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=160x90:rate=10",
+                "-t",
+                "210",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "125",
+                "-keyint_min",
+                "125",
+                "-sc_threshold",
+                "0",
+            ])
+            .arg(&clip)
+            .status()
+            .await
+            .unwrap()
+            .success());
+        let db = Db::open(&root.path().join("playback.sqlite")).unwrap();
+        let clip = clip.display().to_string().replace('\'', "''");
+        db.exec_batch_for_test(&format!(
+            "INSERT INTO room (id,platform,room_key,canonical_url,created_at,updated_at)
+             VALUES ('r','bilibili','1','test',0,0);
+             INSERT INTO record_session (id,room_id,started_at,status,file_path,duration_ms)
+             VALUES ('s','r',1,'finished','{clip}',210000);"
+        ))
+        .unwrap();
+        let player = LocalPlayer::new(
+            root.path().join("cache"),
+            StreamServer::start().await.unwrap(),
+        );
+        let first = player
+            .open(&db, "s", Some(0), PlaybackVariant::Main)
+            .await
+            .unwrap();
+        assert_eq!(first.start_ms + first.window_ms, 180_000);
+
+        let tail = player
+            .open(&db, "s", Some(180_000), PlaybackVariant::Main)
+            .await
+            .unwrap();
+        assert_ne!(first.url, tail.url);
+        assert_eq!(tail.start_ms, 25_000);
+        assert_eq!(tail.offset_ms, 155_000);
+        assert_eq!(tail.start_ms + tail.window_ms, 210_000);
+
+        let resume = player
+            .open(&db, "s", Some(185_000), PlaybackVariant::Main)
+            .await
+            .unwrap();
+        assert_eq!(resume.url, tail.url);
+        assert_eq!(resume.offset_ms, 160_000);
+        player.stop("s").await;
     }
 
     #[tokio::test]

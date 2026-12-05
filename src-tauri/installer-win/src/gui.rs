@@ -176,7 +176,11 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
                 }
             }
             Event::UserEvent(AppEvent::EmitJs(payload)) => {
-                if matches!(payload["type"].as_str(), Some("installDone" | "uninstallDone" | "installDirError" | "error")) {
+                if matches!(
+                    payload["type"].as_str(),
+                    Some("installDone" | "uninstallDone" | "installDirError"
+                        | "installAppRunning" | "installDirNonEmpty" | "error")
+                ) {
                     busy = false;
                 }
                 if let Ok(json) = serde_json::to_string(&payload) {

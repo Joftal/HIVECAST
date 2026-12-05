@@ -147,7 +147,18 @@ pub async fn merge_range(
     start: u32,
     end: Option<u32>,
 ) -> Result<u64, String> {
-    let parts = collect_parts_range(final_path, start, end);
+    merge_parts(&collect_parts_range(final_path, start, end), output).await
+}
+
+// FLV 的时钟只有毫秒精度：TS 内相差一两个 tick 的音频包写出时可能变成
+// 同一个 DTS。只推迟间隔不足 1ms 的时间戳，同时平移对应 PTS，音频保持流拷贝。
+fn flv_audio_timestamps() -> String {
+    let adjust =
+        "if(eq(N,0)+eq(DTS,NOPTS)+eq(PREV_OUTDTS,NOPTS),0,max(0,PREV_OUTDTS+ceil(0.001/TB)-DTS))";
+    format!("setts=dts='DTS+{adjust}':pts='if(eq(PTS,NOPTS),PTS,PTS+{adjust})'")
+}
+
+async fn merge_parts(parts: &[PathBuf], output: &Path) -> Result<u64, String> {
     if parts.is_empty() {
         return Err("没有分片".into());
     }
@@ -180,7 +191,7 @@ pub async fn merge_range(
         .map_err(|err| format!("创建合成临时目录失败：{err}"))?;
     let list = scratch.path().join("inputs.txt");
     let mut body = String::new();
-    for part in &parts {
+    for part in parts {
         // concat 清单按清单所在目录解析相对路径；媒体目录若曾是相对路径，
         // 会把目录拼两次。这里统一写绝对路径，再转义单引号。
         let absolute = std::path::absolute(part).unwrap_or_else(|_| part.clone());
@@ -213,6 +224,9 @@ pub async fn merge_range(
         .arg(&list)
         .arg("-c")
         .arg("copy");
+    if staging.extension().is_some_and(|ext| ext == "flv") {
+        command.arg("-bsf:a").arg(flv_audio_timestamps());
+    }
     // faststart 只对 MP4 系容器有意义；给 FLV/TS/MKV 传会被 ffmpeg 拒绝。
     if matches!(
         staging.extension().and_then(|ext| ext.to_str()),
@@ -279,7 +293,10 @@ pub async fn fallback_concat_range(
     start: u32,
     end: Option<u32>,
 ) -> Result<(PathBuf, u64), String> {
-    let parts = collect_parts_range(final_path, start, end);
+    fallback_concat_parts(&collect_parts_range(final_path, start, end), output).await
+}
+
+async fn fallback_concat_parts(parts: &[PathBuf], output: &Path) -> Result<(PathBuf, u64), String> {
     if parts.is_empty() {
         return Err("没有分片".into());
     }
@@ -295,7 +312,7 @@ pub async fn fallback_concat_range(
         .map_err(|e| e.to_string())?;
     let mut out = tokio::fs::File::from_std(staging.reopen().map_err(|e| e.to_string())?);
     let mut size = 0;
-    for part in &parts {
+    for part in parts {
         if crate::process::shutting_down() {
             return Err("应用正在退出，已取消分片拼接".into());
         }
@@ -332,6 +349,167 @@ pub async fn fallback_concat_range(
         "字节拼接完成"
     );
     Ok((target, size))
+}
+
+/// 崩溃时可能有一个写到一半的尾片。先验证它，必要时用严格验证过的
+/// 副本替代合并输入，并保留原始分片供手工恢复。
+pub(crate) async fn recover_interrupted_range(
+    base: &Path,
+    output: &Path,
+    start: u32,
+    end: Option<u32>,
+) -> Result<(PathBuf, u64), String> {
+    let mut parts = collect_parts_range(base, start, end);
+    let tail = parts.last_mut().ok_or("没有可恢复的分片")?;
+    let ffmpeg = ffmpeg::binary();
+    let mut scratch = None;
+    if let Some(prefix_us) = damaged_tail_prefix_us(&ffmpeg, tail).await? {
+        let folder = tempfile::Builder::new()
+            .prefix(".hivecast-recovery-")
+            .tempdir_in(output.parent().unwrap_or(Path::new(".")))
+            .map_err(|err| format!("无法创建恢复目录：{err}"))?;
+        let repaired = folder.path().join("tail.ts");
+        remux_recovery_tail(&ffmpeg, tail, &repaired, None).await?;
+        if let Some(remaining_us) = damaged_tail_prefix_us(&ffmpeg, &repaired).await? {
+            // 解码出错时，音频时钟可能已超过最后可用视频帧，留出回退余量。
+            let cutoff_us = prefix_us.min(remaining_us).saturating_sub(500_000);
+            if cutoff_us == 0 {
+                return Err("中断分片没有可验证的媒体前缀".into());
+            }
+            remux_recovery_tail(&ffmpeg, tail, &repaired, Some(cutoff_us)).await?;
+            if damaged_tail_prefix_us(&ffmpeg, &repaired).await?.is_some() {
+                return Err("中断分片的可播放前缀未通过解码校验".into());
+            }
+        }
+        let original = tail.clone();
+        let kept = tokio::task::spawn_blocking(move || preserve_damaged_tail(&original))
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| format!("无法保留中断原始分片：{err}"))?;
+        tracing::warn!(path = %kept.display(), "已恢复可播放尾片，保留了中断原件");
+        *tail = repaired;
+        scratch = Some(folder);
+    }
+
+    let result = match merge_parts(&parts, output).await {
+        Ok(bytes) => Ok((output.to_path_buf(), bytes)),
+        Err(err) => {
+            tracing::warn!(%err, path = %output.display(), "恢复分片合成失败，改用字节拼接");
+            fallback_concat_parts(&parts, output).await
+        }
+    };
+    drop(scratch);
+    result
+}
+
+/// 返回损坏前最后一次报告的媒体时间。进程未完成验证时直接报错。
+async fn damaged_tail_prefix_us(ffmpeg: &str, path: &Path) -> Result<Option<u64>, String> {
+    let output = crate::process::media_probe(
+        crate::process::background_async(ffmpeg)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-xerror",
+                "-err_detect",
+                "explode",
+                "-i",
+            ])
+            .arg(path)
+            .args([
+                "-map",
+                "0:V:0?",
+                "-map",
+                "0:a:0?",
+                "-fps_mode:v",
+                "passthrough",
+                "-enc_time_base:v",
+                "demux",
+                "-progress",
+                "pipe:1",
+                "-f",
+                "null",
+                "-",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+        std::time::Duration::from_secs(180),
+    )
+    .await
+    .map_err(|err| format!("中断分片校验未完成：{err}"))?;
+    let progress = String::from_utf8_lossy(&output.stdout);
+    let time_us = progress
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("out_time_us=")?.parse::<u64>().ok())
+        .unwrap_or(0);
+    if output.status.success() && time_us > 0 {
+        Ok(None)
+    } else {
+        Ok(Some(time_us))
+    }
+}
+
+async fn remux_recovery_tail(
+    ffmpeg: &str,
+    original: &Path,
+    repaired: &Path,
+    cutoff_us: Option<u64>,
+) -> Result<(), String> {
+    let mut command = crate::process::background_async(ffmpeg);
+    command
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-fflags",
+            "+discardcorrupt",
+            "-i",
+        ])
+        .arg(original);
+    if let Some(cutoff_us) = cutoff_us {
+        command
+            .arg("-t")
+            .arg(format!("{:.6}", cutoff_us as f64 / 1_000_000.0));
+    }
+    let output = crate::process::media_probe(
+        command
+            .args([
+                "-map", "0:V:0?", "-map", "0:a:0?", "-c", "copy", "-f", "mpegts",
+            ])
+            .arg(repaired)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+        std::time::Duration::from_secs(60),
+    )
+    .await
+    .map_err(|err| format!("中断尾片转封装未完成：{err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "中断尾片转封装失败：{}",
+            tail(&String::from_utf8_lossy(&output.stderr), 240)
+        ));
+    }
+    Ok(())
+}
+
+fn preserve_damaged_tail(path: &Path) -> std::io::Result<PathBuf> {
+    let kept = path.with_extension("recovery-source.ts");
+    let _names = crate::filename::lock_recording_names();
+    if kept.try_exists()? {
+        if crate::fsutil::file_sha256(path)? != crate::fsutil::file_sha256(&kept)? {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "已有同名中断原件，内容不一致",
+            ));
+        }
+    } else {
+        crate::post::publish_copy(std::fs::File::open(path)?, &kept)?;
+    }
+    Ok(kept)
 }
 
 /// 一条会话最后一次「有数据」的时间（I1）。
@@ -663,5 +841,190 @@ mod tests {
         );
         assert!(final_path.is_file());
         std::fs::remove_dir_all(&dir).ok();
+    }
+    #[tokio::test]
+    #[ignore = "需要本机 ffmpeg"]
+    async fn interrupted_range_preserves_raw_tail_and_publishes_decodable_media() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("rec.mp4");
+        let tail = PathBuf::from(part_name(&target, 0));
+        let ffmpeg = ffmpeg::binary();
+        let generated = tokio::process::Command::new(&ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=800:sample_rate=48000",
+                "-t",
+                "12",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "50",
+                "-sc_threshold",
+                "0",
+                "-c:a",
+                "aac",
+                "-f",
+                "mpegts",
+            ])
+            .arg(&tail)
+            .status()
+            .await
+            .unwrap();
+        assert!(generated.success());
+        let complete = std::fs::read(&tail).unwrap();
+        assert_eq!(damaged_tail_prefix_us(&ffmpeg, &tail).await.unwrap(), None);
+        let mut truncated = None;
+        for cut in [173, 517, 1543, 5500, 11131] {
+            let payload = &complete[..complete.len() - cut];
+            std::fs::write(&tail, payload).unwrap();
+            if damaged_tail_prefix_us(&ffmpeg, &tail)
+                .await
+                .unwrap()
+                .is_some()
+            {
+                truncated = Some(payload);
+                break;
+            }
+        }
+        let truncated = truncated.expect("fixture must end in a damaged packet");
+        let (recovered, bytes) = recover_interrupted_range(&target, &target, 0, None)
+            .await
+            .unwrap();
+        assert_eq!(recovered, target);
+        assert!(bytes > 0);
+        assert_eq!(
+            damaged_tail_prefix_us(&ffmpeg, &recovered).await.unwrap(),
+            None
+        );
+        assert_eq!(std::fs::read(&tail).unwrap(), truncated);
+        assert_eq!(
+            std::fs::read(tail.with_extension("recovery-source.ts")).unwrap(),
+            truncated
+        );
+
+        // Also damage a video payload without truncating its TS packet. Dropping
+        // packets flagged by the demuxer alone must not publish this tail.
+        let target = root.path().join("damaged-video.mp4");
+        let tail = PathBuf::from(part_name(&target, 0));
+        let mut damaged = complete.clone();
+        let (packets, _) = damaged.as_chunks_mut::<188>();
+        for packet in packets
+            .iter_mut()
+            .rev()
+            .filter(|packet| packet[0] == 0x47 && packet[1] & 0x5f == 1 && packet[2] == 0)
+            .take(20)
+        {
+            packet[90..].fill(0xff);
+        }
+        std::fs::write(&tail, &damaged).unwrap();
+        let filtered = root.path().join("discard-corrupt.ts");
+        remux_recovery_tail(&ffmpeg, &tail, &filtered, None)
+            .await
+            .unwrap();
+        assert!(damaged_tail_prefix_us(&ffmpeg, &filtered)
+            .await
+            .unwrap()
+            .is_some());
+        let (recovered, _) = recover_interrupted_range(&target, &target, 0, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            damaged_tail_prefix_us(&ffmpeg, &recovered).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            std::fs::read(tail.with_extension("recovery-source.ts")).unwrap(),
+            damaged
+        );
+
+        let missing = root.path().join("broken.mp4");
+        let raw = part_name(&missing, 0);
+        std::fs::write(&raw, b"not media").unwrap();
+        assert!(recover_interrupted_range(&missing, &missing, 0, None)
+            .await
+            .is_err());
+        assert_eq!(std::fs::read(raw).unwrap(), b"not media");
+        assert!(!missing.exists());
+    }
+
+    #[tokio::test]
+    #[ignore = "需要本机 ffmpeg 和 ffprobe"]
+    async fn flv_merge_repairs_repeated_audio_dts_without_reencoding() {
+        use tokio::process::Command;
+
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("rec.flv");
+        let part = part_name(&target, 0);
+        let ffmpeg = ffmpeg::binary();
+        let probe = ffmpeg::probe_binary().expect("需要 ffprobe");
+        let status = Command::new(ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=700:sample_rate=48000",
+                "-t",
+                "3",
+                "-c:a",
+                "aac",
+                "-bsf:a",
+                "setts=ts='if(eq(mod(N,9),5),PREV_OUTDTS,DTS)'",
+                "-f",
+                "flv",
+            ])
+            .arg(&part)
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+        let packets = |path: &Path| {
+            let output = std::process::Command::new(&probe)
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a:0",
+                    "-show_entries",
+                    "packet=dts,data_hash",
+                    "-show_data_hash",
+                    "sha256",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .map(|line| {
+                    let (dts, hash) = line.split_once(',').unwrap();
+                    (dts.parse::<i64>().unwrap(), hash.to_string())
+                })
+                .collect::<Vec<_>>()
+        };
+        let original = packets(Path::new(&part));
+        assert!(!original.is_empty());
+        assert!(original.windows(2).any(|pair| pair[0].0 == pair[1].0));
+        merge(&target).await.unwrap();
+        let repaired = packets(&target);
+        assert!(repaired.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert_eq!(
+            original.iter().map(|(_, hash)| hash).collect::<Vec<_>>(),
+            repaired.iter().map(|(_, hash)| hash).collect::<Vec<_>>()
+        );
     }
 }

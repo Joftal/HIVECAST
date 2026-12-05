@@ -241,13 +241,32 @@ pub fn same_location(a: &Path, b: &Path) -> bool {
         .is_some_and(|(a, b)| a == b)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug)]
+pub enum TargetDirError {
+    NonEmpty,
+    Other(String),
+}
+
+impl From<String> for TargetDirError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for TargetDirError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.into())
+    }
+}
+
 /// 只在空目录、可验证的产品安装或留有归属凭据的目录安装。
 /// 已登记的有效安装须原位升级，绿色版与其他程序混放时拒绝覆盖。
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn check_target_dir_policy(
     install_dir: &Path,
     registered_dir: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<(), TargetDirError> {
     let dir_exists = install_dir.try_exists().map_err(|e| e.to_string())?;
     if dir_exists && !install_dir.is_dir() {
         return Err("所选路径不是有效文件夹".into());
@@ -305,7 +324,7 @@ pub fn check_target_dir_policy(
         && !is_reusable_preserved_dir(install_dir)
         && !has_existing_install(install_dir)
     {
-        return Err("目录非空，请选择新的 HIVECAST 专用子目录".into());
+        return Err(TargetDirError::NonEmpty);
     }
     Ok(())
 }
@@ -547,5 +566,13 @@ mod tests {
         std::fs::create_dir_all(&foreign).unwrap();
         std::fs::write(foreign.join("uninstall.exe"), b"other").unwrap();
         assert!(check_target_dir_policy(&foreign, None).is_err());
+
+        let nonempty = root.path().join("NonEmpty");
+        std::fs::create_dir(&nonempty).unwrap();
+        std::fs::write(nonempty.join("sentinel.txt"), b"keep").unwrap();
+        assert!(matches!(
+            check_target_dir_policy(&nonempty, None),
+            Err(TargetDirError::NonEmpty)
+        ));
     }
 }

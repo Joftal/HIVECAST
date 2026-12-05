@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { Check, Undo2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -320,9 +320,15 @@ function StatusStrip({ children, className }: { children: ReactNode; className?:
   );
 }
 
-function Section({ title, tip, children }: { title: string; tip?: ReactNode; children: ReactNode }) {
+function Section({ id, focus, title, tip, children }: {
+  id?: string;
+  focus?: boolean;
+  title: string;
+  tip?: ReactNode;
+  children: ReactNode;
+}) {
   return (
-    <section className="space-y-2.5">
+    <section id={id} className={cx("space-y-2.5 rounded-[10px]", focus && "ring-2 ring-accent")}>
       <div className="flex items-center gap-1.5 px-0.5">
         <h3 className="text-[12.5px] font-semibold tracking-[-0.005em] text-ink">{title}</h3>
         {tip ? <InfoTip content={tip} field={title} /> : null}
@@ -594,8 +600,10 @@ export default function SettingsView({
   }, [focusId, page]);
 
   // 文件名预览跟着输入实时算；防抖 200ms，避免每敲一个字都过一次 IPC。
-  useEffect(() => {
+  useLayoutEffect(() => {
+    setPreview(null);
     if (!settings || !isTauri()) return;
+    let current = true;
     // 预览扩展名跟着后处理模式走，避免「保留源封装」时仍显示 .mp4。
     const ext =
       settings.postMode === "convert"
@@ -610,10 +618,17 @@ export default function SettingsView({
         settings.mediaGroupDirs,
         ext,
       )
-        .then(setPreview)
-        .catch(() => setPreview(null));
+        .then((next) => {
+          if (current) setPreview(next);
+        })
+        .catch(() => {
+          if (current) setPreview(null);
+        });
     }, 200);
-    return () => window.clearTimeout(timer);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
   }, [
     settings?.mediaFilenameTemplate,
     settings?.mediaStripEmoji,
@@ -846,6 +861,8 @@ export default function SettingsView({
           </Section>
 
           <Section
+            id="set-danmaku-look"
+            focus={focusId === "set-danmaku-look"}
             title={t("settings.sectionDanmakuLook")}
             tip={t("settings.sectionDanmakuLookDesc")}
           >

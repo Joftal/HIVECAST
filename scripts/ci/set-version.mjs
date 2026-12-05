@@ -2,19 +2,22 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const version = process.argv[2];
-if (!version) {
-  console.error("用法: node scripts/ci/set-version.mjs <semver>");
+const args = process.argv.slice(2);
+const checkOnly = args[0] === "--check";
+const [version, ...extra] = checkOnly ? args.slice(1) : args;
+if (!version || extra.length) {
+  console.error("用法: node scripts/ci/set-version.mjs [--check] <version>");
   process.exit(2);
 }
 
-// 与 Tauri / GitHub Release 使用的语义化版本保持一致；不带前导 v。
+// 发行版本使用 SemVer 的核心版本和可选预发布后缀。
 const SEMVER =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/;
-if (!SEMVER.test(version)) {
-  console.error("版本号必须是 SemVer，例如 0.2.0 或 0.2.0-rc.1（不要带 v）");
+if (version !== version.trim() || !SEMVER.test(version)) {
+  console.error("发行版本须为 A.B.C 或 A.B.C-预发布后缀，例如 0.2.0 或 0.2.0-rc.1。不支持 v 前缀和 + 构建元数据。");
   process.exit(2);
 }
+if (checkOnly) process.exit(0);
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const pkgPath = root + "package.json";

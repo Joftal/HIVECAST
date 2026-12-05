@@ -190,12 +190,22 @@ pub(crate) enum InstallError {
     Directory(String),
     #[serde(rename = "error")]
     Other(String),
+    #[cfg(windows)]
+    #[serde(rename = "installAppRunning")]
+    AppRunning,
+    #[cfg(windows)]
+    #[serde(rename = "installDirNonEmpty")]
+    DirectoryNonEmpty,
 }
 
 impl InstallError {
     fn into_message(self) -> String {
         match self {
             Self::Directory(message) | Self::Other(message) => message,
+            #[cfg(windows)]
+            Self::AppRunning => "检测到 HIVECAST 正在运行，请先关闭应用后再安装或升级。".into(),
+            #[cfg(windows)]
+            Self::DirectoryNonEmpty => "目录非空，请选择新的 HIVECAST 专用子目录".into(),
         }
     }
 }
@@ -218,9 +228,7 @@ where
     let install_dir = target.as_path();
     #[cfg(windows)]
     if win_os::is_app_running() {
-        return Err(InstallError::Other(
-            "检测到 HIVECAST 正在运行，请先关闭应用后再安装或升级。".into(),
-        ));
+        return Err(InstallError::AppRunning);
     }
 
     #[cfg(windows)]
@@ -228,8 +236,12 @@ where
     #[cfg(windows)]
     {
         let registered = win_os::read_installed_dir();
-        install::check_target_dir_policy(install_dir, registered.as_deref())
-            .map_err(InstallError::Directory)?;
+        install::check_target_dir_policy(install_dir, registered.as_deref()).map_err(|error| {
+            match error {
+                install::TargetDirError::NonEmpty => InstallError::DirectoryNonEmpty,
+                install::TargetDirError::Other(message) => InstallError::Directory(message),
+            }
+        })?;
     }
     fs::create_dir_all(install_dir).map_err(|e| InstallError::Directory(e.to_string()))?;
     let staging =

@@ -49,7 +49,12 @@ async fn foreign_ts_is_not_a_completed_clip() {
     let empty = dir.path().join("empty.mp4");
     std::fs::write(&empty, []).unwrap();
     pending.final_path = Some(empty.display().to_string());
-    write_manifest(&file, &receipt(&source, vec![pending])).unwrap();
+    // Exercise the raw concatenation fallback of a normal stop. Interrupted
+    // capture tails are validated against real media in the FFmpeg tests.
+    let mut manifest = receipt(&source, vec![pending]);
+    manifest.status = "finished".into();
+    manifest.reason = "stopped".into();
+    write_manifest(&file, &manifest).unwrap();
     db.set_split_manifest("s1", file.to_str()).unwrap();
     let part = PathBuf::from(segment::part_name(&source, 0));
     let foreign = source.with_extension("ts");
@@ -94,6 +99,7 @@ async fn missing_and_truncated_split_receipts_preserve_later_parts_until_retry()
         std::fs::write(&file, b"{").unwrap();
     }
     let second = dir.path().join("live.clip01.flv");
+    std::fs::write(&second, [2; 250]).unwrap();
     write_manifest(
         &file,
         &receipt(
@@ -121,7 +127,9 @@ async fn registration_error_reuses_exact_output_and_recovers_chat() {
         b"{\"t\":0,\"c\":\"first\"}\n{\"t\":12,\"c\":\"second\"}\n{\"t\":",
     )
     .unwrap();
-    std::fs::write(segment::part_name(&source, 0), [6; 188]).unwrap();
+    let original = segment::part_name(&source, 0);
+    std::fs::write(&original, [6; 188]).unwrap();
+    std::fs::write(&source, [6; 188]).unwrap();
     let sql = rusqlite::Connection::open(&dbfile).unwrap();
     sql.execute(
         "UPDATE record_session SET post_state='recording',danmaku_path=?1",
@@ -138,6 +146,7 @@ async fn registration_error_reuses_exact_output_and_recovers_chat() {
         .final_path
         .unwrap();
     assert_eq!(db.get_session("s1").unwrap().unwrap().file_size, 0);
+    assert!(Path::new(&original).exists());
     let ass = source.with_extension("ass");
     assert!(!ass.exists(), "中断录制保留 JSONL，不自动产生新字幕");
     std::fs::write(&ass, b"preserve existing subtitles").unwrap();
@@ -297,7 +306,7 @@ async fn pending_recording_after_two_hundred_candidates_is_recovered() {
         db.create_session(&row).unwrap();
     }
     db.close_orphan_sessions(&Default::default()).unwrap();
-    std::fs::write(segment::part_name(&source, 0), [1; 188]).unwrap();
+    std::fs::write(&source, [1; 188]).unwrap();
     assert_eq!(recover_parts(&db, &Default::default()).await, (1, 188));
     assert_eq!(db.get_session("s1").unwrap().unwrap().file_size, 188);
     assert_eq!(recover_parts(&db, &Default::default()).await, (0, 0));
@@ -367,6 +376,7 @@ async fn missing_danmaku_track_with_online_parent_completes_recovery_once() {
     let db = Db::open(&dbfile).unwrap();
     seed_recovery_session(&db, &source);
     std::fs::write(segment::part_name(&source, 0), [5; 188]).unwrap();
+    std::fs::write(&source, [5; 188]).unwrap();
     let sql = rusqlite::Connection::open(&dbfile).unwrap();
     sql.execute(
         "UPDATE record_session SET post_state='recording', danmaku_path=?1",
@@ -403,6 +413,7 @@ async fn missing_danmaku_track_with_offline_parent_keeps_manifest_for_retry() {
     let db = Db::open(&dbfile).unwrap();
     seed_recovery_session(&db, &source);
     std::fs::write(segment::part_name(&source, 0), [5; 188]).unwrap();
+    std::fs::write(&source, [5; 188]).unwrap();
     let sql = rusqlite::Connection::open(&dbfile).unwrap();
     sql.execute(
         "UPDATE record_session SET post_state='recording', danmaku_path=?1",

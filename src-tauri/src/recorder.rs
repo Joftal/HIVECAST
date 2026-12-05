@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
@@ -318,6 +318,13 @@ impl Default for Naming {
 /// 上一场自然结束：(结束时刻, 那场的开播时间, 是否平台确认离线)。
 type EndedRecord = (Instant, Option<i64>, bool);
 
+#[derive(Default)]
+struct RoomStartGate {
+    serial: AsyncMutex<()>,
+    commit: AsyncMutex<()>,
+    removed_generation: AtomicU64,
+}
+
 pub struct Recorder {
     db: Arc<Db>,
     /// 媒体库根目录：设置页可以改，开录时现取，避免改完要重启。
@@ -335,7 +342,7 @@ pub struct Recorder {
     detect_errors: Mutex<HashMap<String, String>>,
     /// 每房间一把开录锁：监控循环、添加房间、手动开录可能同时触发 start，
     /// 只有先拿到锁的那次能真正拉起 ffmpeg，其余走到里面会发现已有进程直接返回。
-    start_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    start_locks: Mutex<HashMap<String, Arc<RoomStartGate>>>,
     /// 用户手动停录过的房间 → 停录时的开播时间。
     /// 同一场直播内不再自动开录，换了新场次自动放行（S3）。
     suppressed: Mutex<HashMap<String, Option<i64>>>,
@@ -956,6 +963,59 @@ impl Recorder {
         result
     }
 
+    fn room_start_gate(&self, room_id: &str) -> Arc<RoomStartGate> {
+        self.start_locks
+            .lock()
+            .expect("开录锁被污染")
+            .entry(room_id.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    pub(crate) async fn mark_room_removed(&self, room_id: &str) -> Result<usize, AppError> {
+        let gate = self.room_start_gate(room_id);
+        let _commit = gate.commit.lock().await;
+        let follow_removed = self.db.delete_room(room_id)?;
+        gate.removed_generation.fetch_add(1, Ordering::SeqCst);
+        Ok(follow_removed)
+    }
+
+    fn check_room_start(
+        &self,
+        room_id: &str,
+        gate: &RoomStartGate,
+        generation: u64,
+        automatic: bool,
+    ) -> Result<(), AppError> {
+        if gate.removed_generation.load(Ordering::SeqCst) != generation
+            || self.db.room_removed(room_id)?
+        {
+            return Err(AppError::User("房间已移除".into()));
+        }
+        if automatic {
+            let fresh = self
+                .db
+                .get_room(room_id)?
+                .ok_or_else(|| AppError::User("房间不存在".into()))?;
+            if !monitor_start_allowed(false, fresh.monitor_paused) {
+                return Err(AppError::User("房间已移除或监控已暂停".into()));
+            }
+            if !fresh.auto_record {
+                return Err(AppError::User("自动录制已关闭".into()));
+            }
+            if !crate::monitor::auto_record_allowed(&fresh, &fresh.title) {
+                return Err(AppError::User(
+                    crate::i18n::text(
+                        "直播标题不符合自动录制规则",
+                        "The stream title does not match the automatic recording rules.",
+                    )
+                    .into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     async fn start_inner(
         self: &Arc<Self>,
         app: &AppHandle,
@@ -965,48 +1025,10 @@ impl Recorder {
         notify_started: bool,
     ) -> Result<RecordingInfo, AppError> {
         // 先拿房间级开录锁，再复查状态；否则并发调用会各自拉起一个 ffmpeg 写同一个文件。
-        let gate = self
-            .start_locks
-            .lock()
-            .expect("开录锁被污染")
-            .entry(room.id.clone())
-            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
-            .clone();
-        let _gate = gate.lock().await;
-
-        if recheck {
-            let removed = self.db.room_removed(&room.id).unwrap_or(false);
-            let fresh = self.db.get_room(&room.id).ok().flatten();
-            let paused = fresh.as_ref().is_some_and(|room| room.monitor_paused);
-            if !monitor_start_allowed(removed, paused) {
-                let reason = if removed {
-                    "房间已移除"
-                } else {
-                    "监控已暂停"
-                };
-                tracing::info!(
-                    room_id = %room.id,
-                    room = %room.host_name,
-                    reason,
-                    removed,
-                    paused,
-                    "监控开录复查未通过"
-                );
-                return Err(AppError::User("房间已移除或监控已暂停".into()));
-            }
-            if let Some(fresh) = fresh.as_ref() {
-                if !fresh.auto_record {
-                    tracing::info!(
-                        room_id = %room.id,
-                        room = %room.host_name,
-                        "监控开录复查未通过：自动录制已关闭"
-                    );
-                    return Err(AppError::User("自动录制已关闭".into()));
-                }
-            } else {
-                return Err(AppError::User("房间不存在".into()));
-            }
-        }
+        let gate = self.room_start_gate(&room.id);
+        let generation = gate.removed_generation.load(Ordering::SeqCst);
+        let _gate = gate.serial.lock().await;
+        self.check_room_start(&room.id, &gate, generation, recheck)?;
 
         if let Some(existing) = self.active(&room.id) {
             tracing::debug!(room_id = %room.id, session_id = %existing.session_id, "房间已在录制，复用现有会话");
@@ -1093,112 +1115,101 @@ impl Recorder {
         let split = SplitPolicy::from_settings(&settings);
         let post = crate::post::PostConfig::from_settings(&settings);
 
-        let plan = broker
-            .plan(
-                &crate::platform::RoomRef {
-                    platform: room.platform.clone(),
-                    room_key: room.room_key.clone(),
-                    canonical_url: room.canonical_url.clone(),
-                    input: room.canonical_url.clone(),
-                },
-                record_qn,
-            )
-            .await
-            .map_err(|err| {
+        let reference = crate::monitor::room_ref(room);
+        let mut attempts = 0;
+        let (plan, candidate, line, actual_qn, started_at, path, mut child, launch, commit) = loop {
+            if attempts == 3 {
+                return Err(AppError::User(
+                    crate::i18n::text(
+                        "登录状态正在变更，请稍后重试录制",
+                        "The sign-in state is changing. Try recording again shortly.",
+                    )
+                    .into(),
+                ));
+            }
+            attempts += 1;
+            let credential_generation = crate::credential::generation(&room.platform);
+            let plan = broker.plan(&reference, record_qn).await;
+            self.check_room_start(&room.id, &gate, generation, recheck)?;
+            if self.is_start_cancelled(&room.id) {
+                return Err(AppError::User("自动录制已关闭".into()));
+            }
+            if credential_generation != crate::credential::generation(&room.platform) {
+                continue;
+            }
+            let plan = plan.map_err(|err| {
                 tracing::warn!(room_id = %room.id, room = %room.host_name, error = %err, "开录解析线路失败");
                 AppError::from(err)
             })?;
-
-        if self.is_start_cancelled(&room.id) {
-            tracing::info!(room = %room.host_name, "开录在途时自动录制被关闭，取消本次开录");
-            return Err(AppError::User("自动录制已关闭".into()));
-        }
-
-        let (candidate, group) = pick_candidate(&plan.groups, room.record_line.as_deref(), prefs)
-            .ok_or_else(|| {
-            tracing::warn!(
-                room_id = %room.id,
-                room = %room.host_name,
-                groups = plan.groups.len(),
-                line = ?room.record_line,
-                "开录没有可用线路"
+            let (candidate, group) =
+                pick_candidate(&plan.groups, room.record_line.as_deref(), prefs).ok_or_else(
+                    || {
+                        if only_av1_available(&plan.groups) {
+                            AppError::User("当前直播只提供 AV1 编码，录制链路暂不支持 AV1".into())
+                        } else {
+                            AppError::User("没有可用的线路".into())
+                        }
+                    },
+                )?;
+            let actual_qn = candidate_qn(candidate);
+            let started_at = crate::db::now_ts();
+            let path = session_path(
+                &media_root,
+                &crate::filename::NameParts {
+                    platform_id: &room.platform,
+                    platform: platform_label(&room.platform),
+                    host: &room.host_name,
+                    title: &room.title,
+                    area: room.area_name.as_deref().unwrap_or(""),
+                    room_key: &room.room_key,
+                    qn: if actual_qn > 0 { actual_qn } else { record_qn },
+                },
+                started_at,
+                crate::post::source_extension(candidate.format, candidate.codec),
+                &self.naming(),
             );
-            if only_av1_available(&plan.groups) {
-                AppError::User("当前直播只提供 AV1 编码，录制链路暂不支持 AV1".into())
-            } else {
-                AppError::User("没有可用的线路".into())
+            if let Some(parent) = path.parent() {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .map_err(|err| AppError::from_io(err, parent))?;
             }
-        })?;
-
-        let actual_qn = candidate_qn(candidate);
-        let started_at = crate::db::now_ts();
-        let path = session_path(
-            &media_root,
-            &crate::filename::NameParts {
-                platform_id: &room.platform,
-                platform: platform_label(&room.platform),
-                host: &room.host_name,
-                title: &room.title,
-                area: room.area_name.as_deref().unwrap_or(""),
-                room_key: &room.room_key,
-                // 文件名里写实际拿到的档位：Cookie 失效时平台会降档，
-                // 写请求值会让用户以为录到的是 4K。
-                qn: if actual_qn > 0 { actual_qn } else { record_qn },
-            },
-            started_at,
-            // 母带容器按实际拿到的源流格式与编码决定，后处理只产出派生文件。
-            crate::post::source_extension(candidate.format, candidate.codec),
-            &self.naming(),
-        );
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await.map_err(|err| {
-                tracing::warn!(room_id = %room.id, dir = %parent.display(), error = %err, "创建录制目录失败");
-                AppError::from_io(err, parent)
-            })?;
-        }
-        // 同名会同时覆盖视频和旁挂弹幕，落盘前先让开；这里是原子占位，
-        // 两路同一秒开录也不会拿到同一个路径（D1）。目录必须先建好。
-        let path = crate::filename::reserve_unique_path(&path).map_err(|err| {
-            tracing::warn!(room_id = %room.id, file = %path.display(), error = %err, "预占录制文件失败");
-            AppError::Internal(format!("无法创建录制文件：{err}"))
-        })?;
-
-        let headers: Vec<(String, String)> = candidate
-            .headers
-            .iter()
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
-        let url = candidate.url.clone().unwrap_or_default();
-
-        if self.is_start_cancelled(&room.id) {
-            let _ = tokio::fs::remove_file(&path).await;
-            tracing::info!(room = %room.host_name, "开录在途时自动录制被关闭，取消本次开录");
-            return Err(AppError::User("自动录制已关闭".into()));
-        }
-
-        let launch = self.child_launches.read().await;
-        if self.is_shutting_down() {
-            let _ = tokio::fs::remove_file(&path).await;
-            return Err(AppError::User("应用正在退出".into()));
-        }
-        let mut command = build_command(&path, &url, &headers, 0, split.segment_secs);
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(err) => {
-                // reserve_unique_path 已经建了一个空占位文件；启动失败不删，
-                // 媒体库里就会留一条 0 字节录像（H3）。
-                tracing::warn!(
-                    room_id = %room.id,
-                    room = %room.host_name,
-                    file = %path.display(),
-                    quality = %candidate.name,
-                    line = %group.name,
-                    error = %err,
-                    "启动录制 ffmpeg 失败"
-                );
-                let _ = tokio::fs::remove_file(&path).await;
-                return Err(AppError::Ffmpeg(format!("启动 ffmpeg 失败：{err}")));
+            let launch = self.child_launches.read().await;
+            let commit = gate.commit.lock().await;
+            self.check_room_start(&room.id, &gate, generation, recheck)?;
+            if self.is_start_cancelled(&room.id) {
+                return Err(AppError::User("自动录制已关闭".into()));
             }
+            if self.is_shutting_down() {
+                return Err(AppError::User("应用正在退出".into()));
+            }
+            // 凭据写入与实际启动互斥。目录创建等异步操作期间换号时重新解析线路。
+            let (path, child) = {
+                let _credentials = crate::account::credential_write_guard();
+                if credential_generation != crate::credential::generation(&room.platform) {
+                    continue;
+                }
+                let path = crate::filename::reserve_unique_path(&path)
+                    .map_err(|err| AppError::from_io(err, &path))?;
+                let headers = candidate
+                    .headers
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect::<Vec<_>>();
+                let url = candidate.url.as_deref().unwrap_or_default();
+                let child = build_command(&path, url, &headers, 0, split.segment_secs)
+                    .spawn()
+                    .map_err(|err| {
+                        let _ = std::fs::remove_file(&path);
+                        tracing::warn!(room_id = %room.id, %err, "启动录制 ffmpeg 失败");
+                        AppError::Ffmpeg(format!("启动 ffmpeg 失败：{err}"))
+                    })?;
+                (path, child)
+            };
+            let candidate = candidate.clone();
+            let line = group.name.clone();
+            break (
+                plan, candidate, line, actual_qn, started_at, path, child, launch, commit,
+            );
         };
         crate::process::track_child(&child);
         let stderr_tail = drain_stderr(&mut child);
@@ -1253,7 +1264,7 @@ impl Recorder {
             at: started_at,
             qn: actual_qn,
             quality: candidate.name.clone(),
-            line: group.name.clone(),
+            line: line.clone(),
         }];
         let created = self.db.create_recording_session(
             &RecordSession {
@@ -1268,7 +1279,7 @@ impl Recorder {
                 duration_ms: 0,
                 quality: Some(candidate.name.clone()),
                 quality_history: quality_history.clone(),
-                line: Some(group.name.clone()),
+                line: Some(line.clone()),
                 error: None,
                 danmaku_path: danmaku_path_text.clone(),
                 danmaku_count: 0,
@@ -1328,7 +1339,7 @@ impl Recorder {
             file_path: path.display().to_string(),
             started_at,
             quality: candidate.name.clone(),
-            line: group.name.clone(),
+            line: line.clone(),
             target_qn: record_qn,
             target_quality,
         };
@@ -1376,6 +1387,7 @@ impl Recorder {
             .expect("录制状态被污染")
             .insert(room.id.clone(), entry);
         drop(launch);
+        drop(commit);
         let (cancelled, requested_stop) = slot.finish();
         app.state::<crate::state::AppState>().jobs.emit_session(
             &recording.session_id,
@@ -1431,7 +1443,7 @@ impl Recorder {
             quality = %candidate.name,
             requested_qn = record_qn,
             actual_qn,
-            line = %group.name,
+            line = %line,
             split_on_title = settings.split_on_title,
             split_max_duration_sec = settings.split_max_duration_sec,
             split_max_size_mb = settings.split_max_size_mb,
@@ -4192,6 +4204,10 @@ pub(crate) fn relocate_manifest(file: &Path, previous: &Path, root: &Path) -> Re
     Ok(())
 }
 
+pub(crate) fn split_manifest_needs_recovery(path: &Path) -> bool {
+    path.is_file() && !read_manifest(path).is_ok_and(|manifest| manifest.completed)
+}
+
 fn read_manifest(path: &Path) -> Result<SplitManifest, String> {
     let body =
         std::fs::read_to_string(path).map_err(|err| format!("读 {}: {err}", path.display()))?;
@@ -4458,7 +4474,22 @@ async fn recover_split_manifest(
         });
 
         if source_size <= 0 && final_path.is_none() {
-            let (target, got) = finish_range(&source, &planned, clip.start, clip.end).await;
+            let (target, got) = if manifest.status == "aborted" && manifest.reason == "app_exit" {
+                match segment::recover_interrupted_range(&source, &planned, clip.start, clip.end)
+                    .await
+                {
+                    Ok((target, bytes)) => (target, bytes as i64),
+                    Err(err) => {
+                        tracing::warn!(%err, clip = index, "中断录像未通过恢复校验，保留分片");
+                        manifest.clips[index].post_error = Some(err);
+                        let _ = write_manifest(file, &manifest);
+                        db_ok = false;
+                        continue;
+                    }
+                }
+            } else {
+                finish_range(&source, &planned, clip.start, clip.end).await
+            };
             if got > 0 {
                 source_path = Some(target);
             }
@@ -5743,6 +5774,43 @@ mod tests {
         assert_eq!(recorder.starting_rooms(), vec!["r1".to_string()]);
         drop(guard);
         assert!(recorder.starting_rooms().is_empty());
+    }
+
+    #[tokio::test]
+    async fn restored_room_rejects_starts_issued_before_removal() {
+        let recorder = test_recorder("p1-start-removal");
+        recorder
+            .db
+            .exec_batch_for_test(
+                "INSERT INTO room(id,platform,room_key,canonical_url,title,created_at,updated_at)
+             VALUES('r1','bilibili','1','fixture','allowed',1,1);",
+            )
+            .unwrap();
+        let gate = recorder.room_start_gate("r1");
+        let old = gate.removed_generation.load(Ordering::SeqCst);
+        assert!(recorder.check_room_start("r1", &gate, old, true).is_ok());
+        recorder.mark_room_removed("r1").await.unwrap();
+        assert!(recorder.db.room_removed("r1").unwrap());
+        recorder.db.restore_room("r1").unwrap();
+        assert!(recorder.check_room_start("r1", &gate, old, true).is_err());
+        let fresh = gate.removed_generation.load(Ordering::SeqCst);
+        assert!(recorder.check_room_start("r1", &gate, fresh, true).is_ok());
+
+        recorder
+            .db
+            .exec_batch_for_test(
+                "UPDATE room SET title_include='LLOWED',title_exclude='BLOCKED' WHERE id='r1';",
+            )
+            .unwrap();
+        assert!(recorder.check_room_start("r1", &gate, fresh, true).is_ok());
+        for title in ["other", "allowed BLOCKED"] {
+            recorder
+                .db
+                .exec_batch_for_test(&format!("UPDATE room SET title='{title}' WHERE id='r1';"))
+                .unwrap();
+            assert!(recorder.check_room_start("r1", &gate, fresh, true).is_err());
+            assert!(recorder.check_room_start("r1", &gate, fresh, false).is_ok());
+        }
     }
 
     #[test]

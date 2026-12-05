@@ -994,10 +994,12 @@ function EventSearchDialog({
   const [exporting, setExporting] = useState(false);
   const [failed, setFailed] = useState(false);
   const seq = useRef(0);
+  const searchTimer = useRef<number | undefined>(undefined);
+  const exportLock = useRef(false);
   const wasOpen = useRef(false);
 
   // 每次打开都从当前平台筛选开始，但不要在输入过程中被外部筛选重置。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open && !wasOpen.current) {
       setQuery("");
       setOnlyFailed(false);
@@ -1010,9 +1012,11 @@ function EventSearchDialog({
 
   const runSearch = useCallback(async () => {
     if (!isTauri()) return;
+    window.clearTimeout(searchTimer.current);
     const id = ++seq.current;
     setLoading(true);
     setFailed(false);
+    setResult(null);
     try {
       const next = await taskEventSearch(query, onlyFailed, platform);
       if (id === seq.current) setResult(next);
@@ -1023,14 +1027,23 @@ function EventSearchDialog({
     }
   }, [query, onlyFailed, platform]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    setResult(null);
+    setFailed(false);
+    setLoading(false);
     if (!open || !isTauri()) return;
-    const timer = window.setTimeout(() => void runSearch(), 250);
-    return () => window.clearTimeout(timer);
+    searchTimer.current = window.setTimeout(() => void runSearch(), 250);
+    return () => {
+      ++seq.current;
+      window.clearTimeout(searchTimer.current);
+    };
   }, [open, runSearch]);
 
   const exportCsv = async () => {
-    if (!isTauri() || exporting) return;
+    if (!isTauri() || !open || !result?.total || loading || failed || exportLock.current) return;
+    const id = seq.current;
+    exportLock.current = true;
+    setExporting(true);
     try {
       const { save } = await import("@tauri-apps/plugin-dialog");
       const stamp = new Date().toISOString().slice(0, 10);
@@ -1038,8 +1051,7 @@ function EventSearchDialog({
         defaultPath: `hivecast-events-${stamp}.csv`,
         filters: [{ name: "CSV", extensions: ["csv"] }],
       });
-      if (typeof path !== "string" || !path) return;
-      setExporting(true);
+      if (typeof path !== "string" || !path || id !== seq.current) return;
       const result = await taskEventsExport(path, query, onlyFailed, platform, i18n.language);
       if (result.total > result.written) {
         notify.warning(
@@ -1051,6 +1063,7 @@ function EventSearchDialog({
     } catch (err) {
       notify.error(err);
     } finally {
+      exportLock.current = false;
       setExporting(false);
     }
   };
@@ -1220,6 +1233,8 @@ export default function TasksPage({
   const loadingMoreRef = useRef(false);
   const loadErrorShown = useRef(false);
   const loadSeq = useRef(0);
+  const appliedLoadSeq = useRef(0);
+  const settledLoadSeq = useRef(0);
 
   useEffect(() => {
     setHistoryScrollTop(0);
@@ -1240,23 +1255,27 @@ export default function TasksPage({
       setLoaded(true);
       return { ok: true, stale: false };
     }
-    // 2 秒轮询和手动刷新可能重叠；只接受最后一次请求的结果，避免旧快照覆盖新状态。
+    // 轮询可能跑得比查询快。先展示已完成的快照，只拒绝比已展示结果旧的响应。
     const seq = ++loadSeq.current;
     try {
       const next = await taskCenter(limit);
-      if (seq !== loadSeq.current) return { ok: false, stale: true };
+      if (!mountedRef.current || seq <= appliedLoadSeq.current) return { ok: false, stale: true };
+      appliedLoadSeq.current = seq;
       setCenter(next);
       loadErrorShown.current = false;
       return { ok: true, stale: false };
     } catch (err) {
-      if (seq !== loadSeq.current) return { ok: false, stale: true };
-      if (!loadErrorShown.current) {
+      if (!mountedRef.current || seq <= appliedLoadSeq.current) return { ok: false, stale: true };
+      if (seq > settledLoadSeq.current && !loadErrorShown.current) {
         loadErrorShown.current = true;
         notify.error(err);
       }
       return { ok: false, stale: false };
     } finally {
-      if (seq === loadSeq.current) setLoaded(true);
+      if (mountedRef.current && seq > settledLoadSeq.current) {
+        settledLoadSeq.current = seq;
+        setLoaded(true);
+      }
     }
   }, [notify]);
 
@@ -1322,6 +1341,10 @@ export default function TasksPage({
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
   const lastDetailRun = useRef<string | null>(null);
+  const detailAfter = useRef<number | null>(null);
+  const detailBefore = useRef<TaskEvent | undefined>(undefined);
+  const detailScope = useRef(0);
+  useLayoutEffect(() => () => { detailScope.current += 1; }, [selectedId]);
   useEffect(() => {
     if (!selectedId || !isTauri()) {
       lastDetailRun.current = null;
@@ -1336,33 +1359,52 @@ export default function TasksPage({
     const isNewRun = lastDetailRun.current !== selectedId;
     lastDetailRun.current = selectedId;
     if (isNewRun) {
+      detailAfter.current = null;
+      detailBefore.current = undefined;
       setDetailEvents([]);
       setDetailEventsHasMore(false);
       setDetailEventsLoading(true);
       setDetailEventsLoadingMore(false);
       setDetailEventsError(false);
     }
-    const fetchLatest = async (replace: boolean) => {
+    let fetching = false;
+    const fetchLatest = async () => {
+      if (fetching) return;
+      fetching = true;
       try {
-        const page = await taskRunEvents(selectedId, undefined, EVENT_PAGE);
-        if (cancelled) return;
-        setDetailEvents((previous) => (replace ? page.events : mergeEvents(previous, page.events)));
-        // 刷新只补最新事件，不能把用户已经翻完的更早页重新标成「还有更多」。
-        setDetailEventsHasMore((previous) => (replace ? page.hasMore : previous));
+        if (detailAfter.current === null) {
+          const page = await taskRunEvents(selectedId, undefined, EVENT_PAGE);
+          if (cancelled) return;
+          detailBefore.current = page.events[0];
+          detailAfter.current = page.events.reduce((id, event) => Math.max(id, event.id), 0);
+          setDetailEvents(page.events);
+          setDetailEventsHasMore(page.hasMore);
+        } else {
+          do {
+            const page = await taskRunEvents(selectedId, undefined, EVENT_PAGE, detailAfter.current);
+            if (cancelled) return;
+            const last = page.events.at(-1);
+            if (!last) break;
+            detailAfter.current = last.id;
+            setDetailEvents((previous) => mergeEvents(previous, page.events));
+            if (!page.hasMore) break;
+          } while (true);
+        }
         setDetailEventsError(false);
       } catch {
         if (!cancelled) setDetailEventsError(true);
       } finally {
-        if (!cancelled && replace) setDetailEventsLoading(false);
+        fetching = false;
+        if (!cancelled) setDetailEventsLoading(false);
       }
     };
-    void fetchLatest(isNewRun);
+    void fetchLatest();
     if (!detailActive) {
       return () => {
         cancelled = true;
       };
     }
-    const timer = window.setInterval(() => void fetchLatest(false), 5_000);
+    const timer = window.setInterval(() => void fetchLatest(), 5_000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -1370,22 +1412,25 @@ export default function TasksPage({
   }, [selectedId, detailActive]);
 
   const loadEarlierDetailEvents = async (): Promise<boolean> => {
-    const oldest = detailEvents[0];
+    const oldest = detailBefore.current;
     const runId = selectedId;
     if (!runId || !oldest || detailEventsLoadingMore) return false;
+    const scope = detailScope.current;
+    const isCurrent = () => selectedIdRef.current === runId && detailScope.current === scope;
     setDetailEventsLoadingMore(true);
     try {
       const page = await taskRunEvents(runId, { at: oldest.at, id: oldest.id }, EVENT_PAGE);
-      if (selectedIdRef.current !== runId) return false;
+      if (!isCurrent()) return false;
+      detailBefore.current = page.events[0] ?? oldest;
       setDetailEvents((previous) => mergeEvents(page.events, previous));
       setDetailEventsHasMore(page.hasMore);
       setDetailEventsError(false);
       return page.events.length > 0;
     } catch {
-      if (selectedIdRef.current === runId) setDetailEventsError(true);
+      if (isCurrent()) setDetailEventsError(true);
       return false;
     } finally {
-      if (selectedIdRef.current === runId) setDetailEventsLoadingMore(false);
+      if (isCurrent()) setDetailEventsLoadingMore(false);
     }
   };
 
@@ -1452,13 +1497,7 @@ export default function TasksPage({
     const room = roomFilter
       ? allRuns.map((run) => run.room).find((item) => item?.id === roomFilter)
       : undefined;
-    const now = center.generatedAt || Math.floor(Date.now() / 1000);
-    const recentFailed = historyRuns.filter(
-      (run) =>
-        (run.state === "failed" || run.state === "partial") &&
-        run.endedAt !== null &&
-        now - run.endedAt <= 86400,
-    ).length;
+    const recentFailed = historyRuns.filter((run) => run.failedRecently).length;
     // 直播间筛选可能和平台筛选同时存在（从设置页跳转后又会点平台卡），
     // 此时房间必须同时属于该平台，否则统计会和列表一样归零。
     const roomMatches = !!room && (!platformFilter || room.platform === platformFilter);
@@ -1473,7 +1512,6 @@ export default function TasksPage({
   }, [
     activeRuns,
     allRuns,
-    center.generatedAt,
     center.platforms,
     center.summary,
     historyRuns,

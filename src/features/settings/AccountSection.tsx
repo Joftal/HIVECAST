@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertCircle, Lock, QrCode, RefreshCw, Search, X } from "lucide-react";
 import {
+  bilibiliQrCancel,
   bilibiliQrPoll,
   bilibiliQrStart,
   bilibiliRefreshNow,
@@ -65,6 +66,7 @@ const PLATFORM_SPECS: readonly PlatformSpec[] = [
     refreshNow: bilibiliRefreshNow,
     qrStart: bilibiliQrStart,
     qrPoll: bilibiliQrPoll,
+    qrCancel: bilibiliQrCancel,
   },
   {
     id: "douyu",
@@ -162,8 +164,9 @@ export default function AccountSection() {
   /** 每次打开/关闭/刷新二维码或组件卸载递增，丢弃迟到的 generate/poll 响应。 */
   const qrSeq = useRef(0);
   const cookieSeq = useRef(0);
-  /** 记录已通知后端取消过的 qrcodeKey，确保每个虎牙 session 只取消一次且无重复 IPC。 */
+  /** 记录已通知后端取消过的二维码，避免重复 IPC。 */
   const cancelledKeysRef = useRef<Set<string>>(new Set());
+  const activeTicket = useRef<{ platform: Platform; key: string } | null>(null);
   const checkingSetRef = useRef<Set<Platform>>(new Set());
   const checkingAllRef = useRef(false);
 
@@ -237,24 +240,30 @@ export default function AccountSection() {
     if (!platform || !key) return;
     const cancel = SPEC_MAP[platform]?.qrCancel;
     if (!cancel) return;
-    if (cancelledKeysRef.current.has(key)) return;
-    cancelledKeysRef.current.add(key);
+    const identity = `${platform}:${key}`;
+    if (cancelledKeysRef.current.has(identity)) return;
+    cancelledKeysRef.current.add(identity);
     void cancel(key).catch(() => {});
   }, []);
 
   const stopQr = useCallback(() => {
     qrSeq.current += 1;
-    // 清理后端 session 由 qr 的 useEffect cleanup 统一负责，避免在 setState updater 内触发副作用或重复取消。
+    const ticket = activeTicket.current;
+    activeTicket.current = null;
+    if (ticket) cancelPlatformQr(ticket.platform, ticket.key);
     setQr(null);
     setQrStartError(null);
     setQrLoading(false);
-  }, []);
+  }, [cancelPlatformQr]);
 
   const startQr = useCallback(
     async (platform: Platform) => {
       const spec = SPEC_MAP[platform];
       if (!spec?.qrStart) return;
       const seq = ++qrSeq.current;
+      const prior = activeTicket.current;
+      activeTicket.current = null;
+      if (prior) cancelPlatformQr(prior.platform, prior.key);
       setQr(null);
       setQrStartError(null);
       setQrLoading(true);
@@ -264,7 +273,8 @@ export default function AccountSection() {
           cancelPlatformQr(platform, ticket.qrcodeKey);
           return;
         }
-        cancelledKeysRef.current.delete(ticket.qrcodeKey);
+        cancelledKeysRef.current.delete(`${platform}:${ticket.qrcodeKey}`);
+        activeTicket.current = { platform, key: ticket.qrcodeKey };
         setQr({
           platform,
           ticket,

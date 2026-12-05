@@ -40,12 +40,16 @@ pub struct Stream {
     heartbeat: tokio::time::Interval,
     seq: u64,
     frames: u64,
+    ack_error: Option<String>,
 }
 
 impl Stream {
     /// 读一帧，返回其中可展示的事件（非聊天帧返回空表）。
     /// 心跳也在这里发，避免另开任务去抢同一个 sink。
     pub async fn next_events(&mut self) -> Result<Vec<Event>, String> {
+        if let Some(err) = self.ack_error.take() {
+            return Err(err);
+        }
         loop {
             tokio::select! {
                 _ = self.heartbeat.tick() => {
@@ -54,10 +58,7 @@ impl Stream {
                         (2, Value::Varint(now_millis() as u64)),
                         (7, Value::Bytes(b"hb".to_vec())),
                     ]);
-                    self.ws
-                        .send(WsMessage::Binary(frame.into()))
-                        .await
-                        .map_err(|err| format!("发送心跳失败：{err}"))?;
+                    self.send_control(frame, "心跳").await?;
                 }
                 incoming = self.ws.next() => {
                     let Some(message) = incoming else {
@@ -95,10 +96,8 @@ impl Stream {
                                         fields.push((8, Value::Bytes(ext.into_bytes())));
                                     }
                                     let ack = encode_frame(&fields);
-                                    self.ws
-                                        .send(WsMessage::Binary(ack.into()))
-                                        .await
-                                        .map_err(|err| format!("发送 ACK 失败：{err}"))?;
+                                    // 即使 ACK 失败，这一帧已经收到，交给调用方保存后再重连。
+                                    self.ack_error = self.send_control(ack, "ACK").await.err();
                                 }
                                 return Ok(frame.events);
                             }
@@ -114,6 +113,13 @@ impl Stream {
     fn next_seq(&mut self) -> u64 {
         self.seq += 1;
         self.seq
+    }
+
+    async fn send_control(&mut self, frame: Vec<u8>, kind: &str) -> Result<(), String> {
+        tokio::time::timeout(HEARTBEAT, self.ws.send(WsMessage::Binary(frame.into())))
+            .await
+            .map_err(|_| format!("发送 {kind} 超时"))?
+            .map_err(|err| format!("发送 {kind} 失败：{err}"))
     }
 }
 
@@ -146,15 +152,11 @@ pub async fn open(room_key: &str) -> Result<Stream, String> {
     let saved = crate::credential::cookie_for_url(&page_url).unwrap_or_default();
     // 匿名时页面多半是验证码中间页，拿不到 ttwid；用主动注册的 ttwid 兜底，
     // 与房间信息取流共用同一个进程内 ttwid。
-    let anon = if saved.is_empty() {
+    let base = if saved.is_empty() {
         crate::platform::douyin::anon_ttwid()
             .await
             .map(|ttwid| format!("ttwid={ttwid}"))
-    } else {
-        None
-    };
-    let base = if saved.is_empty() {
-        anon.clone().unwrap_or_default()
+            .unwrap_or_default()
     } else {
         saved.clone()
     };
@@ -187,16 +189,7 @@ pub async fn open(room_key: &str) -> Result<Stream, String> {
         .text()
         .await
         .map_err(|err| format!("读取直播间页面失败：{err}"))?;
-    let ttwid = cookies
-        .iter()
-        .find_map(|pair| pair.strip_prefix("ttwid="))
-        .map(str::to_string)
-        .or_else(|| {
-            anon.as_deref()
-                .and_then(|pair| pair.strip_prefix("ttwid="))
-                .map(str::to_string)
-        })
-        .ok_or_else(|| "页面没有下发 ttwid".to_string())?;
+    let cookie = websocket_cookie(&base, &cookies)?;
 
     // 真实 room_id 以 enter 接口为准；页面 SSR 兜底（拿到的是 "$undefined" 时直接跳过）。
     let room_id = match crate::platform::douyin::live_room_id(&web_rid).await {
@@ -218,11 +211,6 @@ pub async fn open(room_key: &str) -> Result<Stream, String> {
     let headers = request.headers_mut();
     headers.insert("User-Agent", UA.parse().expect("UA 头非法"));
     headers.insert("Origin", HOME.parse().expect("Origin 头非法"));
-    let cookie = if saved.is_empty() {
-        format!("ttwid={ttwid}")
-    } else {
-        crate::credential::merge(&saved, &format!("ttwid={ttwid}"))
-    };
     headers.insert(
         "Cookie",
         cookie.parse().map_err(|_| "Cookie 头非法".to_string())?,
@@ -253,7 +241,23 @@ pub async fn open(room_key: &str) -> Result<Stream, String> {
         heartbeat,
         seq: 0,
         frames: 0,
+        ack_error: None,
     })
+}
+
+fn websocket_cookie(base: &str, page_cookies: &[String]) -> Result<String, String> {
+    let refreshed = page_cookies
+        .iter()
+        .rev()
+        .find(|pair| pair.starts_with("ttwid="));
+    let cookie = match refreshed {
+        Some(pair) => crate::credential::merge(base, pair),
+        None => base.to_string(),
+    };
+    if crate::credential::value(&cookie, "ttwid").is_none_or(str::is_empty) {
+        return Err("没有可用于抖音弹幕连接的 ttwid".into());
+    }
+    Ok(cookie)
 }
 
 /// 网页参数：与 bililive-go 保持同一套（抖音对差异很敏感，字段缺一个就签不过）。
@@ -793,6 +797,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "需要真实直播间：DOUYIN_ROOM=<web_rid>"]
     async fn live_probe() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter("hivecast_lib::douyin_ws=trace")
+            .try_init();
         let room = std::env::var("DOUYIN_ROOM").expect("设置 DOUYIN_ROOM");
         let mut stream = open(&room).await.expect("应能连上");
         println!("已连接 {room}");
@@ -843,6 +850,41 @@ mod tests {
         let user = encode_frame(&[(1, Value::Varint(7001)), (2, Value::Varint(42))]);
         let body = encode_frame(&[bytes_field(2, &user), bytes_field(3, "hi".as_bytes())]);
         assert_eq!(decode_chat(&body).expect("应解析聊天").user, "42");
+    }
+
+    #[test]
+    fn websocket_reuses_existing_ttwid_when_the_room_page_does_not_refresh_it() {
+        assert_eq!(
+            websocket_cookie("sessionid=fixture; ttwid=existing", &[]).unwrap(),
+            "sessionid=fixture; ttwid=existing"
+        );
+        assert_eq!(
+            websocket_cookie("ttwid=visitor", &["ttwid=fresh".into()]).unwrap(),
+            "ttwid=fresh"
+        );
+        assert!(websocket_cookie("sessionid=fixture", &[]).is_err());
+    }
+
+    #[test]
+    fn compressed_chat_push_preserves_the_event_and_ack() {
+        use std::io::Write;
+        let user = test_user(1, 2, "visitor");
+        let chat = encode_frame(&[bytes_field(2, &user), bytes_field(3, b"hello")]);
+        let message = encode_frame(&[bytes_field(1, b"WebcastChatMessage"), bytes_field(2, &chat)]);
+        let response = encode_frame(&[
+            bytes_field(1, &message),
+            bytes_field(5, b"fixture-ext"),
+            (9, Value::Varint(1)),
+        ]);
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gzip.write_all(&response).unwrap();
+        let frame = encode_frame(&[
+            (2, Value::Varint(100)),
+            bytes_field(8, &gzip.finish().unwrap()),
+        ]);
+        let frame = decode_push_frame(&frame).unwrap().unwrap();
+        assert_eq!(frame.events[0].content, "hello");
+        assert_eq!(frame.ack, Some((100, "fixture-ext".into())));
     }
 
     #[test]
