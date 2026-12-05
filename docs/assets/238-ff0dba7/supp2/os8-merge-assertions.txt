@@ -1,0 +1,6 @@
+   pid 55892(hivecast): [0x0000b50800019e1e] 00:00:00 PreventUserIdleSystemSleep named: "HIVECAST is recording or watching"  
+   pid 55892(hivecast): [0x0000b50800019e1e] 00:00:01 PreventUserIdleSystemSleep named: "HIVECAST is recording or watching"  
+   pid 55892(hivecast): [0x0000b50800019e1e] 00:00:02 PreventUserIdleSystemSleep named: "HIVECAST is recording or watching"  
+   pid 55892(hivecast): [0x0000b50800019e1e] 00:00:03 PreventUserIdleSystemSleep named: "HIVECAST is recording or watching"  
+   pid 55892(hivecast): [0x0000b50800019e1e] 00:00:04 PreventUserIdleSystemSleep named: "HIVECAST is recording or watching"  
+   pid 55892(hivecast): [0x0000b50800019e1e] 00:00:05 PreventUserIdleSystemSleep named: "HIVECAST is recording or watching"  
