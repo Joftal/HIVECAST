@@ -270,7 +270,9 @@ mod tests {
             assert!(db.has_pending_post_output("s").unwrap());
             assert_eq!(std::fs::read(&target).unwrap(), b"verified output");
             assert!(!staged.exists());
-            assert!(db.retention_rows().unwrap().is_empty());
+            let rows = db.retention_rows().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].protected);
             db.exec_batch_for_test("DROP TRIGGER reject_post_commit;")
                 .unwrap();
             std::fs::rename(&source, media.join("moved.flv")).unwrap();

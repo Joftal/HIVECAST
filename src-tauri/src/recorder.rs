@@ -4707,6 +4707,26 @@ async fn recover_split_manifest(
                 continue;
             }
         }
+        if manifest.status == "aborted" && manifest.reason == "app_exit" {
+            let capture_path = source.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                segment::verified_recovery_copies(&capture_path, clip.start, clip.end)
+            })
+            .await
+            .map_err(|err| AppError::Internal(err.to_string()))
+            .and_then(|copies| copies.map_err(AppError::from))
+            .and_then(|copies| {
+                for (path, size, sha256) in copies {
+                    db.register_recovery_copy(&clip.id, &path, size, &sha256)?;
+                }
+                Ok(())
+            });
+            if let Err(err) = result {
+                db_ok = false;
+                tracing::warn!(%err, clip = index, "恢复副本登记失败，保留原分片与清单重试");
+                continue;
+            }
+        }
         remove_range_parts(&source, clip.start, clip.end).await;
         recovered += 1;
         bytes += size as u64;
@@ -6322,6 +6342,10 @@ mod tests {
     }
 
     pub(super) fn seed_recovery_session(db: &Db, source: &Path) {
+        seed_recovery_session_with_id(db, source, "s1");
+    }
+
+    fn seed_recovery_session_with_id(db: &Db, source: &Path, id: &str) {
         db.insert_room(
             &RoomRecord {
                 id: "r1".into(),
@@ -6379,7 +6403,7 @@ mod tests {
         )
         .expect("建房间");
         db.create_session(&RecordSession {
-            id: "s1".into(),
+            id: id.into(),
             room_id: "r1".into(),
             started_at: 100,
             ended_at: None,
@@ -6590,7 +6614,8 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("临时目录");
         let source = dir.join("live.mp4");
         let db = Db::open(Path::new(":memory:")).expect("内存库");
-        seed_recovery_session(&db, &source);
+        let id = "recovery-copy-registration";
+        seed_recovery_session_with_id(&db, &source, id);
         std::fs::write(&source, vec![8u8; 210]).expect("成品");
         for (index, size) in [(0, 50usize), (1, 60)] {
             std::fs::write(
@@ -6599,17 +6624,54 @@ mod tests {
             )
             .expect("写分片");
         }
+        let verified = dir.join("live.part0000.recovery-source.ts");
+        let replaced = dir.join("live.part0001.recovery-source.ts");
+        let unregistered = dir.join("live.part0002.recovery-source.ts");
+        let neighbor = dir.join("live-other.part0000.recovery-source.ts");
+        std::fs::write(&verified, [7; 50]).unwrap();
+        std::fs::write(&replaced, [7; 60]).unwrap();
+        std::fs::write(&unregistered, b"unproven legacy copy").unwrap();
+        std::fs::write(&neighbor, b"neighbor").unwrap();
 
         assert_eq!(recover_parts(&db, &HashSet::new()).await, (0, 0));
         db.close_orphan_sessions(&HashSet::new()).unwrap();
+        db.set_setting(crate::settings::KEY_RETENTION_DAYS, "1")
+            .unwrap();
+        db.exec_batch_for_test(
+            "CREATE TRIGGER refuse_recovery_copy BEFORE INSERT ON recording_recovery_copy
+             BEGIN SELECT RAISE(FAIL, 'test refuse registration'); END;",
+        )
+        .unwrap();
+        assert_eq!(recover_parts(&db, &HashSet::new()).await, (0, 0));
+        assert!(db.split_manifest_for(id).unwrap().is_some());
+        assert!(dir.join("live.part0000.hivecast-ts").exists());
+        assert_eq!(crate::retention::enforce_from_settings(&db).deleted, 0);
+        db.exec_batch_for_test("DROP TRIGGER refuse_recovery_copy;")
+            .unwrap();
         let (count, bytes) = recover_parts(&db, &HashSet::new()).await;
         assert_eq!(count, 1);
         assert_eq!(bytes, 210);
-        let row = db.get_session("s1").expect("查库").expect("会话");
+        let row = db.get_session(id).expect("查库").expect("会话");
         assert_eq!(row.file_size, 210);
         assert_eq!(row.status, "aborted");
         assert!(!dir.join("live.part0000.hivecast-ts").exists());
         assert!(!dir.join("live.part0001.hivecast-ts").exists());
+        assert!(db.split_manifest_for(id).unwrap().is_none());
+        assert_eq!(db.recovery_copies(id).unwrap().len(), 2);
+
+        std::fs::write(&replaced, [9; 60]).unwrap();
+        let cleaned = crate::retention::enforce_from_settings(&db);
+        assert_eq!(cleaned.deleted, 1);
+        assert_eq!(cleaned.freed, 210 + 50);
+        assert!(!source.exists());
+        assert!(!verified.exists());
+        assert_eq!(std::fs::read(&replaced).unwrap(), [9; 60]);
+        assert_eq!(
+            std::fs::read(&unregistered).unwrap(),
+            b"unproven legacy copy"
+        );
+        assert_eq!(std::fs::read(&neighbor).unwrap(), b"neighbor");
+        assert!(db.recovery_copies(id).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

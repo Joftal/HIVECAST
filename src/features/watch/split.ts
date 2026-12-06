@@ -28,6 +28,7 @@ export type Divider = {
 };
 
 export type Variant = "default" | "alt";
+export type LayoutVariant = Variant | "portrait";
 
 export const STAGE_PAD = 10;
 export const STAGE_GAP = 10;
@@ -104,6 +105,15 @@ export type LayoutOptions = {
 function countAlignedDividers(node: SplitNode, dir: Split["dir"]): number {
   if (node.kind === "leaf" || node.dir !== dir) return 0;
   return 1 + countAlignedDividers(node.a, dir) + countAlignedDividers(node.b, dir);
+}
+
+/** 拖动只改比例，布局选项由实际分割方向决定，旧存档也能直接识别。 */
+export function layoutVariant(tree: SplitNode): LayoutVariant {
+  if (tree.kind === "leaf") return "default";
+  const count = leafCount(tree);
+  if (count >= 3 && countAlignedDividers(tree, "row") === count - 1) return "portrait";
+  if ((count === 2 && tree.dir === "col") || (count === 3 && tree.dir === "row")) return "alt";
+  return "default";
 }
 
 /** 按容器尺寸算出每个叶子的像素矩形，以及每条分割线的可拖拽区域。 */

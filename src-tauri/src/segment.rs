@@ -497,19 +497,60 @@ async fn remux_recovery_tail(
 }
 
 fn preserve_damaged_tail(path: &Path) -> std::io::Result<PathBuf> {
-    let kept = path.with_extension("recovery-source.ts");
+    let kept = recovery_copy_path(path);
     let _names = crate::filename::lock_recording_names();
-    if kept.try_exists()? {
-        if crate::fsutil::file_sha256(path)? != crate::fsutil::file_sha256(&kept)? {
+    match std::fs::symlink_metadata(&kept) {
+        Ok(meta)
+            if meta.is_file()
+                && crate::fsutil::file_sha256(path)? == crate::fsutil::file_sha256(&kept)? => {}
+        Ok(_) => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
-                "已有同名中断原件，内容不一致",
+                "已有同名文件，无法确认其为中断原件",
             ));
         }
-    } else {
-        crate::post::publish_copy(std::fs::File::open(path)?, &kept)?;
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            crate::post::publish_copy(std::fs::File::open(path)?, &kept)?;
+        }
+        Err(err) => return Err(err),
     }
     Ok(kept)
+}
+
+fn recovery_copy_path(part: &Path) -> PathBuf {
+    part.with_extension("recovery-source.ts")
+}
+
+/// 原分片还在时验证副本归属。重启重走清单时也能在移除原分片前补齐登记。
+pub(crate) fn verified_recovery_copies(
+    source: &Path,
+    start: u32,
+    end: Option<u32>,
+) -> std::io::Result<Vec<(PathBuf, u64, String)>> {
+    let mut verified = Vec::new();
+    for part in part_entries(source)? {
+        let part = part?;
+        let Some(index) = part_index(&part) else {
+            continue;
+        };
+        if index < start || end.is_some_and(|end| index >= end) {
+            continue;
+        }
+        let copy = recovery_copy_path(&part);
+        let meta = match std::fs::symlink_metadata(&copy) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
+        let original = std::fs::symlink_metadata(&part)?;
+        if meta.is_file() && original.is_file() && original.len() == meta.len() {
+            let sha256 = crate::fsutil::file_sha256(&part)?;
+            if crate::fsutil::file_sha256(&copy)? == sha256 {
+                verified.push((copy, meta.len(), sha256));
+            }
+        }
+    }
+    Ok(verified)
 }
 
 /// 一条会话最后一次「有数据」的时间（I1）。

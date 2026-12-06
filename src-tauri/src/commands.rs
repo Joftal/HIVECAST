@@ -3037,7 +3037,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn pending_manifest_blocks_merge_of_any_clip_in_its_group() {
+    fn pending_manifest_blocks_merge_and_file_deletion_of_any_clip_in_its_group() {
         let db = fixture_db();
         let first = session("first", 1, PathBuf::from("first.mp4"));
         let mut second = session("second", 2, PathBuf::from("second.mp4"));
@@ -3047,7 +3047,9 @@ mod tests {
         db.set_split_manifest(&first.id, Some("pending.split.json"))
             .unwrap();
         assert!(ensure_merge_finalized(&db, std::slice::from_ref(&second)).is_err());
+        assert!(require_recording_files_removable(&db, &second.id).is_err());
         db.set_split_manifest(&first.id, None).unwrap();
+        require_recording_files_removable(&db, &second.id).unwrap();
         ensure_merge_finalized(&db, &[second]).unwrap();
     }
 
@@ -4911,6 +4913,20 @@ async fn delete_recording_files(
     Ok(())
 }
 
+fn require_recording_files_removable(db: &crate::db::Db, id: &str) -> Result<(), AppError> {
+    require_post_registered(db, id)?;
+    if db.split_manifest_for(id)?.is_some() {
+        return Err(AppError::User(
+            crate::i18n::text(
+                "这场录像有待恢复的分片，请先重试收尾",
+                "This recording has segments waiting to be recovered. Retry finalization first.",
+            )
+            .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// 删除一条录像：先停掉可能正在回放的它，再按需删文件，最后删库。
 #[tauri::command]
 pub async fn media_delete(
@@ -4943,7 +4959,7 @@ pub async fn media_delete(
 
     if delete_file {
         // 仅删库记录时不能访问外置盘点待登记成品：外置盘离线仍应允许清掉失效行。
-        require_post_registered(&state.db, &session_id)?;
+        require_recording_files_removable(&state.db, &session_id)?;
         state.db.recover_burn_output(&session_id)?;
         delete_recording_files(&state.db, &session).await?;
     }
@@ -4992,7 +5008,7 @@ pub async fn media_delete_group(
     // 确认整场均非录制中且无活跃后处理后再补登记烧录，避免被拒绝的删除请求改动库状态。
     if delete_file {
         for session in &sessions {
-            require_post_registered(&state.db, &session.id)?;
+            require_recording_files_removable(&state.db, &session.id)?;
         }
         for session in &sessions {
             state.db.recover_burn_output(&session.id)?;

@@ -86,6 +86,13 @@ CREATE TABLE IF NOT EXISTS post_output_receipt (
     session_id TEXT PRIMARY KEY REFERENCES record_session(id) ON DELETE CASCADE,
     receipt TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS recording_recovery_copy (
+    session_id TEXT NOT NULL REFERENCES record_session(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL CHECK (size >= 0),
+    sha256 TEXT NOT NULL,
+    PRIMARY KEY (session_id, path)
+);
 -- 同一秒内的多条场次必须有稳定次序，否则 OFFSET 分页可能重复或漏行。
 CREATE INDEX IF NOT EXISTS idx_record_session_started_id
     ON record_session (started_at DESC, id DESC);
@@ -2083,44 +2090,38 @@ impl Db {
         conn.commit().map_err(db_err)
     }
 
-    /// 保留策略用：已收尾且有文件的“整场”录像，按最早片段开始时间倒序。
-    ///
-    /// 分割录像的片段共享 group_id，必须作为一个整体淘汰：单删 Clip 0 会让
-    /// Clip 1 的 group_id 指向不存在的行。容量也按整组合计，否则红线落在
-    /// 两个片段之间时会只删掉首段。
-    pub fn retention_rows(&self) -> Result<Vec<(String, String, i64, i64)>, AppError> {
+    /// 容量预算包含受保护的整场录像。任一个片段待恢复或仍在处理，整组暂不参与淘汰。
+    pub(crate) fn retention_rows(&self) -> Result<Vec<crate::retention::Entry>, AppError> {
         let conn = self.lock();
         let mut stmt = conn
             .prepare(
-                // 容量按 media_file 汇总：源封装母带、派生文件都要算，不能只看主文件。
-                "SELECT COALESCE(group_id,id) AS gid,
-                        MIN(file_path),
-                        COALESCE(SUM(COALESCE((SELECT SUM(size) FROM media_file
-                                   WHERE session_id = record_session.id AND state <> 'deleted'),
-                                 file_size)), 0),
-                        MIN(started_at)
-                   FROM record_session
-                  WHERE file_path IS NOT NULL AND file_path <> '' AND status <> 'recording'
-                    AND COALESCE(group_id,id) NOT IN (
-                        SELECT COALESCE(group_id,id) FROM record_session
-                         WHERE status = 'recording'
-                            OR split_manifest IS NOT NULL
-                            OR burn_state = 'running'
-                            OR burn_receipt IS NOT NULL
-                            OR EXISTS (SELECT 1 FROM post_output_receipt WHERE session_id=record_session.id)
-                            OR post_state IN ('recording','sealed','posting','validating','committing'))
-                  GROUP BY COALESCE(group_id,id)
-                  ORDER BY MIN(started_at) DESC",
+                "SELECT COALESCE(group_id,id),
+                        SUM(MAX(0, COALESCE((SELECT SUM(size) FROM media_file
+                              WHERE session_id=record_session.id AND state <> 'deleted'),
+                            CASE WHEN file_path <> '' THEN file_size ELSE 0 END))
+                            + COALESCE((SELECT SUM(size) FROM recording_recovery_copy
+                                WHERE session_id=record_session.id), 0)) AS bytes,
+                        MIN(CASE WHEN file_path <> '' THEN started_at END) AS first_started,
+                        MAX(CASE WHEN status = 'recording'
+                                   OR split_manifest IS NOT NULL
+                                   OR burn_state = 'running'
+                                   OR burn_receipt IS NOT NULL
+                                   OR EXISTS (SELECT 1 FROM post_output_receipt WHERE session_id=record_session.id)
+                                   OR post_state IN ('recording','sealed','posting','validating','committing')
+                                 THEN 1 ELSE 0 END)
+                   FROM record_session GROUP BY COALESCE(group_id,id)
+                  HAVING first_started IS NOT NULL OR bytes > 0",
             )
             .map_err(db_err)?;
         let rows = stmt
             .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, i64>(3)?,
-                ))
+                let started_at = row.get::<_, Option<i64>>(2)?;
+                Ok(crate::retention::Entry {
+                    id: row.get(0)?,
+                    size: row.get(1)?,
+                    started_at: started_at.unwrap_or_default(),
+                    protected: started_at.is_none() || row.get::<_, bool>(3)?,
+                })
             })
             .map_err(db_err)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
@@ -2780,11 +2781,51 @@ impl Db {
         rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
     }
 
+    pub(crate) fn register_recovery_copy(
+        &self,
+        session_id: &str,
+        path: &Path,
+        size: u64,
+        sha256: &str,
+    ) -> Result<(), AppError> {
+        let size = i64::try_from(size)
+            .map_err(|err| AppError::Internal(format!("恢复副本大小无法登记：{err}")))?;
+        self.lock()
+            .execute(
+                "INSERT INTO recording_recovery_copy (session_id, path, size, sha256)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(session_id, path) DO NOTHING",
+                params![session_id, path.to_string_lossy(), size, sha256],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub(crate) fn recovery_copies(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<(std::path::PathBuf, i64, String)>, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT path, size, sha256 FROM recording_recovery_copy WHERE session_id=?1")
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([session_id], |row| {
+                Ok((
+                    std::path::PathBuf::from(row.get::<_, String>(0)?),
+                    row.get(1)?,
+                    row.get(2)?,
+                ))
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+    }
+
     fn media_paths(conn: &Connection) -> Result<Vec<Option<String>>, AppError> {
         let mut q = conn.prepare("SELECT file_path FROM record_session UNION SELECT source_path FROM record_session
                 UNION SELECT danmaku_path FROM record_session UNION SELECT split_manifest FROM record_session
                 UNION SELECT burn_path FROM record_session
-                UNION SELECT path FROM media_file").map_err(db_err)?;
+                UNION SELECT path FROM media_file UNION SELECT path FROM recording_recovery_copy").map_err(db_err)?;
         let rows = q
             .query_map([], |row| row.get::<_, Option<String>>(0))
             .map_err(db_err)?;
@@ -2897,6 +2938,18 @@ impl Db {
                 (SELECT 1 FROM media_file current WHERE current.session_id=old.session_id AND current.path=?2)",params![old,new]).map_err(db_err)?;
         tx.execute(
             "UPDATE media_file SET path=?1 WHERE path=?2",
+            params![new, old],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM recording_recovery_copy AS old WHERE path=?1 AND EXISTS
+              (SELECT 1 FROM recording_recovery_copy current
+               WHERE current.session_id=old.session_id AND current.path=?2)",
+            params![old, new],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "UPDATE recording_recovery_copy SET path=?1 WHERE path=?2",
             params![new, old],
         )
         .map_err(db_err)?;
@@ -6184,6 +6237,13 @@ mod tests {
                 VALUES('s','r',1,'finished',?1,?2,?3,?4)",params![old.join("Recording/clip.mp4").to_string_lossy(),outside.to_string_lossy(),old.join("Recording/chat.jsonl").to_string_lossy(),old.join("Recording/clip.danmaku.mp4").to_string_lossy()]).unwrap();
         }
         db.backfill_media_files().unwrap();
+        db.register_recovery_copy(
+            "s",
+            &old.join("Recording/clip.part0000.recovery-source.ts"),
+            42,
+            "fixture digest",
+        )
+        .unwrap();
         db.relocate_portable_library(&new).unwrap();
         db.relocate_portable_library(&new).unwrap();
         let paths = Db::media_paths(&db.lock())
@@ -6201,6 +6261,14 @@ mod tests {
             assert!(paths.contains(&path));
         }
         assert!(!paths.iter().any(|p| p.starts_with(&old)));
+        assert_eq!(
+            db.recovery_copies("s").unwrap(),
+            [(
+                new.join("Recording/clip.part0000.recovery-source.ts"),
+                42,
+                "fixture digest".into()
+            )]
+        );
         assert_eq!(
             db.get_session("s")
                 .unwrap()

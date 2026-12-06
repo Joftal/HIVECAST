@@ -94,7 +94,9 @@ async fn missing_and_truncated_split_receipts_preserve_later_parts_until_retry()
             .post_error
             .unwrap()
             .contains("清单"));
-        assert!(db.retention_rows().unwrap().is_empty());
+        let rows = db.retention_rows().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].protected);
         assert_eq!(std::fs::read(&later).unwrap(), [2; 250]);
         std::fs::write(&file, b"{").unwrap();
     }

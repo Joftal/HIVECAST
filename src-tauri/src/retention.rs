@@ -48,11 +48,17 @@ pub fn enforce_tasks(db: &Db) -> PrunedTaskData {
     }
 }
 
-/// 一条待判定的录像（来自 record_session 左连房间后的最小字段集）。
-pub struct Entry {
+/// 保留策略按场次核算。受保护场次占预算，不能作为删除目标。
+pub(crate) struct Entry {
     pub id: String,
     pub size: i64,
     pub started_at: i64,
+    pub protected: bool,
+}
+
+struct Selection {
+    victims: Vec<String>,
+    protected_bytes: u64,
 }
 
 /// 清理结果，用于日志与测试。
@@ -70,27 +76,25 @@ pub fn enforce_from_settings(db: &Db) -> Cleaned {
         tracing::debug!("保留策略未启用（天数和容量上限都为 0）");
         return Cleaned::default();
     }
-    let rows = match db.retention_rows() {
+    let entries = match db.retention_rows() {
         Ok(rows) => rows,
         Err(err) => {
             tracing::warn!(%err, "读取媒体库失败，跳过保留策略");
             return Cleaned::default();
         }
     };
-    let entries: Vec<Entry> = rows
-        .into_iter()
-        .map(|(id, _, size, started_at)| Entry {
-            id,
-            size,
-            started_at,
-        })
-        .collect();
-    let victims = select(
-        &entries,
-        crate::db::now_ts(),
-        days,
-        max_gb as u64 * 1024 * 1024 * 1024,
-    );
+    let max_bytes = u64::from(max_gb) * 1024 * 1024 * 1024;
+    let Selection {
+        victims,
+        protected_bytes,
+    } = select(&entries, crate::db::now_ts(), days, max_bytes);
+    if max_bytes > 0 && protected_bytes > max_bytes {
+        tracing::warn!(
+            protected_bytes,
+            max_bytes,
+            "受保护录像的占用已超过保留容量，等待恢复或收尾后重新清理"
+        );
+    }
     if victims.is_empty() {
         tracing::debug!(
             total = entries.len(),
@@ -146,6 +150,10 @@ fn enforce_selected_groups(db: &Db, groups: &[String]) -> Cleaned {
         if sessions.iter().any(|session| {
             session.status == "recording"
                 || session.burn_state == "running"
+                || matches!(
+                    session.post_state.as_str(),
+                    "recording" | "sealed" | "posting" | "validating" | "committing"
+                )
                 || crate::post::session_active(&session.id)
                 || !matches!(db.split_manifest_for(&session.id), Ok(None))
         }) {
@@ -286,6 +294,28 @@ pub(crate) fn owned_files(
             files.push(file.path.into());
         }
     }
+    for (path, size, sha256) in db.recovery_copies(&session.id)? {
+        use crate::error::AppError;
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let parent = path.parent().filter(|p| p.is_absolute()).ok_or_else(|| {
+                    AppError::Path(format!("恢复副本路径尚未定位：{}", path.display()))
+                })?;
+                std::fs::read_dir(parent).map_err(|err| AppError::from_io(err, parent))?;
+                continue;
+            }
+            Err(err) => return Err(AppError::from_io(err, &path)),
+        };
+        if metadata.is_file()
+            && i64::try_from(metadata.len()).ok() == Some(size)
+            && crate::fsutil::file_sha256(&path)? == sha256
+        {
+            files.push(path);
+        } else {
+            tracing::warn!(file = %path.display(), "恢复副本已变更，保留现有文件");
+        }
+    }
     // 删源后 source_path 仍指向回收站里的母带，但它旁边的 split.json、
     // 分片和弹幕旁挂仍是本场录像的专属内部文件，必须继续清理；不能因为
     // source_deleted 就把 original 置空，留下永远占着 recording_stem_in_use
@@ -312,35 +342,44 @@ pub(crate) fn owned_files(
     Ok(files)
 }
 
-/// 纯判定：返回要删除的 id。
-///
-/// 规则按顺序叠加：先按天淘汰过期，再按容量从最旧开始淘汰，
-/// 一旦容量溢出，后面更旧的即使很小也一并删除——否则会出现
-/// 「删了新的、留下更旧的」这种反直觉结果。
-pub fn select(entries: &[Entry], now: i64, days: u32, max_bytes: u64) -> Vec<String> {
-    let mut sorted: Vec<&Entry> = entries.iter().collect();
-    sorted.sort_by_key(|entry| std::cmp::Reverse(entry.started_at));
+/// 先为不可删除的场次预留容量，其余按天数和从新到旧的顺序保留。
+fn select(entries: &[Entry], now: i64, days: u32, max_bytes: u64) -> Selection {
+    let (protected, mut sorted): (Vec<_>, Vec<_>) =
+        entries.iter().partition(|entry| entry.protected);
+    let protected_bytes = protected.iter().fold(0u64, |total, entry| {
+        total.saturating_add(entry.size.max(0) as u64)
+    });
+    sorted.sort_unstable_by(|a, b| {
+        b.started_at
+            .cmp(&a.started_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
     let cutoff = if days == 0 {
         i64::MIN
     } else {
         now - days as i64 * 86_400
     };
     let mut victims = Vec::new();
-    let mut kept_bytes: u64 = 0;
-    let mut overflow = false;
+    let mut available = max_bytes.saturating_sub(protected_bytes);
+    let mut overflow = max_bytes > 0 && protected_bytes > max_bytes;
     for entry in sorted {
         let size = entry.size.max(0) as u64;
         let expired = days > 0 && entry.started_at < cutoff;
-        if !overflow && max_bytes > 0 && kept_bytes + size > max_bytes {
-            overflow = true;
-        }
-        if expired || overflow {
+        if expired {
             victims.push(entry.id.clone());
-        } else {
-            kept_bytes += size;
+        } else if max_bytes > 0 {
+            overflow |= size > available;
+            if overflow {
+                victims.push(entry.id.clone());
+            } else {
+                available -= size;
+            }
         }
     }
-    victims
+    Selection {
+        victims,
+        protected_bytes,
+    }
 }
 
 fn read_u32(db: &Db, key: &str) -> u32 {
@@ -360,13 +399,14 @@ mod tests {
             id: id.to_string(),
             size,
             started_at,
+            protected: false,
         }
     }
 
     #[test]
     fn zero_thresholds_keep_everything() {
         let entries = vec![entry("a", 0, 100)];
-        assert!(select(&entries, 2_000_000_000, 0, 0).is_empty());
+        assert!(select(&entries, 2_000_000_000, 0, 0).victims.is_empty());
     }
 
     #[test]
@@ -376,7 +416,7 @@ mod tests {
             entry("new", now - 3_600, 10),
             entry("old", now - 40 * 86_400, 10),
         ];
-        assert_eq!(select(&entries, now, 30, 0), vec!["old".to_string()]);
+        assert_eq!(select(&entries, now, 30, 0).victims, ["old"]);
     }
 
     #[test]
@@ -391,8 +431,32 @@ mod tests {
             entry("ancient", now - 40, 1),
         ];
         assert_eq!(
-            select(&entries, now, 0, 250),
+            select(&entries, now, 0, 250).victims,
             vec!["old".to_string(), "ancient".to_string()]
+        );
+    }
+
+    #[test]
+    fn protected_capacity_is_reserved_before_expiry_and_newest_first_selection() {
+        let now = 2_000_000_000;
+        let mut protected = entry("pending", now - 30, 100);
+        protected.protected = true;
+        let mut expired_protected = entry("expired-pending", now - 90_000, 40);
+        expired_protected.protected = true;
+        let entries = [
+            protected,
+            expired_protected,
+            entry("new", now - 1, 30),
+            entry("old", now - 2, 40),
+            entry("expired", now - 100_000, 15),
+        ];
+        let result = select(&entries, now, 1, 200);
+        assert_eq!(result.protected_bytes, 140);
+        assert_eq!(result.victims, ["old", "expired"]);
+        assert_eq!(select(&entries, now, 1, 0).victims, ["expired"]);
+        assert_eq!(
+            select(&entries, now, 1, 100).victims,
+            ["new", "old", "expired"]
         );
     }
 
@@ -502,16 +566,27 @@ mod tests {
         .unwrap();
         let rows = db.retention_rows().unwrap();
         assert_eq!(rows.len(), 1, "同一场只应占一条保留策略候选");
-        assert_eq!(rows[0].0, "a0");
-        assert_eq!(rows[0].2, 1200, "容量应按整场合计");
-        assert_eq!(rows[0].3, now - 100, "开始时间取最早片段");
+        assert_eq!(rows[0].id, "a0");
+        assert_eq!(rows[0].size, 1200, "容量应按整场合计");
+        assert_eq!(rows[0].started_at, now - 100, "开始时间取最早片段");
+        assert!(!rows[0].protected);
 
         db.exec_batch_for_test("UPDATE record_session SET burn_receipt='{}' WHERE id='a1';")
             .unwrap();
-        assert!(
-            db.retention_rows().unwrap().is_empty(),
-            "任一片段有待登记烧录时整场都不能淘汰"
-        );
+        let rows = db.retention_rows().unwrap();
+        assert_eq!(rows[0].size, 1200);
+        assert!(rows[0].protected, "任一片段有待登记烧录时整场都不能淘汰");
+
+        db.exec_batch_for_test(
+            "UPDATE record_session SET burn_receipt=NULL WHERE id='a1';
+             INSERT INTO post_output_receipt VALUES ('a1', '{}');
+             INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size)
+             VALUES ('old', 'r', 1, 'finished', '/tmp/old.mp4', 400);",
+        )
+        .unwrap();
+        let result = select(&db.retention_rows().unwrap(), now, 0, 1500);
+        assert_eq!(result.protected_bytes, 1200);
+        assert_eq!(result.victims, ["old"]);
     }
 
     #[test]
@@ -540,12 +615,7 @@ mod tests {
             sql_path(&eligible),
         ))
         .unwrap();
-        let selected: Vec<_> = db
-            .retention_rows()
-            .unwrap()
-            .into_iter()
-            .map(|row| row.0)
-            .collect();
+        let selected = select(&db.retention_rows().unwrap(), crate::db::now_ts(), 1, 0).victims;
         assert_eq!(selected, ["eligible", "first"]);
 
         db.exec_batch_for_test(

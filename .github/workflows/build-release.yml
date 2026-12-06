@@ -120,7 +120,7 @@ jobs:
         run: |
           pnpm check:docs
           pnpm check:i18n
-          node --test scripts/ci/release-regression.test.mjs
+          node --test scripts/ci/release-regression.test.mjs scripts/watch-layout.test.mjs
 
       - name: Test Rust core
         shell: bash

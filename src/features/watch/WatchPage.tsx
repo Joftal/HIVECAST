@@ -18,12 +18,13 @@ import SplitStage, { type DragPayload, type DropZone, type SplitStageHandle } fr
 import {
   buildTree,
   computeLayout,
+  layoutVariant,
   leafCount,
   parseLayout,
   portraitTree,
   serializeLayout,
+  type LayoutVariant,
   type SplitNode,
-  type Variant,
 } from "./split";
 import { Button, cx } from "../../components/ui/Controls";
 import { LayoutGlyph, type LayoutKind } from "../../components/ui/LayoutGlyph";
@@ -91,8 +92,6 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
 
   // 分屏：树管版式与比例，order 管「第几格放哪个房间」。order 与后端 slot 解耦。
   const [tree, setTree] = useState<SplitNode>(() => buildTree(1));
-  const [variant, setVariant] = useState<Variant>("default");
-  const [portrait, setPortrait] = useState(false);
   const [order, setOrder] = useState<(string | null)[]>([]);
 
 
@@ -301,11 +300,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                   : kind === "portrait"
                     ? portraitTree(n)
                     : buildTree(n);
-    return {
-      tree: leafCount(candidate) === n ? candidate : buildTree(n),
-      variant: (kind === "col" || kind === "left" ? "alt" : "default") as Variant,
-      portrait: kind === "portrait",
-    };
+    return leafCount(candidate) === n ? candidate : buildTree(n);
   }
 
   /** 从监控页多选进入：先摆好格子与版式，再按差异复用/新开槽位，不整页重建。 */
@@ -313,12 +308,10 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
     const wanted = ids.slice(0, MAX_SLOTS);
     const layout = treeFor(kind, wanted.length);
     setOrder(wanted);
-    setTree(layout.tree);
-    setVariant(layout.variant);
-    setPortrait(layout.portrait);
+    setTree(layout);
     if (isTauri()) {
       persistOk.current = true;
-      latestLayout.current = serializeLayout(wanted.length, layout.tree, wanted);
+      latestLayout.current = serializeLayout(wanted.length, layout, wanted);
       void saveWatchLayout(latestLayout.current);
     }
     setBusy(true);
@@ -492,16 +485,8 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
     });
   };
 
-  const applyLayout = (kind: "default" | "alt" | "portrait") => {
-    if (kind === "portrait") {
-      setPortrait(true);
-      setVariant("default");
-      setTree(portraitTree(count));
-      return;
-    }
-    setPortrait(false);
-    setVariant(kind);
-    setTree(buildTree(count, kind));
+  const applyLayout = (kind: LayoutVariant) => {
+    setTree(kind === "portrait" ? portraitTree(count) : buildTree(count, kind));
   };
 
   /** 拖到哪一格就和哪一格交换：语义固定为「换房间」，与位置前后无关，任何落点都会变化。 */
@@ -677,7 +662,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
     );
   });
 
-  const layoutOptions: Array<{ kind: "default" | "alt" | "portrait"; label: string; glyph: LayoutKind }> =
+  const layoutOptions: Array<{ kind: LayoutVariant; label: string; glyph: LayoutKind }> =
     count === 4
       ? [
           { kind: "default", label: t("watch.layout.quad"), glyph: "quad" },
@@ -694,10 +679,8 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
             { kind: "alt", label: t("watch.layout.twoV"), glyph: "col" },
           ];
 
-  const currentLayout =
-    layoutOptions.find((option) =>
-      option.kind === "portrait" ? portrait : !portrait && variant === option.kind,
-    ) ?? layoutOptions[0];
+  const variant = layoutVariant(tree);
+  const currentLayout = layoutOptions.find((option) => option.kind === variant) ?? layoutOptions[0];
 
   // 布局还没恢复前先显示页面骨架：否则 count 初始为 0，会先闪一帧「还没有在观看」。
   if (!booted) return <WatchSkeleton />;
@@ -1084,8 +1067,8 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
               <button
                 type="button"
                 onClick={() => setLayoutOpen((open) => !open)}
-                title={t("watch.layout.title")}
-                aria-label={t("watch.layout.title")}
+                title={`${t("watch.layout.title")} · ${currentLayout.label}`}
+                aria-label={`${t("watch.layout.title")} · ${currentLayout.label}`}
                 aria-expanded={layoutOpen}
                 className={cx(
                   "focus-ring flex h-8 w-8 items-center justify-center rounded-[6px] text-faint transition-colors hover:bg-raised hover:text-ink",
@@ -1107,12 +1090,12 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                       {t("watch.layout.title")}
                     </div>
                     {layoutOptions.map((option) => {
-                      const active =
-                        option.kind === "portrait" ? portrait : !portrait && variant === option.kind;
+                      const active = option.kind === currentLayout.kind;
                       return (
                         <button
                           key={option.kind}
                           type="button"
+                          aria-pressed={active}
                           onClick={() => {
                             applyLayout(option.kind);
                             setLayoutOpen(false);
