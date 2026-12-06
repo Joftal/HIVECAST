@@ -101,20 +101,29 @@ pub fn enforce_from_settings(db: &Db) -> Cleaned {
         return Cleaned::default();
     }
 
+    enforce_selected_groups(db, &victims)
+}
+
+fn enforce_selected_groups(db: &Db, groups: &[String]) -> Cleaned {
     let mut cleaned = Cleaned::default();
-    for entry in entries.iter().filter(|entry| victims.contains(&entry.id)) {
-        let lock = db.media_group_lock(&entry.id);
+    for group in groups {
+        let lock = db.media_group_lock(group);
         let Ok(_media) = lock.try_write_owned() else {
             continue;
         };
-        let mut sessions = match db.group_sessions(&entry.id) {
+        let mut sessions = match db.group_sessions(group) {
             Ok(sessions) => sessions,
             Err(err) => {
-                tracing::warn!(%err, group = %entry.id, "读取整场录像失败，跳过");
+                tracing::warn!(%err, %group, "读取整场录像失败，跳过");
                 continue;
             }
         };
-        if sessions.is_empty() {
+        // 候选快照后，手动后处理可能已发布成品但登记失败。持组锁复查每个片段。
+        if sessions.is_empty()
+            || sessions
+                .iter()
+                .any(|session| !matches!(db.has_pending_post_output(&session.id), Ok(false)))
+        {
             continue;
         }
         // A recovery may have created a new receipt since the initial scan;
@@ -130,7 +139,7 @@ pub fn enforce_from_settings(db: &Db) -> Cleaned {
         if skip {
             continue;
         }
-        sessions = match db.group_sessions(&entry.id) {
+        sessions = match db.group_sessions(group) {
             Ok(sessions) => sessions,
             Err(_) => continue,
         };
@@ -160,7 +169,7 @@ pub fn enforce_from_settings(db: &Db) -> Cleaned {
         let freed = match remove_owned_files(&targets) {
             Ok(bytes) => bytes,
             Err(err) => {
-                tracing::warn!(%err, group = %entry.id, "保留策略删除失败，保留整场录像");
+                tracing::warn!(%err, %group, "保留策略删除失败，保留整场录像");
                 continue;
             }
         };
@@ -175,7 +184,7 @@ pub fn enforce_from_settings(db: &Db) -> Cleaned {
         }
         if failed {
             // 文件已删但库行没删完：保留计数，下一次启动会继续清理。
-            tracing::warn!(group = %entry.id, removed, total = sessions.len(), "整场录像只删除了部分数据库行");
+            tracing::warn!(%group, removed, total = sessions.len(), "整场录像只删除了部分数据库行");
         }
         cleaned.deleted += removed;
         cleaned.freed += freed;
@@ -503,6 +512,75 @@ mod tests {
             db.retention_rows().unwrap().is_empty(),
             "任一片段有待登记烧录时整场都不能淘汰"
         );
+    }
+
+    #[test]
+    fn retention_keeps_a_group_when_a_post_receipt_appears_after_selection() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("part-1.flv");
+        let second = dir.path().join("part-2.flv");
+        let track = second.with_extension("jsonl");
+        let staged = dir.path().join(".staged.mp4");
+        let output = second.with_extension("mp4");
+        let eligible = dir.path().join("unrelated.flv");
+        for path in [&first, &second, &track, &staged, &eligible] {
+            std::fs::write(path, b"test media").unwrap();
+        }
+        let sql_path = |path: &Path| path.to_string_lossy().replace('\'', "''");
+        db.exec_batch_for_test(&format!(
+            "INSERT INTO room (id, platform, room_key, canonical_url, created_at, updated_at)
+             VALUES ('r', 'bilibili', '1', 'fixture', 0, 0);
+             INSERT INTO record_session (id, room_id, started_at, status, file_path, group_id, clip_index)
+             VALUES ('first', 'r', 1, 'finished', '{}', 'first', 0),
+                    ('second', 'r', 2, 'finished', '{}', 'first', 1),
+                    ('eligible', 'r', 3, 'finished', '{}', 'eligible', 0);",
+            sql_path(&first),
+            sql_path(&second),
+            sql_path(&eligible),
+        ))
+        .unwrap();
+        let selected: Vec<_> = db
+            .retention_rows()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.0)
+            .collect();
+        assert_eq!(selected, ["eligible", "first"]);
+
+        db.exec_batch_for_test(
+            "CREATE TRIGGER reject_post_commit BEFORE UPDATE OF file_path ON record_session
+             WHEN OLD.id='second' BEGIN SELECT RAISE(FAIL, 'test reject registration'); END;",
+        )
+        .unwrap();
+        {
+            let _media = db
+                .session_media_lock("second")
+                .unwrap()
+                .try_write_owned()
+                .unwrap();
+            assert!(matches!(
+                db.publish_post_output(
+                    "second",
+                    crate::post::ManualPost::Remux,
+                    "convert",
+                    &second,
+                    &staged,
+                    &output
+                ),
+                Err(crate::error::AppError::Published { .. })
+            ));
+        }
+
+        let cleaned = enforce_selected_groups(&db, &selected);
+        assert_eq!(cleaned.deleted, 1);
+        assert!(!eligible.exists());
+        assert!(db.get_session("eligible").unwrap().is_none());
+        assert_eq!(db.group_sessions("first").unwrap().len(), 2);
+        assert!(db.has_pending_post_output("second").unwrap());
+        for path in [&first, &second, &track, &output] {
+            assert_eq!(std::fs::read(path).unwrap(), b"test media");
+        }
     }
 
     #[test]

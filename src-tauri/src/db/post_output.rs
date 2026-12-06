@@ -113,6 +113,7 @@ impl Db {
             .ok_or_else(|| AppError::User("待登记的后处理源路径已缺失".into()))?;
         let parent = source
             .parent()
+            .filter(|path| path.is_absolute())
             .ok_or_else(|| AppError::Path(source.display().to_string()))?;
         let path = parent.join(basename(&receipt.name)?);
         if matches!(path.symlink_metadata(), Err(ref err) if err.kind() == std::io::ErrorKind::NotFound)
@@ -236,13 +237,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn remux_and_retry_each_reuse_their_published_output_after_a_failed_commit() {
+    fn remux_and_retry_recover_published_output_with_source_missing() {
         for action in [ManualPost::Remux, ManualPost::Retry] {
             let dir = tempfile::tempdir().unwrap();
             let db = Db::open(&dir.path().join("fixture.db")).unwrap();
-            let source = dir.path().join("clip.flv");
-            let staged = dir.path().join(".stage.mp4");
-            let target = dir.path().join("clip.mp4");
+            let media = dir.path().join("media");
+            std::fs::create_dir(&media).unwrap();
+            let source = media.join("clip.flv");
+            let staged = media.join(".stage.mp4");
+            let target = media.join("clip.mp4");
             std::fs::write(&source, b"original source").unwrap();
             std::fs::write(&staged, b"verified output").unwrap();
             db.exec_batch_for_test(
@@ -270,13 +273,23 @@ mod tests {
             assert!(db.retention_rows().unwrap().is_empty());
             db.exec_batch_for_test("DROP TRIGGER reject_post_commit;")
                 .unwrap();
+            std::fs::rename(&source, media.join("moved.flv")).unwrap();
+
+            let unavailable = dir.path().join("unavailable");
+            std::fs::rename(&media, &unavailable).unwrap();
+            assert!(db.recover_post_output("s").is_err());
+            assert!(db.has_pending_post_output("s").unwrap());
+            std::fs::rename(&unavailable, &media).unwrap();
+
             std::fs::write(&target, b"altered output!").unwrap();
             assert!(db.recover_post_output("s").is_err());
             assert!(db.has_pending_post_output("s").unwrap());
             std::fs::write(&target, b"verified output").unwrap();
             assert_eq!(db.recover_post_output("s").unwrap(), Some(target.clone()));
             assert!(!db.has_pending_post_output("s").unwrap());
-            assert!(!dir.path().join("clip.1.mp4").exists());
+            assert!(!media.join("clip.1.mp4").exists());
+            assert_eq!(std::fs::read(&target).unwrap(), b"verified output");
+            assert_eq!(db.recover_post_output("s").unwrap(), None);
             let session = db.get_session("s").unwrap().unwrap();
             assert_eq!(session.file_path.as_deref(), target.to_str());
             assert_eq!(session.source_path.as_deref(), source.to_str());

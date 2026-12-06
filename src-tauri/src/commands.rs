@@ -1980,10 +1980,11 @@ pub async fn post_retry(
     if session.status == "recording" {
         return Err(AppError::User("这段还在录制，先停下再处理".into()));
     }
+    let pending_output = state.db.has_pending_post_output(&session_id)?;
     if !matches!(
         session.post_state.as_str(),
         crate::post::STATE_FAILED | crate::post::STATE_CANCELLED
-    ) && !state.db.has_pending_post_output(&session_id)?
+    ) && !pending_output
     {
         return Err(AppError::User("只有失败或已取消的后处理才能重试".into()));
     }
@@ -1993,7 +1994,7 @@ pub async fn post_retry(
         .or_else(|| session.file_path.clone())
         .ok_or_else(|| AppError::User("这段录像没有可处理的源文件".into()))?;
     let source_path = PathBuf::from(&source);
-    if !source_path.is_absolute() || !source_path.is_file() {
+    if !pending_output && (!source_path.is_absolute() || !source_path.is_file()) {
         return Err(AppError::User("源封装文件已不存在，无法重试".into()));
     }
     let settings = crate::settings::load(&state.db);

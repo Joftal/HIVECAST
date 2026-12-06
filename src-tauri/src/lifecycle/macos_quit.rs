@@ -5,6 +5,9 @@ use objc2::{
 };
 use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
 
+type ShouldTerminate =
+    extern "C-unwind" fn(&AnyObject, Sel, &NSApplication) -> NSApplicationTerminateReply;
+
 pub(crate) fn install() -> Result<(), &'static str> {
     let main = MainThreadMarker::new().ok_or("AppKit 必须在主线程初始化")?;
     let application = NSApplication::sharedApplication(main);
@@ -15,18 +18,13 @@ pub(crate) fn install() -> Result<(), &'static str> {
     if class.instance_method(selector).is_some() {
         return Err("AppKit 应用代理已经提供退出处理");
     }
-    let handler: extern "C-unwind" fn(
-        &AnyObject,
-        Sel,
-        &NSApplication,
-    ) -> NSApplicationTerminateReply = should_terminate;
     // Tao 只安装了 applicationWillTerminate:。保留原代理的其他回调，
     // 增加 AppKit 在同意终止前调用的可选方法。Q@:@ 对应 64 位 NSUInteger、self、_cmd、sender。
     let added = unsafe {
         class_addMethod(
             (class as *const AnyClass).cast_mut(),
             selector,
-            std::mem::transmute::<_, Imp>(handler),
+            std::mem::transmute::<ShouldTerminate, Imp>(should_terminate),
             c"Q@:@".as_ptr(),
         )
     };

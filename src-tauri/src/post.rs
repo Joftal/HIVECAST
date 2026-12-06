@@ -292,7 +292,13 @@ async fn run_inner(
     } else {
         session_id.to_string()
     };
-    if !src.is_file() {
+    // 手动任务可以只补登记已发布的成品。源文件缺失时仍应检查已有回执。
+    if !src.is_file()
+        && !(manual.is_some()
+            && app_state.as_ref().is_some_and(|state| {
+                !matches!(state.db.has_pending_post_output(session_id), Ok(false))
+            }))
+    {
         if let Some(jobs) = jobs.as_ref() {
             jobs.start_external(
                 id,
@@ -445,6 +451,7 @@ async fn execute_with_recovery(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostO
                 let mut outcome = PostOutcome::source_only(src, STATE_DONE, None);
                 outcome.size = file_size(&path);
                 outcome.path = path;
+                outcome.published = true;
                 return outcome;
             }
             Ok(None) => {}
@@ -458,6 +465,13 @@ async fn execute_with_recovery(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostO
                 return outcome;
             }
         }
+    }
+    if ctx.manual.is_some() && (!src.is_absolute() || !src.is_file()) {
+        return PostOutcome::source_only(
+            src,
+            STATE_FAILED,
+            Some("源封装文件已不存在，无法重试".into()),
+        );
     }
     execute(src, cfg, ctx).await
 }
@@ -610,7 +624,7 @@ impl PostConfig {
     }
 }
 
-/// 后处理结果：无论成功失败，source_path 都指向可播放的源封装母带。
+/// 后处理结果。source_path 保留源封装路径，补登记时源文件可能已移走。
 #[derive(Debug, Clone)]
 pub struct PostOutcome {
     pub path: PathBuf,
@@ -620,7 +634,7 @@ pub struct PostOutcome {
     pub error: Option<String>,
     /// 调用方在数据库提交之后才执行删除；失败时始终为 None。
     pub delete_source: Option<PathBuf>,
-    /// 成品已经写到磁盘、只是数据库登记失败。退出取消不能覆盖这条提示。
+    /// 成品已发布，或还有回执要处理。普通收尾和退出取消不能覆盖登记结果。
     pub published: bool,
 }
 
