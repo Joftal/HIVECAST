@@ -42,6 +42,8 @@ fn main() {
         }
     };
 
+    #[cfg(windows)]
+    let interactive = matches!(action, CliAction::GuiInstall | CliAction::GuiUninstall);
     let result = match action {
         CliAction::Pack {
             stub,
@@ -70,6 +72,10 @@ fn main() {
     };
 
     if let Err(err) = result {
+        #[cfg(windows)]
+        if interactive {
+            win_os::show_package_error(&err);
+        }
         eprintln!("Error: {err}");
         process::exit(1);
     }

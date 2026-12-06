@@ -609,16 +609,21 @@ impl Recorder {
             return false;
         }
         map.insert(room_id.to_string(), message.to_string());
+        self.set_error(room_id, message);
         true
     }
 
     /// 检测恢复正常：清掉检测错误，返回是否真的清掉了（决定要不要推一次事件）。
     pub fn clear_detect_error(&self, room_id: &str) -> bool {
-        self.detect_errors
-            .lock()
-            .expect("检测错误状态被污染")
-            .remove(room_id)
-            .is_some()
+        let mut detected = self.detect_errors.lock().expect("检测错误状态被污染");
+        let Some(old) = detected.remove(room_id) else {
+            return false;
+        };
+        let mut errors = self.errors.lock().expect("错误状态被污染");
+        if errors.get(room_id) == Some(&old) {
+            errors.remove(room_id);
+        }
+        true
     }
 
     /// 房间是不是已经被删除（软删也算）。
@@ -758,6 +763,8 @@ impl Recorder {
         *count += 1;
         if *count >= 2 {
             map.remove(room_id);
+            self.note_offline_seen(room_id);
+            self.resume_auto(room_id);
             true
         } else {
             false
@@ -1574,14 +1581,18 @@ impl Recorder {
         Ok(())
     }
 
+    async fn drain_watchers(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.begin_shutdown();
+        self.watcher_work.write().await
+    }
+
     /// 退出应用前调用：尽力让 ffmpeg 收尾。
     ///
     /// 只发信号不够——运行时随窗口一起销毁后 watcher 就没了，会话会永远停在
     /// recording。所以这里等进程退出后自己收尾一次，保证历史里有正确的大小。
     pub async fn shutdown_all(self: &Arc<Self>, app: &AppHandle) {
         // 先立旗再收：监控每秒一拍，晚一步就会在收尾窗口里再拉起一路（C1）。
-        self.begin_shutdown();
-        let _watchers = self.watcher_work.write().await;
+        let _watchers = self.drain_watchers().await;
         let launch = self.child_launches.write().await;
         let ids: Vec<String> = self
             .inner
@@ -3380,7 +3391,11 @@ impl Recorder {
 
         // 每次收尾跑一次保留策略：录制是媒体库唯一的增长来源。
         drop(media);
-        crate::retention::enforce_from_settings(&self.db);
+        let thumbs = self.thumbs.read().expect("缩略图状态被污染").clone();
+        crate::retention::enforce_with_thumbnails(
+            &self.db,
+            thumbs.as_ref().map(|thumbs| thumbs.dir()),
+        );
         crate::retention::enforce_tasks(&self.db);
 
         tracing::info!(
@@ -3780,11 +3795,7 @@ fn drain_stderr(child: &mut Child) -> Arc<Mutex<VecDeque<String>>> {
             }
             tracing::debug!(target: "ffmpeg", %line, "录制 ffmpeg");
             if let Ok(mut tail) = sink.lock() {
-                let mut line: String = line.chars().take(400).collect();
-                if line.len() < line.chars().count() {
-                    line.push('…');
-                }
-                tail.push_back(line);
+                tail.push_back(stderr_excerpt(line));
                 while tail.len() > STDERR_TAIL_LINES {
                     tail.pop_front();
                 }
@@ -3792,6 +3803,15 @@ fn drain_stderr(child: &mut Child) -> Arc<Mutex<VecDeque<String>>> {
         }
     });
     tail
+}
+
+fn stderr_excerpt(line: &str) -> String {
+    let mut chars = line.chars();
+    let mut text: String = chars.by_ref().take(400).collect();
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    text
 }
 
 fn tail_text(tail: &Arc<Mutex<VecDeque<String>>>) -> String {
@@ -5304,6 +5324,15 @@ mod tests {
 
     #[test]
     fn sanitize_filters_illegal_chars() {
+        assert_eq!(
+            crate::filename::sanitize(". .foo . .", "x", 80, false),
+            "foo"
+        );
+        assert_eq!(stderr_excerpt(&"界".repeat(400)), "界".repeat(400));
+        assert_eq!(
+            stderr_excerpt(&"界".repeat(401)),
+            format!("{}…", "界".repeat(400))
+        );
         let s = |input: &str, fallback: &str| crate::filename::sanitize(input, fallback, 40, false);
         assert_eq!(s("a/b:c*d?e\"f<g>h|i", "x"), "a_b_c_d_e_f_g_h_i");
         assert_eq!(s("  多   空格  ", "x"), "多 空格");
@@ -5855,6 +5884,29 @@ mod tests {
     }
 
     #[test]
+    fn refresh_clears_only_detection_errors_and_waits_for_two_offline_checks() {
+        let recorder = test_recorder("refresh");
+        recorder.note_detect_error("room", "try again");
+        assert!(recorder.clear_detect_error("room"));
+        assert_eq!(recorder.last_error("room"), None);
+        recorder.note_detect_error("room", "try again");
+        recorder.set_error("room", "disk unavailable");
+        assert!(recorder.clear_detect_error("room"));
+        assert_eq!(
+            recorder.last_error("room").as_deref(),
+            Some("disk unavailable")
+        );
+
+        recorder.mark_ended("room", None);
+        assert!(!recorder.confirm_offline("room"));
+        assert!(recorder.auto_blocked("room", None));
+        assert!(recorder.confirm_offline("room"));
+        assert!(!recorder.auto_blocked("room", None));
+        recorder.mark_ended("room", None);
+        assert!(recorder.new_session_after_offline("room"));
+    }
+
+    #[test]
     fn new_session_requires_a_confirmed_offline_first() {
         // 平台单次误报在播不能解除上一场的静默；只有「先离线、后在播」才是新一场（H7）。
         let recorder = test_recorder("h7");
@@ -5877,6 +5929,19 @@ mod tests {
         // 没有静默可解时返回 false，不刷「按新一场处理」的日志。
         recorder.note_offline_seen("r2");
         assert!(!recorder.new_session_after_offline("r2"));
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_finalizing_watcher_even_after_active_is_empty() {
+        let rec = test_recorder("drain");
+        let work = rec.watcher_work.read().await;
+        let drain = rec.drain_watchers();
+        tokio::pin!(drain);
+        assert!(futures_util::poll!(drain.as_mut()).is_pending());
+        assert!(rec.is_shutting_down());
+        assert_eq!(rec.active_count(), 0);
+        drop(work);
+        let _guard = drain.await;
     }
 
     #[test]

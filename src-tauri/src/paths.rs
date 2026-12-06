@@ -92,15 +92,43 @@ pub fn resolve(app: &AppHandle) -> Result<AppPaths, String> {
 fn profile_has_user_data(file: &Path) -> Option<bool> {
     use rusqlite::{Connection, OpenFlags};
     let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM room UNION ALL SELECT 1 FROM credential
-        UNION ALL SELECT 1 FROM record_session UNION ALL SELECT 1 FROM task_history
-        UNION ALL SELECT 1 FROM douyin_follow UNION ALL SELECT 1 FROM app_setting
-        WHERE key NOT IN ('ui.window_state','db.task_event_fts_v1'))",
-        [],
-        |r| r.get(0),
-    )
-    .ok()
+    let mut recognized = false;
+    for table in [
+        "room",
+        "credential",
+        "record_session",
+        "task_history",
+        "douyin_follow",
+        "app_setting",
+    ] {
+        let exists: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [table],
+                |r| r.get(0),
+            )
+            .ok()?;
+        if !exists {
+            continue;
+        }
+        recognized = true;
+        let filter = if table == "app_setting" {
+            " WHERE key NOT IN ('ui.window_state','db.task_event_fts_v1')"
+        } else {
+            ""
+        };
+        let populated: bool = db
+            .query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {table}{filter})"),
+                [],
+                |r| r.get(0),
+            )
+            .ok()?;
+        if populated {
+            return Some(true);
+        }
+    }
+    recognized.then_some(false)
 }
 
 fn select_profile(local: &Path, system: &Path) -> Result<PathBuf, String> {
@@ -177,7 +205,26 @@ pub(crate) fn path_key(path: &Path) -> PathBuf {
 }
 
 pub(crate) fn overlap(a: &Path, b: &Path) -> bool {
-    let key = |path: &Path| path_key(&path.canonicalize().unwrap_or_else(|_| path.to_owned()));
+    // A new media directory can sit below a short-name alias or a symlink.
+    // Resolve the existing prefix before comparing even when its leaf is missing.
+    let key = |path: &Path| {
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        for ancestor in absolute.ancestors() {
+            if let Ok(mut resolved) = ancestor.canonicalize() {
+                for part in absolute.strip_prefix(ancestor).unwrap().components() {
+                    match part {
+                        std::path::Component::Normal(name) => resolved.push(name),
+                        std::path::Component::ParentDir => {
+                            resolved.pop();
+                        }
+                        _ => {}
+                    }
+                }
+                return path_key(&resolved);
+            }
+        }
+        path_key(&absolute)
+    };
     let (a, b) = (key(a), key(b));
     a.starts_with(&b) || b.starts_with(&a)
 }
@@ -306,6 +353,8 @@ mod tests {
         }
         let db = crate::db::Db::open(&system.join("hivecast.db")).unwrap();
         db.set_setting("ui.language", "en-US").unwrap();
+        db.exec_batch_for_test("DROP TABLE douyin_follow; DROP TABLE task_history")
+            .unwrap();
         assert_eq!(select_profile(&local, &system).unwrap(), system);
         crate::db::Db::open(&local.join("hivecast.db"))
             .unwrap()

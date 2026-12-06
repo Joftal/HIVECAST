@@ -114,9 +114,9 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
   const [reload, setReload] = useState(0);
   const activeLoad = useRef<{ retrying: boolean } | null>(null);
 
-  // 每次重新打开都从 B 站开始；切换平台由下面的加载 effect 负责重新拉取。
+  // 关闭时复位，下次打开直接从 B 站开始；切换平台由下面的加载 effect 负责重新拉取。
   useEffect(() => {
-    if (open) setSource("bilibili");
+    if (!open) setSource("bilibili");
   }, [open]);
 
   useLayoutEffect(() => {

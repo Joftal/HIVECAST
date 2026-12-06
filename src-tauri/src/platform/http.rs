@@ -198,7 +198,7 @@ pub fn redact_url(url: &str) -> String {
 /// 扫码轮询把 qrcode_key 放在 query 上，URL 会随 reqwest 的错误 Display 一起
 /// 进入日志；`redact_url` 只处理我们自己拼的那一段，必须再把错误自带的 URL
 /// 摘掉，否则 qrcode_key、token 这类一次性凭据仍会落盘。
-fn request_error(url: &str, err: reqwest::Error) -> String {
+pub(crate) fn request_error(url: &str, err: reqwest::Error) -> String {
     format!("{} → {}", redact_url(url), err.without_url())
 }
 

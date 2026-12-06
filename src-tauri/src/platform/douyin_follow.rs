@@ -79,7 +79,7 @@ async fn get_json(url: &str, cookie: &str) -> Result<Value, PlatformError> {
         .header(reqwest::header::COOKIE, cookie)
         .send()
         .await
-        .map_err(|err| PlatformError::Network(format!("{url} → {err}")))?;
+        .map_err(|err| PlatformError::Network(http::request_error(url, err)))?;
 
     let status = response.status();
     if !status.is_success() {
@@ -96,20 +96,24 @@ async fn get_json(url: &str, cookie: &str) -> Result<Value, PlatformError> {
                 message: format!("抖音关注列表请求被限流（HTTP {code}）"),
             });
         }
-        return Err(PlatformError::Network(format!("{url} → HTTP {code}")));
+        return Err(PlatformError::Network(format!(
+            "{} → HTTP {code}",
+            http::redact_url(url)
+        )));
     }
 
     let body = response
         .text()
         .await
-        .map_err(|err| PlatformError::Parse(format!("{url} → {err}")))?;
+        .map_err(|err| PlatformError::Parse(http::request_error(url, err)))?;
     if body.trim().is_empty() {
         return Err(PlatformError::Upstream {
             code: 0,
             message: "抖音关注列表返回空响应（Cookie 或风控校验失败）".into(),
         });
     }
-    serde_json::from_str(&body).map_err(|err| PlatformError::Parse(format!("{url} → {err}")))
+    serde_json::from_str(&body)
+        .map_err(|err| PlatformError::Parse(format!("{} → {err}", http::redact_url(url))))
 }
 
 async fn identity(cookie: &str) -> Result<Identity, PlatformError> {

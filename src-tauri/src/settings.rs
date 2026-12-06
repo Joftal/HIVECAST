@@ -401,12 +401,17 @@ fn absolute_media_root(raw: &str) -> String {
 fn validate_media_location(media: &Path, install: &Path) -> Result<(), AppError> {
     for name in ["cache", "logs", "webview", "data"] {
         let reserved = install.join(name);
-        if crate::paths::overlap(media, &reserved) {
-            return Err(AppError::User(format!(
-                "媒体目录与程序运行目录 {} 重叠，请选择独立的录像目录",
-                reserved.display()
-            )));
-        }
+        validate_reserved_dir(media, &reserved)?;
+    }
+    Ok(())
+}
+
+fn validate_reserved_dir(media: &Path, reserved: &Path) -> Result<(), AppError> {
+    if crate::paths::overlap(media, reserved) {
+        return Err(AppError::User(format!(
+            "媒体目录与程序运行目录 {} 重叠，请选择独立的录像目录",
+            reserved.display()
+        )));
     }
     Ok(())
 }
@@ -456,7 +461,7 @@ pub(crate) fn save_preferences(db: &Db, patch: Preferences) -> Result<Settings, 
 }
 
 /// 校验并落库；返回纠正过的值（例如数值越界被夹到合法区间），前端据此回填输入框。
-pub fn save(db: &Db, input: &Settings) -> Result<Settings, AppError> {
+pub fn save(db: &Db, input: &Settings, cache: &Path) -> Result<Settings, AppError> {
     let mut settings = input.clone();
     settings.default_record_qn = normalize_record_qn(settings.default_record_qn);
     settings.default_view_qn = normalize_view_qn(settings.default_view_qn);
@@ -527,6 +532,7 @@ pub fn save(db: &Db, input: &Settings) -> Result<Settings, AppError> {
         return Err(AppError::User("媒体目录不能为空".into()));
     }
     let path = PathBuf::from(media_root);
+    validate_reserved_dir(&path, cache)?;
     if path.exists() && !path.is_dir() {
         return Err(AppError::User(format!("{} 不是目录", path.display())));
     }
@@ -538,6 +544,7 @@ pub fn save(db: &Db, input: &Settings) -> Result<Settings, AppError> {
     let path = path
         .canonicalize()
         .map_err(|err| AppError::from_io(err, &path))?;
+    validate_reserved_dir(&path, cache)?;
     if let Some(root) = crate::paths::portable_root() {
         validate_media_location(&path, &root)?;
     }
@@ -653,7 +660,7 @@ pub fn save(db: &Db, input: &Settings) -> Result<Settings, AppError> {
     ];
     db.set_settings(&values)?;
     // 阈值调小后立刻生效，不用等下次录制收尾。
-    crate::retention::enforce_from_settings(db);
+    crate::retention::enforce_with_thumbnails(db, Some(&cache.join("thumbs")));
     crate::retention::enforce_tasks(db);
     Ok(settings)
 }
@@ -931,6 +938,7 @@ mod tests {
                 burn_confirm: false,
                 ..defaults()
             },
+            &dir.join("test-cache"),
         )
         .expect("save settings");
         assert_eq!(saved.burn_resolution, "source");
@@ -966,6 +974,7 @@ mod tests {
                 media_root: media.display().to_string(),
                 ..defaults()
             },
+            &dir.join("test-cache"),
         )
         .expect("save settings");
         assert_eq!(saved.monitor_interval_sec, MIN_MONITOR_INTERVAL);
@@ -977,6 +986,7 @@ mod tests {
                 media_root: media.display().to_string(),
                 ..defaults()
             },
+            &dir.join("test-cache"),
         )
         .expect("save settings");
         assert_eq!(saved.monitor_interval_sec, 0, "0 仍然表示关闭自动检测");
@@ -988,6 +998,7 @@ mod tests {
                 media_root: media.display().to_string(),
                 ..defaults()
             },
+            &dir.join("test-cache"),
         )
         .expect("save settings");
         assert_eq!(saved.monitor_interval_sec, MAX_MONITOR_INTERVAL);
@@ -1033,6 +1044,7 @@ mod tests {
                 record_danmaku_guard: false,
                 ..defaults()
             },
+            &dir.join("test-cache"),
         )
         .expect("save settings");
 
@@ -1117,7 +1129,18 @@ mod tests {
         let db = Db::open(&dir.join("test.db")).expect("open db");
         let mut input = defaults();
         input.media_root = "   ".into();
-        assert!(save(&db, &input).is_err());
+        assert!(save(&db, &input, &dir.join("test-cache")).is_err());
+        let cache = dir.join("test-cache");
+        std::fs::create_dir(&cache).unwrap();
+        input.media_root = cache.join("videos").display().to_string();
+        assert!(save(&db, &input, &cache).is_err());
+        assert!(!cache.join("videos").exists());
+        input.media_root = dir
+            .join("outside/../test-cache/new/deep")
+            .display()
+            .to_string();
+        assert!(save(&db, &input, &cache).is_err());
+        assert!(!cache.join("new").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1142,9 +1165,12 @@ mod tests {
         input.media_root = dir.join("media").display().to_string();
         input.post_mode = POST_MODE_CUSTOM.into();
         input.post_custom_command = "-i {input} | cat > {output}".into();
-        assert!(save(&db, &input).is_err(), "管道必须被拒绝");
+        assert!(
+            save(&db, &input, &dir.join("test-cache")).is_err(),
+            "管道必须被拒绝"
+        );
         input.post_custom_command = "-i {input} -c copy {output}".into();
-        assert!(save(&db, &input).is_ok());
+        assert!(save(&db, &input, &dir.join("test-cache")).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]

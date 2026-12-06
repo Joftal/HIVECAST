@@ -267,20 +267,32 @@ fn recorder_pids() -> Option<Vec<u32>> {
     if !output.status.success() || output.stdout.is_empty() {
         return None;
     }
-    let expected = expected_executables();
-    let mut pids = Vec::new();
-    for line in std::str::from_utf8(&output.stdout).ok()?.lines() {
-        let (pid, name) = line.trim().split_once(char::is_whitespace)?;
-        if matches_executable(name.trim(), &expected) {
-            pids.push(pid.parse().ok()?);
-        }
-    }
-    Some(pids)
+    Some(parse_ps_pids(&output.stdout, &expected_executables()))
+}
+
+#[cfg(any(unix, test))]
+fn parse_ps_pids(output: &[u8], expected: &[String]) -> Vec<u32> {
+    output
+        .split(|byte| *byte == b'\n')
+        .filter_map(|bytes| {
+            let line = std::str::from_utf8(bytes).ok()?.trim();
+            let (pid, name) = line.split_once(char::is_whitespace)?;
+            if !matches_executable(name.trim(), expected) {
+                return None;
+            }
+            pid.parse().ok()
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_ps_rows_do_not_hide_recorders() {
+        let rows = b"garbage\n7 \xff\n 42 /test/ffmpeg\nnot-a-pid ffmpeg\n";
+        assert_eq!(parse_ps_pids(rows, &["ffmpeg".into()]), vec![42]);
+    }
     #[test]
     fn only_exact_segment_output_matches() {
         let root = std::env::temp_dir();

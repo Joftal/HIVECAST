@@ -20,6 +20,7 @@
     "tasks": "Tasks"
   },
   "toast": {
+    "dismiss": "Dismiss notification",
     "region": "Notifications",
     "errorTitle": "Action failed",
     "warningTitle": "Heads up"
@@ -448,6 +449,8 @@
     "aboutChangelogShowMore": "Show {{count}} more changes",
     "aboutChangelogShowLess": "Show fewer",
     "aboutChangelogEmpty": "No structured notes available yet. Open the changelog website for full history.",
+    "aboutTagPrerelease": "Pre-release",
+    "aboutTagLatest": "Latest",
     "aboutTagFeat": "New",
     "aboutTagFix": "Fix",
     "aboutTagPerf": "Perf",
@@ -672,6 +675,7 @@
     "groupDirsHint": "When off, every recording lands directly in the library root."
   },
   "common": {
+    "closeDialog": "Close dialog",
     "retry": "Retry",
     "refresh": "Refresh",
     "loading": "Loading…",

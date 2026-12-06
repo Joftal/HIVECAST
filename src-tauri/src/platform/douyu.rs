@@ -303,8 +303,8 @@ impl PlatformAdapter for DouyuAdapter {
             .filter(|entry| !entry.cdn.is_empty())
             .map(|entry| (entry.cdn.clone(), label(&entry.name, &entry.cdn)))
             .collect();
-        if lines.is_empty() {
-            lines.push((data.rtmp_cdn.clone(), label("", &data.rtmp_cdn)));
+        if !lines.iter().any(|(cdn, _)| cdn == &data.rtmp_cdn) {
+            lines.insert(0, (data.rtmp_cdn.clone(), label("", &data.rtmp_cdn)));
         }
 
         // 平台返回的 rate 才是当前账号真正拿到的档位；未登录请求原画时
@@ -332,12 +332,8 @@ impl PlatformAdapter for DouyuAdapter {
                     &cdn,
                     rate,
                 )
-                .await?;
-                if fetched.error != 0 {
-                    // 单条线路失败不影响其它线路。
-                    continue;
-                }
-                match fetched.data {
+                .await;
+                match alternate_play(fetched) {
                     Some(play) => play,
                     None => continue,
                 }
@@ -468,6 +464,11 @@ struct PlayFetched {
     error: i64,
     msg: String,
     data: Option<PlayData>,
+}
+
+fn alternate_play(response: Result<PlayFetched, PlatformError>) -> Option<PlayData> {
+    let response = response.ok()?;
+    (response.error == 0).then_some(response.data).flatten()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -764,6 +765,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_failed_alternate_preserves_the_primary() {
+        let first: PlayData =
+            serde_json::from_value(serde_json::json!({"rtmp_cdn":"primary"})).unwrap();
+        let responses = [
+            Ok(PlayFetched {
+                error: 0,
+                msg: String::new(),
+                data: Some(first),
+            }),
+            Err(PlatformError::Network("offline".into())),
+        ];
+        let lines: Vec<_> = responses.into_iter().filter_map(alternate_play).collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].rtmp_cdn, "primary");
+    }
     #[test]
     fn quality_available_follows_actual_rate() {
         // 登录态拿到原画时，全档可选。

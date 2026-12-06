@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hivecast_ipc::{AppInfo, StreamDescriptor};
+use hivecast_ipc::AppInfo;
+#[cfg(debug_assertions)]
+use hivecast_ipc::StreamDescriptor;
 use tauri::{AppHandle, Emitter};
 
 use crate::broker::StreamBroker;
@@ -17,7 +19,9 @@ use crate::view::ViewManager;
 
 pub struct AppState {
     pub info: AppInfo,
+    #[cfg(debug_assertions)]
     pub server: Arc<StreamServer>,
+    #[cfg(debug_assertions)]
     pub cache_root: PathBuf,
     _isolated_cache: Option<tempfile::TempDir>,
     #[allow(dead_code)]
@@ -39,6 +43,7 @@ pub struct AppState {
     /// 监控排期快照：详情抽屉轮询下次检查/退避/失败计数。
     pub monitor_status: monitor::MonitorStatusMap,
     /// 演示流只生成一次，之后复用同一份缓存目录（真实会话在 M2 才会按槽位隔离）。
+    #[cfg(debug_assertions)]
     pub demo: tokio::sync::Mutex<Option<StreamDescriptor>>,
     /// 启动时媒体目录不可用、被迫回落：(设置里的路径, 真正用的路径)。只在启动那一刻有值。
     pub media_fallback: Option<(String, String)>,
@@ -156,7 +161,6 @@ impl AppState {
             Err(err) => tracing::warn!(%err, "恢复烧录成品登记任务失败"),
         }
         // 启动时清一次：长期不录制时录制收尾不会触发，磁盘只涨不降。
-        crate::retention::enforce_from_settings(&db);
         crate::retention::enforce_tasks(&db);
         // 分片合成搬到后台（I2）：10 GB 残留分片要合并几分钟，不能挡主窗口出现。
         // 收尾后这些会话已是 aborted，recover_parts 会从「失败/中止」列表里捞回来。
@@ -316,6 +320,7 @@ impl AppState {
             .as_ref()
             .map(|d| d.path().to_owned())
             .unwrap_or(cache_root);
+        crate::retention::enforce_with_thumbnails(&db, Some(&cache_root.join("thumbs")));
         let view = ViewManager::new(cache_root.join("view"), server.clone(), danmaku.clone());
         view.clean_cache().await;
         crate::settings::apply(&settings, &recorder);
@@ -379,7 +384,9 @@ impl AppState {
 
         Ok(Self {
             info,
+            #[cfg(debug_assertions)]
             server,
+            #[cfg(debug_assertions)]
             cache_root: cache_root.join("streams"),
             _isolated_cache: isolated_cache,
             media_root,
@@ -393,6 +400,7 @@ impl AppState {
             jobs,
             media_commands: tokio::sync::RwLock::new(()),
             monitor_status,
+            #[cfg(debug_assertions)]
             demo: tokio::sync::Mutex::new(None),
             media_fallback,
             log_fallback,

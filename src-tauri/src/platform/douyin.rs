@@ -96,7 +96,8 @@ impl DouyinAdapter {
         let response = request
             .send()
             .await
-            .map_err(|err| PlatformError::Network(format!("{} → {err}", room.canonical_url)))?;
+            .map_err(|err| PlatformError::Network(http::request_error(&room.canonical_url, err)))?;
+        check_access_status(response.status().as_u16())?;
         let final_url = response.url().clone();
         let rid = redirected_web_rid(&final_url);
         rid.ok_or_else(|| PlatformError::RoomNotFound(format!("抖音房间 {}", room.input)))
@@ -128,8 +129,9 @@ impl DouyinAdapter {
         let page = page_request
             .send()
             .await
-            .map_err(|err| PlatformError::Network(format!("{page_url} → {err}")))?;
+            .map_err(|err| PlatformError::Network(http::request_error(&page_url, err)))?;
 
+        check_access_status(page.status().as_u16())?;
         let mut cookie_parts: Vec<String> = Vec::new();
         for value in page.headers().get_all(reqwest::header::SET_COOKIE) {
             if let Ok(text) = value.to_str() {
@@ -185,7 +187,8 @@ impl DouyinAdapter {
         let response = request
             .send()
             .await
-            .map_err(|err| PlatformError::Network(format!("{ENTER} → {err}")))?;
+            .map_err(|err| PlatformError::Network(http::request_error(ENTER, err)))?;
+        check_access_status(response.status().as_u16())?;
         if !response.status().is_success() {
             return Err(PlatformError::Network(format!(
                 "{ENTER} → HTTP {}",
@@ -195,7 +198,7 @@ impl DouyinAdapter {
         let body = response
             .text()
             .await
-            .map_err(|err| PlatformError::Parse(format!("{ENTER} → {err}")))?;
+            .map_err(|err| PlatformError::Parse(http::request_error(ENTER, err)))?;
         // 签名不对时抖音不回 4xx，而是 200 + 空 body，只能自己兜底。
         if body.trim().is_empty() {
             return Err(PlatformError::Upstream {
@@ -576,6 +579,16 @@ fn encode_query(value: &str) -> String {
     out
 }
 
+fn check_access_status(code: u16) -> Result<(), PlatformError> {
+    if matches!(code, 412 | 429) {
+        return Err(PlatformError::Upstream {
+            code: i64::from(code),
+            message: "抖音请求被限流".into(),
+        });
+    }
+    Ok(())
+}
+
 fn redirected_web_rid(url: &url::Url) -> Option<String> {
     if !matches!(
         url.host_str(),
@@ -944,6 +957,13 @@ fn cdn_tag(url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn access_limits_are_reported_to_scheduler() {
+        assert!(check_access_status(200).is_ok());
+        for code in [412, 429] {
+            assert!(check_access_status(code).unwrap_err().is_rate_limited());
+        }
+    }
     #[test]
     fn redirected_room_requires_douyin_host_and_accepts_trailing_slash() {
         for (url, valid) in [

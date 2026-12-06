@@ -20,6 +20,7 @@
     "tasks": "任务"
   },
   "toast": {
+    "dismiss": "关闭通知",
     "region": "通知",
     "errorTitle": "操作失败",
     "warningTitle": "注意"
@@ -448,6 +449,8 @@
     "aboutChangelogShowMore": "展开其余 {{count}} 条更新",
     "aboutChangelogShowLess": "收起部分更新",
     "aboutChangelogEmpty": "暂无结构化更新条目，可点击右上角查看完整发布页。",
+    "aboutTagPrerelease": "预发布",
+    "aboutTagLatest": "最新版",
     "aboutTagFeat": "新增",
     "aboutTagFix": "修复",
     "aboutTagPerf": "优化",
@@ -672,6 +675,7 @@
     "groupDirsHint": "关闭后所有录像直接放在媒体库根目录。"
   },
   "common": {
+    "closeDialog": "关闭对话框",
     "retry": "重试",
     "refresh": "刷新",
     "loading": "加载中…",

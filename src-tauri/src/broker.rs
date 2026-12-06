@@ -404,15 +404,7 @@ impl StreamBroker {
     async fn wait_turn(&self, gate_key: &str) {
         let wait = {
             let mut inner = self.inner.lock().expect("broker 状态被污染");
-            let now = Instant::now();
-            let ready_at = inner
-                .gates
-                .get(gate_key)
-                .map(|last| *last + MIN_INTERVAL)
-                .unwrap_or(now);
-            let reserved = ready_at.max(now);
-            inner.gates.insert(gate_key.to_string(), reserved);
-            reserved.saturating_duration_since(now)
+            reserve_turn(&mut inner.gates, gate_key, Instant::now())
         };
         tokio::time::sleep(wait).await;
     }
@@ -438,7 +430,14 @@ impl StreamBroker {
     }
 }
 
-/// 冷却期内的合成错误：调用方据此重排，但不会把它当成一次真失败。
+fn reserve_turn(gates: &mut HashMap<String, Instant>, key: &str, now: Instant) -> Duration {
+    let next = gates
+        .entry(key.to_owned())
+        .and_modify(|last| *last = (*last + MIN_INTERVAL).max(now))
+        .or_insert(now);
+    next.saturating_duration_since(now)
+}
+
 fn share_gate<K: std::hash::Hash + Eq>(
     map: &mut HashMap<K, std::sync::Weak<AsyncMutex<()>>>,
     key: K,
@@ -499,6 +498,15 @@ mod tests {
         assert_eq!(StreamKey::new(&a, 100), other);
     }
 
+    #[test]
+    fn simultaneous_turns_reserve_distinct_deadlines() {
+        let mut gates = HashMap::new();
+        let now = Instant::now();
+        assert_eq!(reserve_turn(&mut gates, "same", now), Duration::ZERO);
+        assert_eq!(reserve_turn(&mut gates, "same", now), MIN_INTERVAL);
+        assert_eq!(reserve_turn(&mut gates, "same", now), 2 * MIN_INTERVAL);
+        assert_eq!(reserve_turn(&mut gates, "other", now), Duration::ZERO);
+    }
     #[test]
     fn gate_is_shared_until_last_waiter_drops() {
         let broker = StreamBroker::new();

@@ -69,7 +69,12 @@ pub struct Cleaned {
 }
 
 /// 读设置并执行清理；两个阈值都是 0 表示「不自动删」，直接返回。
+#[cfg(test)]
 pub fn enforce_from_settings(db: &Db) -> Cleaned {
+    enforce_with_thumbnails(db, None)
+}
+
+pub fn enforce_with_thumbnails(db: &Db, thumb_dir: Option<&Path>) -> Cleaned {
     let days = read_u32(db, crate::settings::KEY_RETENTION_DAYS).min(3650);
     let max_gb = read_u32(db, crate::settings::KEY_MAX_TOTAL_GB).min(100_000);
     if days == 0 && max_gb == 0 {
@@ -105,10 +110,10 @@ pub fn enforce_from_settings(db: &Db) -> Cleaned {
         return Cleaned::default();
     }
 
-    enforce_selected_groups(db, &victims)
+    enforce_selected_groups(db, &victims, thumb_dir)
 }
 
-fn enforce_selected_groups(db: &Db, groups: &[String]) -> Cleaned {
+fn enforce_selected_groups(db: &Db, groups: &[String], thumb_dir: Option<&Path>) -> Cleaned {
     let mut cleaned = Cleaned::default();
     for group in groups {
         let lock = db.media_group_lock(group);
@@ -187,6 +192,9 @@ fn enforce_selected_groups(db: &Db, groups: &[String]) -> Cleaned {
                 tracing::warn!(%err, id = %session.id, "删除历史记录失败");
                 failed = true;
                 break;
+            }
+            if let Some(dir) = thumb_dir {
+                crate::thumbs::remove_image(dir, &session.id);
             }
             removed += 1;
         }
@@ -492,12 +500,19 @@ mod tests {
                 "INSERT INTO room (id, platform, room_key, canonical_url, host_name, title, created_at, updated_at)
                  VALUES ('rm-r', 'bilibili', '8', 'https://live.bilibili.com/8', '主播', '房间', 0, 0);
                  INSERT INTO record_session (id, room_id, started_at, status, file_path, file_size, duration_ms)
-                 VALUES ('s-r', 'rm-r', {started}, 'finished', '{}', 1048576, 60000);",
+                 VALUES ('12345678-1234-1234-1234-123456789abc', 'rm-r', {started}, 'finished', '{}', 1048576, 60000);",
                 final_path.display()
             ))
             .expect("播种失败");
 
-        let cleaned = enforce_from_settings(&db);
+        let cache = tempfile::tempdir().unwrap();
+        let image = cache
+            .path()
+            .join("12345678-1234-1234-1234-123456789abc.jpg");
+        std::fs::write(&image, b"thumb").unwrap();
+        std::fs::write(cache.path().join("other.jpg"), b"keep").unwrap();
+        let cleaned = enforce_with_thumbnails(&db, Some(cache.path()));
+        assert!(!image.exists() && cache.path().join("other.jpg").is_file());
         assert_eq!(cleaned.deleted, 1);
         assert_eq!(cleaned.freed, 1_048_576 + 56 + 14 + 32_768);
         assert!(final_path.with_extension("concat.txt").is_file());
@@ -648,7 +663,7 @@ mod tests {
             ));
         }
 
-        let cleaned = enforce_selected_groups(&db, &selected);
+        let cleaned = enforce_selected_groups(&db, &selected, None);
         assert_eq!(cleaned.deleted, 1);
         assert!(!eligible.exists());
         assert!(db.get_session("eligible").unwrap().is_none());

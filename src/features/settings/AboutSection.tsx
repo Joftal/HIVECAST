@@ -637,11 +637,11 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
                           </button>
                           {rel.prerelease ? (
                             <span className="rounded-full bg-warn/12 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-warn">
-                              Pre-release
+                              {t("settings.aboutTagPrerelease")}
                             </span>
                           ) : updateResult?.latestVersion === rel.version ? (
                             <span className="rounded-full bg-accent-soft px-1.5 py-0.5 font-sans text-[10px] font-semibold text-accent-text">
-                              Latest
+                              {t("settings.aboutTagLatest")}
                             </span>
                           ) : null}
                         </div>

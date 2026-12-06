@@ -1,3 +1,5 @@
+import { pollWhileVisible } from "../../lib/windowPolling";
+import { onWindowVisibility } from "../../lib/ipc";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { Check, Undo2 } from "lucide-react";
@@ -460,8 +462,8 @@ export default function SettingsView({
     void loadLogs();
     void loadFfmpeg();
     // 运行中日志目录可能失效并回落到默认目录；设置页开着时也要让状态行跟上。
-    const timer = window.setInterval(() => void loadLogs(), 5000);
-    return () => window.clearInterval(timer);
+    const stopPolling = pollWhileVisible(loadLogs, 5000, onWindowVisibility);
+    return () => stopPolling();
   }, [load, loadLogs, loadFfmpeg]);
 
   const patch = (next: Partial<Settings>) => {

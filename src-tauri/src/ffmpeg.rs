@@ -320,27 +320,42 @@ fn filter_supported(path: &Path, deadline: Instant) -> bool {
 
 /// 供前端展示的绝对路径。
 pub fn path_string() -> Option<String> {
-    static DISPLAY: std::sync::Mutex<Option<(u64, Option<String>)>> = std::sync::Mutex::new(None);
+    static DISPLAY: std::sync::Mutex<Option<DisplayProbe>> = std::sync::Mutex::new(None);
     let mut cached = DISPLAY.lock().unwrap_or_else(|e| e.into_inner());
     display_path_for(
         &mut cached,
         CONFIG_GENERATION.load(Ordering::SeqCst),
+        Instant::now(),
         || resolve().map(|path| path.display().to_string()),
     )
 }
 
-fn display_path_for(
-    cached: &mut Option<(u64, Option<String>)>,
+struct DisplayProbe {
     generation: u64,
+    at: Instant,
+    path: Option<String>,
+}
+
+fn display_path_for(
+    cached: &mut Option<DisplayProbe>,
+    generation: u64,
+    now: Instant,
     probe: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
-    if let Some((previous, value)) = cached.as_ref() {
-        if *previous == generation {
-            return value.clone();
+    if let Some(previous) = cached.as_ref() {
+        if previous.generation == generation
+            && (previous.path.is_some()
+                || now.duration_since(previous.at) < Duration::from_secs(30))
+        {
+            return previous.path.clone();
         }
     }
     let value = probe();
-    *cached = Some((generation, value.clone()));
+    *cached = Some(DisplayProbe {
+        generation,
+        at: now,
+        path: value.clone(),
+    });
     value
 }
 
@@ -529,15 +544,25 @@ mod tests {
     #[test]
     fn display_polling_probes_once_per_configuration() {
         let mut cache = None;
-        assert_eq!(super::display_path_for(&mut cache, 0, || None), None);
+        let now = Instant::now();
+        assert_eq!(super::display_path_for(&mut cache, 0, now, || None), None);
         for _ in 0..6 {
             assert_eq!(
-                super::display_path_for(&mut cache, 0, || panic!("repeated probe")),
+                super::display_path_for(&mut cache, 0, now + Duration::from_secs(12), || panic!(
+                    "repeated probe"
+                )),
                 None
             );
         }
         assert_eq!(
-            super::display_path_for(&mut cache, 1, || Some("new".into())).as_deref(),
+            super::display_path_for(&mut cache, 0, now + Duration::from_secs(31), || Some(
+                "installed".into()
+            ))
+            .as_deref(),
+            Some("installed")
+        );
+        assert_eq!(
+            super::display_path_for(&mut cache, 1, now, || Some("new".into())).as_deref(),
             Some("new")
         );
     }

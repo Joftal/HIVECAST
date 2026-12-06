@@ -416,6 +416,7 @@ export default function Player({
         startPosition: startAtRef.current > 0 ? startAtRef.current : -1,
       });
       let recovered = 0;
+      let stableTicks = 0;
       hlsRef.current = hls;
       hls.attachMedia(video);
       hls.loadSource(url);
@@ -424,6 +425,7 @@ export default function Player({
       });
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
+        stableTicks = 0;
         // 媒体/网络类的致命错误先就地恢复，别一有抖动就把整格判死。
         if (recovered < 3) {
           recovered += 1;
@@ -441,9 +443,11 @@ export default function Player({
         if (video.paused || video.seeking || video.readyState < 2) return;
         if (video.currentTime !== lastTime) {
           lastTime = video.currentTime;
+          if (++stableTicks >= 5) { recovered = 0; reloadsRef.current = 0; }
           stalls = 0;
           return;
         }
+        stableTicks = 0;
         stalls += 1;
         // 点播没有「直播边缘」可回，卡住只能重载分片。
         const live = vod ? null : hls.liveSyncPosition;
@@ -673,8 +677,8 @@ export default function Player({
   const fullscreen = () => {
     const shell = shellRef.current;
     if (!shell) return;
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else void shell.requestFullscreen();
+    const request = document.fullscreenElement ? document.exitFullscreen?.() : shell.requestFullscreen?.();
+    void request?.catch(() => undefined);
   };
 
   // 剧院模式的键盘跳转：窗口内直接改 currentTime，窗口外交给外层重开。
@@ -926,10 +930,7 @@ export default function Player({
           }
           toggle();
         }}
-        onDoubleClick={() => {
-          if (document.fullscreenElement) void document.exitFullscreen();
-          else void shellRef.current?.requestFullscreen();
-        }}
+        onDoubleClick={fullscreen}
       />
 
       {/* 弹幕层在视频之上、控件之下：不拦截点击，全屏时也保留；只覆盖画面本身。 */}

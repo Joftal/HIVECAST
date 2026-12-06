@@ -163,6 +163,7 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
     window.set_visible(true);
 
     let mut busy = false;
+    let mut browsing = false;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -176,6 +177,7 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
                 }
             }
             Event::UserEvent(AppEvent::EmitJs(payload)) => {
+                if matches!(payload["type"].as_str(),Some("dirSelected" | "browseCancelled")) { browsing = false; }
                 if matches!(
                     payload["type"].as_str(),
                     Some("installDone" | "uninstallDone" | "installDirError"
@@ -215,9 +217,8 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
                         });
                     }
                     IpcCommand::Browse { current_dir } => {
-                        if mode != GuiMode::Install {
-                            return;
-                        }
+                        if mode != GuiMode::Install || busy || browsing { return; }
+                        browsing = true;
                         let worker_proxy = proxy.clone();
                         let init = PathBuf::from(current_dir);
                         thread::spawn(move || {
@@ -231,6 +232,8 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
                                         "existing": existing,
                                     }),
                                 ));
+                            } else {
+                                let _ = worker_proxy.send_event(AppEvent::EmitJs(serde_json::json!({"type":"browseCancelled"})));
                             }
                         });
                     }
@@ -238,7 +241,7 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
                         dir,
                         desktop_shortcut,
                     } => {
-                        if mode != GuiMode::Install || busy {
+                        if mode != GuiMode::Install || busy || browsing {
                             return;
                         }
                         busy = true;

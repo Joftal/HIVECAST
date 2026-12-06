@@ -363,6 +363,7 @@ pub fn run() {
             commands::app_open_data_dir,
             commands::app_check_update,
             commands::ffmpeg_status,
+            #[cfg(debug_assertions)]
             commands::demo_stream,
             commands::rooms_list,
             commands::removed_rooms,

@@ -1,3 +1,5 @@
+import { pollWhileVisible } from "../../lib/windowPolling";
+import { onWindowVisibility } from "../../lib/ipc";
 import { layerHandlesKey } from "../../lib/keyboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -159,10 +161,10 @@ function RecordingUsageRows({ sessionId }: { sessionId: string }) {
         .catch(() => undefined);
     };
     load();
-    const timer = window.setInterval(load, 3000);
+    const stopPolling = pollWhileVisible(load, 3000, onWindowVisibility);
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      stopPolling();
     };
   }, [sessionId]);
 
@@ -213,10 +215,10 @@ function MonitorDiagnostics({
         .catch(() => undefined);
     };
     load();
-    const timer = window.setInterval(load, 1000);
+    const stopPolling = pollWhileVisible(load, 1000, onWindowVisibility);
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      stopPolling();
     };
   }, [roomId]);
 
@@ -376,8 +378,10 @@ function StableImage({
   src,
   className,
   style,
+  onError,
 }: {
   src: string;
+  onError?: () => void;
   className?: string;
   style?: CSSProperties;
 }) {
@@ -400,6 +404,7 @@ function StableImage({
   return (
     <img
       src={shown}
+      onError={onError}
       alt=""
       referrerPolicy="no-referrer"
       loading="lazy"
@@ -413,9 +418,11 @@ function StableImage({
 /** 头像：没有 avatarUrl 时用平台色 + 首字母占位。*/
 function Avatar({ room, size: px }: { room: RoomView["room"]; size: number }) {
   const src = room.avatarUrl;
-  return src ? (
+  const [failedAvatar, setFailedAvatar] = useState<string | null>(null);
+  return src && src !== failedAvatar ? (
     <StableImage
       src={src}
+      onError={() => setFailedAvatar(src)}
       className="shrink-0 rounded-full bg-raised object-cover"
       style={{ width: px, height: px }}
     />
@@ -1063,7 +1070,7 @@ export default function MonitorPage({
     if (!selectedId) return;
     const onKey = (event: KeyboardEvent) => {
       if (layerHandlesKey(event)) return;
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (busyId === selectedId || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
       const view = views.find((item) => item.room.id === selectedId);
@@ -1081,7 +1088,7 @@ export default function MonitorPage({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedId, views, openWatch, refreshRoom]);
+  }, [selectedId, busyId, views, openWatch, refreshRoom]);
 
   const togglePick = (view: RoomView) => {
     const room = view.room;
@@ -2027,18 +2034,7 @@ export default function MonitorPage({
                       key={item.room.id}
                       className="flex items-center gap-3 rounded-ctl px-3 py-2.5 hover:bg-raised"
                     >
-                      {item.room.avatarUrl ? (
-                        <img
-                          referrerPolicy="no-referrer" src={item.room.avatarUrl}
-                          alt=""
-                          draggable={false}
-                          className="h-9 w-9 shrink-0 rounded-full border border-line object-cover"
-                        />
-                      ) : (
-                        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-line bg-raised text-[12px] font-semibold text-muted">
-                          {(item.room.hostName || item.room.roomKey).slice(0, 1).toUpperCase()}
-                        </span>
-                      )}
+                      <Avatar room={item.room} size={36} />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-[12.5px] font-medium text-ink">
                           {item.room.hostName || item.room.title || item.room.roomKey}

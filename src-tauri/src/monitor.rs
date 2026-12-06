@@ -1354,7 +1354,6 @@ async fn apply_room_info(
     // 这一拍查通了：之前那条检测错误已经过时，清掉再推一次事件，
     // 否则监控页会一直挂着「房间不存在」之类的旧提示（F1）。
     if recorder.clear_detect_error(&room.id) {
-        recorder.clear_error(&room.id);
         recorder.broadcast_room(app, &room.id);
     }
     // 只有结构性字段变化才整行写库并推前端（G2）。
@@ -1421,10 +1420,6 @@ async fn apply_room_info(
             // 刚停的录就会被下一拍自动拉起（B2）。
             return (Outcome::Ok, None);
         }
-        // 确认下播才复位自动开录：下一场直播可以重新自动录。
-        // 同时留个「见过离线」的记号，给下一次在播判断新一场用（H7）。
-        recorder.note_offline_seen(&room.id);
-        recorder.resume_auto(&room.id);
         if recorder.is_recording(&room.id) {
             // 确认了吗，还要看文件是不是仍在增长（R2）。
             if should_stop_for_offline(true, recorder.flowing(&room.id)) {
@@ -1530,7 +1525,6 @@ async fn check_room_error(
     // 但两次失败之间间隔可能很久，期间不该反复让前端全量重拉（F1）。
     if recorder.note_detect_error(&room.id, &hint) {
         tracing::warn!(room = %room.host_name, %hint, "刷新房间失败");
-        recorder.set_error(&room.id, hint);
         recorder.broadcast_room(app, &room.id);
     } else {
         tracing::debug!(room = %room.host_name, %hint, "刷新房间仍失败");

@@ -871,6 +871,8 @@ const state = {
   ffmpegFound: !!BOOT.ffmpegFound,
   optionsOpen: false,
   busy: false,
+  browsing: false,
+  purged: false,
   installedExe: "",
   readyErrorKey: null,
   installDir: BOOT.installDir || ""
@@ -901,6 +903,9 @@ function applyTheme() {
 }
 
 function renderTexts() {
+  const uninstall = state.mode === "uninstall";
+  document.getElementById("doneTitle").textContent = t(uninstall ? "doneUninstallTitle" : state.existing ? "doneUpgradeTitle" : "doneInstallTitle");
+  document.getElementById("doneDesc").textContent = uninstall ? t(state.purged ? "doneUninstallPurgedDesc" : "doneUninstallDesc") : state.installDir;
   if (state.readyErrorKey) {
     document.getElementById("readyError").textContent = t(state.readyErrorKey);
   }
@@ -1011,7 +1016,16 @@ window.__installerEvent = function (ev) {
       state.existing = !!ev.existing;
       renderTexts();
       break;
+    case "browseCancelled":
+      state.browsing = false;
+      document.getElementById("browseBtn").disabled = false;
+      document.getElementById("installBtn").disabled = false;
+      break;
     case "dirSelected":
+      state.browsing = false;
+      document.getElementById("browseBtn").disabled = false;
+      document.getElementById("installBtn").disabled = false;
+      if (state.busy) break;
       state.installDir = ev.dir || state.installDir;
       state.existing = !!ev.existing;
       document.getElementById("installDirInput").value = state.installDir;
@@ -1025,18 +1039,15 @@ window.__installerEvent = function (ev) {
       state.busy = false;
       state.installedExe = ev.exePath || "";
       state.installDir = ev.installDir || state.installDir;
-      document.getElementById("doneTitle").textContent =
-        state.existing ? t("doneUpgradeTitle") : t("doneInstallTitle");
-      document.getElementById("doneDesc").textContent = state.installDir;
+      renderTexts();
       document.getElementById("doneInstallBtns").style.display = "flex";
       document.getElementById("uninstallDoneBtn").style.display = "none";
       showView("viewDone");
       break;
     case "uninstallDone":
       state.busy = false;
-      document.getElementById("doneTitle").textContent = t("doneUninstallTitle");
-      document.getElementById("doneDesc").textContent =
-        ev.purgeData ? t("doneUninstallPurgedDesc") : t("doneUninstallDesc");
+      state.purged = !!ev.purgeData;
+      renderTexts();
       document.getElementById("doneInstallBtns").style.display = "none";
       document.getElementById("uninstallDoneBtn").style.display = "block";
       showView("viewDone");
@@ -1079,10 +1090,14 @@ document.getElementById("installDirInput").addEventListener("input", (event) => 
   inspectTimer = setTimeout(() => send("inspect", { dir: state.installDir }), 150);
 });
 document.getElementById("browseBtn").addEventListener("click", () => {
+  if (state.busy || state.browsing) return;
+  state.browsing = true;
+  document.getElementById("browseBtn").disabled = true;
+  document.getElementById("installBtn").disabled = true;
   send("browse", { currentDir: document.getElementById("installDirInput").value });
 });
 document.getElementById("installBtn").addEventListener("click", () => {
-  if (state.busy) return;
+  if (state.busy || state.browsing) return;
   state.readyErrorKey = null;
   document.getElementById("readyError").classList.remove("show");
   state.busy = true;

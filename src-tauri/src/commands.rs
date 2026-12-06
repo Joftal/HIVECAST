@@ -11,7 +11,7 @@ use hivecast_ipc::{
     ImportRoomInput, ImportRoomsResult, LineInfo, LiveStatus, LogStatus, MediaFile, MediaItem,
     MediaPage, MonitorStatus, Playback, PostResult, QrPoll, QrTicket, RecordSession,
     RecordingUsage, RefreshStatus, RemovedRoom, RoomRecord, RoomView, SessionSummary, Settings,
-    StreamDescriptor, StreamOptions, TaskBoard, TaskCenter, TaskEventSearch, TaskRecord, TrashInfo,
+    StreamOptions, TaskBoard, TaskCenter, TaskEventSearch, TaskRecord, TrashInfo,
     UpdateCheckResult, ViewSlotInfo,
 };
 use tauri::{AppHandle, Emitter, State};
@@ -24,7 +24,10 @@ use crate::platform::{resolve_input, RoomInfo, RoomRef};
 use crate::postprocess;
 use crate::recorder::EVENT_ROOMS_CHANGED;
 use crate::state::AppState;
+#[cfg(debug_assertions)]
 use crate::stream::demo;
+#[cfg(debug_assertions)]
+use hivecast_ipc::StreamDescriptor;
 
 #[tauri::command]
 pub async fn app_info(state: State<'_, AppState>) -> Result<AppInfo, AppError> {
@@ -57,6 +60,7 @@ pub async fn ffmpeg_status() -> Result<FfmpegStatus, AppError> {
 }
 
 /// 生成（或复用）演示流并注册到本地回环服务，返回可直接交给 hls.js 的地址。
+#[cfg(debug_assertions)]
 #[tauri::command]
 pub async fn demo_stream(state: State<'_, AppState>) -> Result<StreamDescriptor, AppError> {
     let mut guard = state.demo.lock().await;
@@ -986,7 +990,9 @@ pub async fn room_refresh(
     tracing::debug!(target: "hivecast_lib::commands", room_id = %id, live = info.is_live, "房间刷新完成");
     state.db.update_room_info(&room.id, &info)?;
 
+    state.recorder.clear_detect_error(&room.id);
     if info.is_live {
+        state.recorder.new_session_after_offline(&room.id);
         state.recorder.clear_offline(&room.id);
         let fresh = state
             .db
@@ -1015,12 +1021,14 @@ pub async fn room_refresh(
                 state.recorder.set_error(&room_id, err.localized_message());
             }
         }
-    } else if state.recorder.is_recording(&room.id) {
+    } else {
         // 手动刷新只拿到一次离线：和监控同口径，确认两次、且文件确实不长了
         // 才停录（A1）。否则平台一次状态抖动就会把一场健康录像切断。
         let confirmed = state.recorder.confirm_offline(&room.id);
         let flowing = confirmed && state.recorder.flowing(&room.id);
-        if crate::monitor::should_stop_for_offline(confirmed, flowing) {
+        if state.recorder.is_recording(&room.id)
+            && crate::monitor::should_stop_for_offline(confirmed, flowing)
+        {
             state.recorder.note_offline_stop(&room.id);
             let _ = state.recorder.stop(&app, &room.id, "stream_ended").await;
         }
@@ -4386,7 +4394,8 @@ pub async fn settings_update(
     state: State<'_, AppState>,
     settings: Settings,
 ) -> Result<Settings, AppError> {
-    let saved = match crate::settings::save(&state.db, &settings) {
+    let saved = match crate::settings::save(&state.db, &settings, Path::new(&state.info.cache_dir))
+    {
         Ok(saved) => saved,
         Err(err) => {
             tracing::warn!(target: "hivecast_lib::settings", error = %err, "设置保存被拒绝");
@@ -5296,7 +5305,7 @@ fn csv_cell(value: &str) -> String {
 
 /// 把当前检索条件下的阶段事件导出为 CSV，返回写入条数。
 #[tauri::command]
-pub fn task_events_export(
+pub async fn task_events_export(
     state: State<'_, AppState>,
     path: String,
     query: Option<String>,
@@ -5304,7 +5313,12 @@ pub fn task_events_export(
     platform: Option<String>,
     lang: Option<String>,
 ) -> Result<hivecast_ipc::TaskEventExport, AppError> {
-    write_task_events_csv(&state.db, path, query, only_failed, platform, lang)
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        write_task_events_csv(&db, path, query, only_failed, platform, lang)
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
 }
 
 fn write_task_events_csv(

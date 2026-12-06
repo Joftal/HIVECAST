@@ -49,6 +49,19 @@ pub struct Thumbs {
     jobs: Arc<crate::jobs::Jobs>,
 }
 
+pub(crate) fn remove_image(dir: &Path, session_id: &str) {
+    if !crate::session_cache::session_id(session_id) {
+        return;
+    }
+    let path = dir.join(format!("{session_id}.jpg"));
+    if path.is_file() {
+        match std::fs::remove_file(&path) {
+            Ok(()) => tracing::debug!(id = %session_id, "已删除录像缩略图"),
+            Err(err) => tracing::warn!(id = %session_id, error = %err, "删除录像缩略图失败"),
+        }
+    }
+}
+
 impl Thumbs {
     pub fn new(dir: PathBuf, server: Arc<StreamServer>, jobs: Arc<crate::jobs::Jobs>) -> Self {
         Self {
@@ -74,13 +87,7 @@ impl Thumbs {
 
     /// 删掉一条录像时顺手清掉它的缩略图，避免缓存越积越多。
     pub fn remove(&self, session_id: &str) {
-        let path = self.dir.join(format!("{session_id}.jpg"));
-        if path.is_file() {
-            match std::fs::remove_file(&path) {
-                Ok(()) => tracing::debug!(id = %session_id, "已删除录像缩略图"),
-                Err(err) => tracing::warn!(id = %session_id, error = %err, "删除录像缩略图失败"),
-            }
-        }
+        remove_image(&self.dir, session_id);
     }
 
     /// 给这一页里缺缩略图的录像排队生成；调用方不等结果，完成后走事件。
@@ -133,6 +140,17 @@ impl Thumbs {
                             None,
                         );
                     }
+                    return;
+                }
+                use tauri::Manager;
+                let Some(state) = app.try_state::<crate::state::AppState>() else {
+                    return;
+                };
+                let Ok(group) = state.db.session_media_lock(&session_id) else {
+                    return;
+                };
+                let _media = group.read_owned().await;
+                if !matches!(state.db.get_session(&session_id), Ok(Some(_))) {
                     return;
                 }
                 match this

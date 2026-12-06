@@ -176,7 +176,8 @@ python3 "$DS_GEN" \
   --apps-x 500 \
   --apps-y 206 >/dev/null
 sync
-hdiutil detach "$MOUNT_DIR" >/dev/null
+source "$ROOT/scripts/detach-dmg.sh"
+detach_dmg "$MOUNT_DIR"
 MOUNT_DIR=""
 hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG" >/dev/null
 if [[ "$PUBLIC" == true ]]; then

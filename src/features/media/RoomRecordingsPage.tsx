@@ -278,6 +278,7 @@ export default function RoomRecordingsPage({
   room: RoomRecord;
   onClose: () => void;
 }) {
+  const [failedAvatar, setFailedAvatar] = useState<string | null>(null);
   const { t } = useTranslation();
   // 回放页的临时覆盖只属于本页；离开就恢复全局默认。
   useEffect(() => () => useDanmakuPrefs.getState().resetOverride(), []);
@@ -1284,9 +1285,11 @@ export default function RoomRecordingsPage({
           </button>
         }
         prefix={
-          room.avatarUrl ? (
+          room.avatarUrl && room.avatarUrl !== failedAvatar ? (
             <img
-              referrerPolicy="no-referrer" src={room.avatarUrl}
+              referrerPolicy="no-referrer"
+              src={room.avatarUrl}
+              onError={() => setFailedAvatar(room.avatarUrl)}
               alt=""
               draggable={false}
               className="h-9 w-9 rounded-[10px] border border-line object-cover"

@@ -201,7 +201,9 @@ pub async fn open(room_key: &str) -> Result<Stream, String> {
     let unique_id = user_unique_id();
     let url = build_url(&room_id, &unique_id);
     let stub = signature_stub(&room_id, &unique_id);
-    let signature = douyin_sign::sign(&stub)?;
+    let signature = tokio::task::spawn_blocking(move || douyin_sign::sign(&stub))
+        .await
+        .map_err(|err| format!("抖音签名任务失败：{err}"))??;
     let url = format!("{url}&signature={signature}");
 
     let mut request = url

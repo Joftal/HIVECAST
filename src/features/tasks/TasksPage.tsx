@@ -1,3 +1,5 @@
+import { pollWhileVisible } from "../../lib/windowPolling";
+import { onWindowVisibility } from "../../lib/ipc";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { TFunction } from "i18next";
@@ -265,16 +267,17 @@ function clipText(t: TFunction, task: TaskView): string | null {
 }
 
 function Avatar({ room }: { room: RunRoom | null }) {
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const name = room?.hostName?.trim() || room?.title?.trim() || "?";
   const initial = Array.from(name)[0] ?? "?";
-  if (room?.avatarUrl && !failed) {
+  if (room?.avatarUrl && failed !== room.avatarUrl) {
     return (
       <img
-        referrerPolicy="no-referrer" src={room.avatarUrl}
+        referrerPolicy="no-referrer"
+        src={room.avatarUrl}
         alt=""
         className="h-9 w-9 shrink-0 rounded-full border border-line object-cover"
-        onError={() => setFailed(true)}
+        onError={() => setFailed(room.avatarUrl)}
       />
     );
   }
@@ -1282,8 +1285,8 @@ export default function TasksPage({
   useEffect(() => {
     void load();
     if (!isTauri()) return;
-    const timer = window.setInterval(() => void load(), 2000);
-    return () => window.clearInterval(timer);
+    const stopPolling = pollWhileVisible(load, 2000, onWindowVisibility);
+    return () => stopPolling();
   }, [load]);
 
   // 历史分页：先拿 100 场，按钮每次多取 100 场；轮询始终沿用当前已展开的数量，
@@ -1404,10 +1407,10 @@ export default function TasksPage({
         cancelled = true;
       };
     }
-    const timer = window.setInterval(() => void fetchLatest(), 5_000);
+    const stopPolling = pollWhileVisible(fetchLatest, 5_000, onWindowVisibility);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stopPolling();
     };
   }, [selectedId, detailActive]);
 

@@ -164,7 +164,7 @@ pub fn sanitize(input: &str, fallback: &str, max_chars: usize, strip_emoji: bool
             out.push(mapped);
         }
     }
-    let trimmed = out.trim().trim_matches('.').trim();
+    let trimmed = out.trim_matches(['.', ' ']);
     let mut result: String = trimmed.chars().take(max_chars).collect();
     // 截断后可能又留下尾随点或空格，再清一次。
     result = result.trim_end_matches(['.', ' ']).to_string();

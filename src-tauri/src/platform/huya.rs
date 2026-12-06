@@ -679,6 +679,10 @@ fn extract_stream_json(body: &str) -> Option<Value> {
 }
 
 fn balanced_object(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    if !text.starts_with('{') {
+        return None;
+    }
     let bytes = text.as_bytes();
     let mut depth = 0usize;
     let mut in_string = false;
@@ -874,6 +878,8 @@ mod tests {
 
     #[test]
     fn resolves_rooms_and_urls() {
+        assert_eq!(balanced_object(" }"), None);
+        assert_eq!(balanced_object(" { } tail"), Some("{ }"));
         let adapter = HuyaAdapter::new();
         assert_eq!(adapter.resolve("huya:660000").unwrap().room_key, "660000");
         assert_eq!(

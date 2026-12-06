@@ -797,8 +797,7 @@ pub async fn fetch_live_statuses(uids: &[String]) -> Result<StatusBatch, Platfor
     unique.sort();
     unique.dedup();
 
-    // 每一片都独立并发：5000 个 UID 是 25 片，串行时单片一次 400ms 重试
-    // 就会把整批拖成十几秒。片内仍然按接口要求最多 200 个。
+    // 每批最多并发六次请求，每次最多接受 200 个 UID。
     let mut out = StatusBatch::default();
     let mut failure = None;
     for wave in unique.chunks(STATUS_CHUNK * 6) {
@@ -832,6 +831,9 @@ pub async fn fetch_live_statuses(uids: &[String]) -> Result<StatusBatch, Platfor
 
 fn extract_room_number(input: &str) -> Option<String> {
     let trimmed = input.trim();
+    if let Some(id) = trimmed.strip_prefix("bilibili:") {
+        return (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_owned());
+    }
     if trimmed.is_empty() {
         return None;
     }
@@ -1105,6 +1107,14 @@ mod tests {
 
     #[test]
     fn resolves_plain_room_id_and_url() {
+        assert_eq!(
+            crate::platform::resolve_input("bilibili:545068")
+                .unwrap()
+                .canonical_url,
+            "https://live.bilibili.com/545068"
+        );
+        assert!(extract_room_number("bilibili:").is_none());
+        assert!(extract_room_number("bilibili:12x").is_none());
         let adapter = BilibiliAdapter::new();
         assert_eq!(adapter.resolve("545068").unwrap().room_key, "545068");
         assert_eq!(adapter.resolve("7777").unwrap().room_key, "7777");
