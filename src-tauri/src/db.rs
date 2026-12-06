@@ -596,10 +596,14 @@ impl Db {
 
     /// 新房间入库；同平台同房间号视为同一条，更新展示信息并返回。
     pub fn insert_room(&self, room: &RoomRecord, info: &RoomInfo) -> Result<RoomRecord, AppError> {
+        Self::write_room(&self.lock(), room, info)?;
+        self.find_room(&room.platform, &room.room_key)?
+            .ok_or_else(|| AppError::Internal("房间写入后读取失败".into()))
+    }
+
+    fn write_room(conn: &Connection, room: &RoomRecord, info: &RoomInfo) -> Result<(), AppError> {
         let now = now_ts();
-        {
-            let conn = self.lock();
-            conn.execute(
+        conn.execute(
                 "INSERT INTO room (
                     id, platform, room_key, platform_uid, canonical_url, title, host_name,
                     avatar_url, cover_url, area_name, is_live, started_at, online, auto_record,
@@ -653,10 +657,38 @@ impl Db {
                 ],
             )
             .map_err(db_err)?;
-        }
+        Ok(())
+    }
 
-        self.find_room(&room.platform, &room.room_key)?
-            .ok_or_else(|| AppError::Internal("房间写入后读取失败".into()))
+    /// Only an outstanding explicit import may create or restore a room.
+    pub fn promote_douyin_follow(
+        &self,
+        uid: &str,
+        mut draft: RoomRecord,
+        info: &RoomInfo,
+    ) -> Result<Option<String>, AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(db_err)?;
+        let flags = tx.query_row("SELECT monitor, auto_record FROM douyin_follow WHERE uid=?1 AND promoted_room_id IS NULL",
+            [uid], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?))).optional().map_err(db_err)?;
+        let Some((monitor, auto_record)) = flags else {
+            return Ok(None);
+        };
+        draft.monitor_paused = !monitor;
+        draft.auto_record = auto_record;
+        let existing = tx.query_row("SELECT id, removed_at IS NULL, monitor_paused, auto_record FROM room WHERE platform='douyin' AND room_key=?1",
+            [&draft.room_key], |r| Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?))).optional().map_err(db_err)?;
+        if let Some((id, visible, paused, record)) = existing {
+            draft.id = id;
+            if visible {
+                draft.monitor_paused = paused;
+                draft.auto_record = record;
+            }
+        }
+        Self::write_room(&tx, &draft, info)?;
+        tx.execute("UPDATE douyin_follow SET promoted_room_id=?2, is_live=1, updated_at=?3, last_checked_at=?3 WHERE uid=?1", params![uid,draft.id,now_ts()]).map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(Some(draft.id))
     }
 
     pub fn update_room_info(&self, id: &str, info: &RoomInfo) -> Result<(), AppError> {
@@ -833,6 +865,7 @@ impl Db {
     }
 
     /// 关注池项已转成正式房间，后续不再扫描它。
+    #[cfg(test)]
     pub fn mark_douyin_follow_promoted(
         &self,
         uid: &str,
@@ -924,7 +957,10 @@ impl Db {
         room_id: &str,
     ) -> Result<usize, AppError> {
         conn.execute(
-            "DELETE FROM douyin_follow WHERE promoted_room_id = ?1",
+            "DELETE FROM douyin_follow WHERE promoted_room_id = ?1 OR
+                (promoted_room_id IS NULL AND EXISTS (
+                    SELECT 1 FROM room WHERE id=?1 AND platform='douyin'
+                    AND (platform_uid=douyin_follow.uid OR room_key=douyin_follow.web_rid)))",
             params![room_id],
         )
         .map_err(db_err)
@@ -3341,9 +3377,12 @@ impl Db {
     }
 
     pub fn save_credential(&self, row: &CredentialRow) -> Result<(), AppError> {
+        self.write_credential(&self.lock(), row)
+    }
+
+    fn write_credential(&self, conn: &Connection, row: &CredentialRow) -> Result<(), AppError> {
         let sealed = self.secret.seal(&row.cookie)?;
-        self.lock()
-            .execute(
+        conn.execute(
                 "INSERT INTO credential (platform, account_id, cookie, uid, account_name, avatar, status, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT (platform) DO UPDATE SET
@@ -3463,7 +3502,32 @@ impl Db {
         }))
     }
 
+    #[cfg(test)]
     pub fn save_credential_secret(&self, row: &CredentialSecretRow) -> Result<(), AppError> {
+        self.write_secret(&self.lock(), row)
+    }
+
+    pub(crate) fn save_login(
+        &self,
+        row: &CredentialRow,
+        secret: Option<&CredentialSecretRow>,
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(db_err)?;
+        self.write_credential(&tx, row)?;
+        if let Some(secret) = secret {
+            self.write_secret(&tx, secret)?;
+        } else {
+            tx.execute(
+                "DELETE FROM credential_secret WHERE platform=?1",
+                [&row.platform],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)
+    }
+
+    fn write_secret(&self, conn: &Connection, row: &CredentialSecretRow) -> Result<(), AppError> {
         let seal = |value: &str| -> Result<String, AppError> {
             if value.is_empty() {
                 Ok(String::new())
@@ -3473,27 +3537,16 @@ impl Db {
         };
         let refresh_token = seal(&row.refresh_token)?;
         let device_id = seal(&row.device_id)?;
-        self.lock()
-            .execute(
-                "INSERT INTO credential_secret (platform, refresh_token, device_id, updated_at)
+        conn.execute(
+            "INSERT INTO credential_secret (platform, refresh_token, device_id, updated_at)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (platform) DO UPDATE SET
                     refresh_token = excluded.refresh_token,
                     device_id = excluded.device_id,
                     updated_at = excluded.updated_at",
-                params![row.platform, refresh_token, device_id, row.updated_at],
-            )
-            .map_err(db_err)?;
-        Ok(())
-    }
-
-    pub fn clear_credential_secret(&self, platform: &str) -> Result<(), AppError> {
-        self.lock()
-            .execute(
-                "DELETE FROM credential_secret WHERE platform = ?1",
-                params![platform],
-            )
-            .map_err(db_err)?;
+            params![row.platform, refresh_token, device_id, row.updated_at],
+        )
+        .map_err(db_err)?;
         Ok(())
     }
 
@@ -5007,6 +5060,33 @@ mod tests {
     }
 
     #[test]
+    fn save_login_rolls_back_failed_secret_then_replaces_account_and_clears_old_secret() {
+        let (db, _path) = temp_db("login-tx");
+        let old = row("douyu", "old");
+        let new = row("douyu", "new");
+        let secret = CredentialSecretRow {
+            platform: "douyu".into(),
+            refresh_token: "old-token".into(),
+            device_id: "test".into(),
+            updated_at: 0,
+        };
+        db.save_login(&old, Some(&secret)).unwrap();
+        db.exec_batch_for_test("CREATE TRIGGER fail_secret BEFORE INSERT ON credential_secret BEGIN SELECT RAISE(ABORT,'test'); END;").unwrap();
+        assert!(db.save_login(&new, Some(&secret)).is_err());
+        assert_eq!(db.credentials().unwrap()[0].cookie, "old");
+        assert_eq!(
+            db.credential_secret("douyu")
+                .unwrap()
+                .unwrap()
+                .refresh_token,
+            "old-token"
+        );
+        db.save_login(&new, None).unwrap();
+        assert_eq!(db.credentials().unwrap()[0].cookie, "new");
+        assert!(db.credential_secret("douyu").unwrap().is_none());
+    }
+
+    #[test]
     fn credential_is_sealed_at_rest_and_decrypted_on_read() {
         let (db, _path) = temp_db("seal");
         db.save_credential(&row("bilibili", "SESSDATA=secret; bili_jct=abc"))
@@ -5174,6 +5254,45 @@ mod tests {
                 .expect("重复删除失败"),
             0
         );
+    }
+
+    #[test]
+    fn stale_follow_cannot_restore_deleted_room_but_reimport_can() {
+        let (db, _path) = temp_db("follow-reimport");
+        seed_media(&db);
+        db.exec_batch_for_test(
+            "UPDATE room SET platform='douyin',platform_uid='owner' WHERE id='rm-a'",
+        )
+        .unwrap();
+        let draft = db.get_room("rm-a").unwrap().unwrap();
+        let info = RoomInfo {
+            host_name: "host".into(),
+            room_name: "live".into(),
+            avatar_url: None,
+            cover_url: None,
+            area_name: None,
+            is_live: true,
+            started_at: None,
+            online: None,
+            stable_id: None,
+            extra: serde_json::Value::Null,
+        };
+        let import = || {
+            db.exec_batch_for_test("INSERT INTO douyin_follow(uid,monitor,auto_record,created_at,updated_at) VALUES('owner',1,1,0,0)").unwrap()
+        };
+        import();
+        assert_eq!(db.delete_room("rm-a").unwrap(), 1);
+        let promote = || {
+            db.promote_douyin_follow("owner", draft.clone(), &info)
+                .unwrap()
+        };
+        assert_eq!(promote(), None);
+        assert!(db.room_removed("rm-a").unwrap());
+        import();
+        assert_eq!(promote().as_deref(), Some("rm-a"));
+        assert_eq!(promote(), None);
+        let room = db.get_room("rm-a").unwrap().unwrap();
+        assert!(room.removed_at.is_none() && room.auto_record && !room.monitor_paused);
     }
 
     #[test]

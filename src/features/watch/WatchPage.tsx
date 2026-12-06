@@ -1,3 +1,5 @@
+import { listenForDrag } from "./pointerDrag";
+import { layerHandlesKey } from "../../lib/keyboard";
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
@@ -475,6 +477,12 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
   swapRef.current = swapCells;
 
   // 监听器在 pointerdown 里同步挂上，不依赖下一次 render，快速拖拽也不会丢事件。
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+    window.clearTimeout(pickerTimer.current);
+    for (const timer of Object.values(hoverTimers.current)) window.clearTimeout(timer);
+  }, []);
+
   const startDrag = (payload: DragPayload, event: ReactPointerEvent) => {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -508,9 +516,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
       setDrop(zone);
     };
     const cleanup = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", finish);
-      window.removeEventListener("pointercancel", finish);
+      removeListeners();
       dragCleanupRef.current = null;
     };
     const finish = () => {
@@ -525,10 +531,8 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
       setDrag(null);
       setDrop(null);
     };
+    const removeListeners = listenForDrag(window, move, finish);
     dragCleanupRef.current = cleanup;
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", finish);
-    window.addEventListener("pointercancel", finish);
   };
 
   useEffect(() => {
@@ -550,7 +554,8 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
   useEffect(() => {
     if (!layoutOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setLayoutOpen(false);
+      if (layerHandlesKey(event)) return;
+      if (event.key === "Escape") { event.preventDefault(); setLayoutOpen(false); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -616,6 +621,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
   // Esc 退出、F11 切换；输入框里不抢键。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (layerHandlesKey(event)) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
       if (event.key === "Escape" && fullscreenRef.current) {

@@ -51,8 +51,6 @@ pub struct Thumbs {
 
 impl Thumbs {
     pub fn new(dir: PathBuf, server: Arc<StreamServer>, jobs: Arc<crate::jobs::Jobs>) -> Self {
-        // 把缩略图目录登记成回环服务的一个只读会话。
-        server.register("thumbs", dir.clone());
         Self {
             dir,
             slots: Arc::new(Semaphore::new(CONCURRENCY)),

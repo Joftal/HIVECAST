@@ -4,7 +4,7 @@ import { Button } from "../../components/ui/Controls";
 import CrfInput from "../../components/ui/CrfInput";
 import { SelectMenu } from "../../components/ui/SelectMenu";
 import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
-import { sessionBurnPreflight, type BurnOptions, type BurnPreflight, type MediaItem, type Settings } from "../../lib/ipc";
+import { describeError, sessionBurnPreflight, type BurnOptions, type BurnPreflight, type MediaItem, type Settings } from "../../lib/ipc";
 import {
   BURN_AUDIO_OPTIONS,
   BURN_CRF_MAX,
@@ -113,7 +113,7 @@ export default function BurnDialog({
         .catch((err) => {
           if (alive) {
             setPreflight(null);
-            setFailed(err instanceof Error ? err.message : String(err));
+            setFailed(describeError(err));
           }
         })
         .finally(() => {
@@ -262,12 +262,11 @@ export default function BurnDialog({
 
             {failed ? (
               <p className="rounded-[7px] border border-rec/30 bg-rec/10 px-3 py-2 text-[11px] text-rec">
-                {t("burn.preflightFailed")}：{failed}
+                {t("burn.withDetail", { message: t("burn.preflightFailed"), detail: failed })}
               </p>
             ) : blockedKey ? (
               <p className="rounded-[7px] border border-rec/30 bg-rec/10 px-3 py-2 text-[11px] text-rec">
-                {t(blockedKey)}
-                {preflight?.blockedDetail ? `：${preflight.blockedDetail}` : ""}
+                {preflight?.blockedDetail ? t("burn.withDetail", {message: t(blockedKey), detail: preflight.blockedDetail}) : t(blockedKey)}
               </p>
             ) : loading ? (
               <p className="text-[11px] text-faint">{t("common.loading")}</p>

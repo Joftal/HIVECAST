@@ -25,6 +25,7 @@
     "warningTitle": "Heads up"
   },
   "burn": {
+    "withDetail": "{{message}}: {{detail}}",
       "dialogTitle": "Burn danmaku",
       "dialogHint": "These settings apply to this burn only; the recorded appearance snapshot is always used.",
       "source": "Source",

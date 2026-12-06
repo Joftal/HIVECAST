@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use futures_util::{SinkExt, StreamExt};
-use std::io::Read;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
@@ -516,12 +515,8 @@ fn decode_push_frame(buf: &[u8]) -> Result<Option<Frame>, String> {
     // invalid gzip header。数据帧也可能没有压缩头；两种都先看魔数，
     // 非 gzip 就按明文 Response 解析。坏帧只跳过，不能当断线重连。
     let plain = if payload.starts_with(&[0x1f, 0x8b]) {
-        let mut decoder = GzDecoder::new(payload.as_slice());
-        let mut plain = Vec::new();
-        decoder
-            .read_to_end(&mut plain)
-            .map_err(|err| format!("gzip 解压失败：{err}"))?;
-        plain
+        crate::danmaku::read_frame(GzDecoder::new(payload.as_slice()))
+            .map_err(|err| format!("gzip 解压失败：{err}"))?
     } else {
         tracing::trace!(payload_type = %payload_type, bytes = payload.len(), "抖音弹幕收到未压缩帧");
         payload

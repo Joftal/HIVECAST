@@ -157,14 +157,7 @@ export async function openDemoStream(): Promise<StreamDescriptor> {
   return invoke<StreamDescriptor>("demo_stream");
 }
 
-export function describeError(err: unknown): string {
-  if (typeof err === "string") return err;
-  if (err && typeof err === "object" && "message" in err) {
-    const message = (err as { message?: unknown }).message;
-    if (typeof message === "string") return message;
-  }
-  return String(err);
-}
+export { describeError } from "./describeError";
 
 // ---- M1 监控 ----
 
@@ -689,6 +682,10 @@ export async function douyuQrStart(): Promise<QrTicket> {
   return invoke<QrTicket>("douyu_qr_start");
 }
 
+export async function douyuQrCancel(qrcodeKey: string): Promise<void> {
+  return invoke<void>("douyu_qr_cancel", { qrcodeKey });
+}
+
 export async function douyuQrPoll(qrcodeKey: string): Promise<QrPoll> {
   return invoke<QrPoll>("douyu_qr_poll", { qrcodeKey });
 }
@@ -811,9 +808,4 @@ export async function closeCancelQuit(): Promise<void> {
 /** 退出被任务拦下：payload 是任务列表。 */
 export function onCloseBlocked(handler: (tasks: ActiveTask[]) => void): Promise<UnlistenFn> {
   return listen<ActiveTask[]>("app://close-blocked", (event) => handler(event.payload));
-}
-
-/** 任务全部结束，可以安全退出。 */
-export function onCloseReady(handler: () => void): Promise<UnlistenFn> {
-  return listen("app://close-ready", () => handler());
 }

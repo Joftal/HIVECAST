@@ -800,6 +800,7 @@ async fn run_batch_check(
             .collect()
     };
     // 第三项是「在播项复核失败数」，目前只有虎牙会产生；其余平台恒为 0。
+    let mut partial_cooldown = None;
     let fetched: Result<
         (Vec<hivecast_ipc::LiveStatus>, usize, usize),
         crate::platform::PlatformError,
@@ -824,10 +825,17 @@ async fn run_batch_check(
     } else {
         crate::platform::bilibili::fetch_live_statuses(&keys)
             .await
-            .map(|statuses| (statuses, 0, 0))
+            .map(|batch| {
+                partial_cooldown = batch.cooldown;
+                (batch.statuses, 0, 0)
+            })
     };
     match fetched {
         Ok((statuses, unresolved, confirm_failed)) => {
+            if let Some(wait) = partial_cooldown {
+                *not_before.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(Instant::now() + Duration::from_secs(wait));
+            }
             let returned = statuses.len();
             let live = statuses.iter().filter(|status| status.is_live).count();
             let mut missing_rooms = Vec::new();
@@ -858,6 +866,14 @@ async fn run_batch_check(
                     // 抖音关注页只返回在播房间：上一轮离线、这一轮仍没返回，
                     // 且整批没有不可解析项，就可以直接保持离线，不必再打两个单房请求。
                     // 上一轮在播则必须单房确认，避免批量漏项把正在录的直播误停。
+                    None if partial_cooldown.is_some() => {
+                        send_batch_outcome(
+                            &tx,
+                            &completed,
+                            room.id,
+                            Outcome::Retry(partial_cooldown.unwrap_or(30) as i64),
+                        );
+                    }
                     None if keep_douyin_offline(&room, unresolved, &missing_streaks) => {
                         let info = Arc::new(offline_room_info(&room));
                         let outcome =
@@ -897,16 +913,16 @@ async fn run_batch_check(
             // 缺失 UID 的单查并发跑：它们本来就互不依赖，串行只会让
             // 一个慢接口拖住整批结果。
             let missing = missing_rooms.len();
-            let results = futures_util::future::join_all(missing_rooms.iter().map(|room| async {
-                (
-                    room.id.clone(),
-                    run_check(&app, &db, &broker, &recorder, room).await,
-                )
-            }))
+            fallback_single_checks(
+                &app,
+                &db,
+                &broker,
+                &recorder,
+                &missing_rooms,
+                &tx,
+                &completed,
+            )
             .await;
-            for (id, outcome) in results {
-                send_batch_outcome(&tx, &completed, id, outcome);
-            }
             tracing::debug!(
                 target: "hivecast_lib::monitor",
                 platform,
@@ -1004,15 +1020,12 @@ async fn fallback_single_checks(
     tx: &mpsc::UnboundedSender<(String, Outcome)>,
     completed: &Mutex<HashSet<String>>,
 ) {
-    let results = futures_util::future::join_all(rooms.iter().map(|room| async {
-        (
-            room.id.clone(),
-            run_check(app, db, broker, recorder, room).await,
-        )
-    }))
-    .await;
-    for (id, outcome) in results {
-        send_batch_outcome(tx, completed, id, outcome);
+    for chunk in rooms.chunks(6) {
+        futures_util::future::join_all(chunk.iter().map(|room| async move {
+            let outcome = run_check(app, db, broker, recorder, room).await;
+            send_batch_outcome(tx, completed, room.id.clone(), outcome);
+        }))
+        .await;
     }
 }
 

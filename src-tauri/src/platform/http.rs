@@ -520,6 +520,9 @@ mod tests {
 
     #[test]
     fn urls_with_credentials_and_fragments_are_fully_redacted() {
+        let callback =
+            redact_url("https://passport.douyu.com/callback?ticket=test-value#test-fragment");
+        assert!(!callback.contains("test-value") && !callback.contains("test-fragment"));
         let url =
             "https://alice:s3cr3t@example.com:8443/live/a.flv?token=one&token=two&room=6#frag";
         let redacted = redact_url(url);

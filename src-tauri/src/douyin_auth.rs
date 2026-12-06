@@ -280,6 +280,14 @@ fn write_status(db: &Db, status: &RefreshStatus) {
     crate::account::save_refresh_status(db, "douyin", status);
 }
 
+fn write_current_status(db: &Db, row: &CredentialRow, status: &RefreshStatus) {
+    let _guard = crate::account::credential_write_guard();
+    if current_row(db).is_some_and(|current| current.cookie == row.cookie && current.uid == row.uid)
+    {
+        write_status(db, status);
+    }
+}
+
 fn notify_expired(app: &AppHandle, account_name: &str) {
     let notice = AppNotice {
         kind: "credential_expired".into(),
@@ -383,7 +391,7 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
                 key_stale: false,
                 last_refreshed_at: before.last_refreshed_at,
             };
-            write_status(db, &status);
+            write_current_status(db, &row, &status);
             return RefreshOutcome::Transient;
         }
     };
@@ -395,7 +403,7 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
             key_stale: false,
             last_refreshed_at: before.last_refreshed_at,
         };
-        write_status(db, &status);
+        write_current_status(db, &row, &status);
         return RefreshOutcome::Transient;
     }
     let jar = absorb_rotation(response.headers());
@@ -554,13 +562,16 @@ async fn revalidate_inner(db: &Db, app: &AppHandle, force: bool) {
                 key_stale: false,
                 last_refreshed_at: status.last_refreshed_at,
             };
-            write_status(db, &status);
+            write_current_status(db, &row, &status);
             if recovered {
                 recheck_recording(app, "douyin_revalidated");
             }
         }
         Probe::Invalid => {
             let _guard = crate::account::credential_write_guard();
+            if !cookie_is_current(&row) {
+                return;
+            }
             if mark_expired_locked(db, app, &row) {
                 tracing::warn!(platform = "douyin", "抖音登录态已失效，已标记过期");
             }
@@ -691,6 +702,41 @@ mod tests {
     fn rotation_merges_only_changed_cookies() {
         let merged = credential::merge("sessionid=abc; ttwid=old", "ttwid=new");
         assert_eq!(merged, "sessionid=abc; ttwid=new");
+    }
+
+    #[test]
+    fn stale_status_does_not_overwrite_a_new_login() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Db::open(&root.path().join("hivecast.db")).unwrap();
+        let mut row = CredentialRow {
+            platform: "douyin".into(),
+            account_id: "first".into(),
+            cookie: "first".into(),
+            uid: "1".into(),
+            account_name: String::new(),
+            avatar: None,
+            status: "ok".into(),
+            updated_at: 0,
+        };
+        db.save_credential(&row).unwrap();
+        let old = row.clone();
+        row.cookie = "second".into();
+        row.uid = "2".into();
+        db.save_credential(&row).unwrap();
+        let status = RefreshStatus {
+            checked_at: 123,
+            outcome: "failed".into(),
+            message: None,
+            key_stale: false,
+            last_refreshed_at: 0,
+        };
+        write_current_status(&db, &old, &status);
+        assert!(db.credential_refresh("douyin").unwrap().is_none());
+        write_current_status(&db, &row, &status);
+        assert_eq!(
+            db.credential_refresh("douyin").unwrap().unwrap().checked_at,
+            123
+        );
     }
 
     #[test]

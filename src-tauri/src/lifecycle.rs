@@ -6,7 +6,7 @@
 //!   把任务列表发给前端弹提示；用户可以选择「任务完成后自动退出」。
 //! - 只有任务清空后才真正 `app.exit(0)`，避免 ffmpeg 被硬杀留下半截文件。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -24,14 +24,11 @@ pub(crate) use macos_quit::install as install_macos_quit_handler;
 
 /// 有任务挡着退出：payload 是 `ActiveTask[]`。
 pub const EVENT_CLOSE_BLOCKED: &str = "app://close-blocked";
-/// 任务已经全部结束，可以安全退出。
-pub const EVENT_CLOSE_READY: &str = "app://close-ready";
 /// 主窗口显示/隐藏：前端据此暂停只在界面上有意义的后台轮询（例如扫码登录）。
 pub const EVENT_WINDOW_VISIBILITY: &str = "app://window-visibility";
 
 static FORCE_QUIT: AtomicBool = AtomicBool::new(false);
-static AUTO_QUIT: AtomicBool = AtomicBool::new(false);
-static WATCHING: AtomicBool = AtomicBool::new(false);
+static AUTO_QUIT_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// 退出收尾只允许启动一次；期间再次关窗/点托盘不能重复弹拦截提示。
 static QUITTING: AtomicBool = AtomicBool::new(false);
 static EXIT_STARTED: AtomicBool = AtomicBool::new(false);
@@ -184,7 +181,6 @@ fn warn_before_quit<R: Runtime>(app: &AppHandle<R>, tasks: &[ActiveTask]) {
     if let Err(err) = app.emit(EVENT_CLOSE_BLOCKED, tasks) {
         tracing::warn!(target: "hivecast_lib::lifecycle", error = %err, "推送退出拦截事件失败");
     }
-    start_watch(app);
 }
 
 pub fn quit_now<R: Runtime>(app: &AppHandle<R>) {
@@ -233,48 +229,38 @@ fn arm_native_exit_timeout() {
 
 /// 前端点了「任务完成后退出」。
 pub fn arm_auto_quit<R: Runtime>(app: &AppHandle<R>) {
-    AUTO_QUIT.store(true, Ordering::SeqCst);
-    tracing::info!(target: "hivecast_lib::lifecycle", "已安排任务完成后自动退出");
-    let tasks = {
-        let state = app.state::<AppState>();
-        active_tasks(&state)
+    let generation = AUTO_QUIT_GENERATION
+        .fetch_add(1, Ordering::SeqCst)
+        .wrapping_add(1);
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while AUTO_QUIT_GENERATION.load(Ordering::SeqCst) == generation {
+            let state = handle.state::<AppState>();
+            if commit_idle_quit(&state, || {
+                AUTO_QUIT_GENERATION
+                    .compare_exchange(
+                        generation,
+                        generation.wrapping_add(1),
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    )
+                    .is_ok()
+            }) {
+                quit_now(&handle);
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        }
+    });
+}
+
+pub fn commit_idle_quit(state: &AppState, commit: impl FnOnce() -> bool) -> bool {
+    let Ok(_media) = state.media_commands.try_write() else {
+        return false;
     };
-    if tasks.is_empty() {
-        quit_now(app);
-    } else {
-        start_watch(app);
-    }
+    state.jobs.list().is_empty() && state.recorder.begin_shutdown_if_idle(commit)
 }
 
 pub fn cancel_auto_quit() {
-    AUTO_QUIT.store(false, Ordering::SeqCst);
-}
-
-/// 800ms 轮询一次任务表；任务清空时通知前端，并在需要时自动退出。
-fn start_watch<R: Runtime>(app: &AppHandle<R>) {
-    if WATCHING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        loop {
-            tokio::time::sleep(Duration::from_millis(800)).await;
-            let tasks = {
-                let state = handle.state::<AppState>();
-                active_tasks(&state)
-            };
-            if !tasks.is_empty() {
-                continue;
-            }
-            WATCHING.store(false, Ordering::SeqCst);
-            tracing::info!(target: "hivecast_lib::lifecycle", "任务已清空，可以退出");
-            if let Err(err) = handle.emit(EVENT_CLOSE_READY, ()) {
-                tracing::warn!(target: "hivecast_lib::lifecycle", error = %err, "推送退出就绪事件失败");
-            }
-            if AUTO_QUIT.swap(false, Ordering::SeqCst) {
-                quit_now(&handle);
-            }
-            return;
-        }
-    });
+    AUTO_QUIT_GENERATION.fetch_add(1, Ordering::SeqCst);
 }

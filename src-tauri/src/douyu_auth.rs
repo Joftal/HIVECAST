@@ -291,7 +291,22 @@ fn valid_code(code: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+static QR: std::sync::Mutex<crate::account::QrOperation> =
+    std::sync::Mutex::new(crate::account::QrOperation::new());
+
+fn operation() -> std::sync::MutexGuard<'static, crate::account::QrOperation> {
+    QR.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn invalidate_qr() {
+    operation().replace();
+}
+pub fn qr_cancel(code: &str) {
+    operation().cancel(code);
+}
+
 pub async fn qr_start() -> Result<QrTicket, AppError> {
+    let generation = operation().replace();
     let resp = dy_client()
         .post(GENERATE)
         .headers(base_headers(LOGIN_REFERER))
@@ -340,6 +355,9 @@ pub async fn qr_start() -> Result<QrTicket, AppError> {
         .unwrap_or(300)
         .clamp(60, 900);
     let svg = crate::account::render_qr(url)?;
+    if !operation().set_ticket(generation, code) {
+        return Err(AppError::User("二维码已取消".into()));
+    }
     tracing::info!(expires_in, "斗鱼扫码二维码已生成");
     Ok(QrTicket {
         qrcode_key: code.to_string(),
@@ -409,14 +427,13 @@ pub async fn qr_poll(db: &Db, app: &AppHandle, code: &str) -> Result<QrPoll, App
     let merged = merge_login_cookies(&jar);
     if !has_required_cookies(&merged) {
         tracing::warn!(
-            final_url = %final_url,
+            final_url = %crate::platform::http::redact_url(final_url.as_str()),
             cookie_names = ?credential_names(&merged),
             "斗鱼扫码回调缺少登录 Cookie"
         );
         return Ok(qr_error("登录没有完成：斗鱼未返回完整登录凭证，请重新扫码"));
     }
     let account = profile_from_cookie(&merged);
-    let row = crate::account::store_account(db, "douyu", &merged, &account)?;
 
     let ltp0 = cookie_value(&merged, "LTP0").or_else(|| cookie_value(&merged, "ltp0"));
     let ltp0 = ltp0.or_else(|| {
@@ -431,21 +448,19 @@ pub async fn qr_poll(db: &Db, app: &AppHandle, code: &str) -> Result<QrPoll, App
                 .map(|(_, value)| value.clone())
         })
         .unwrap_or_default();
-    if let Some(ltp0) = ltp0 {
-        let secret = CredentialSecretRow {
-            platform: "douyu".into(),
-            refresh_token: ltp0,
-            device_id: device,
-            updated_at: now_ts(),
-        };
-        if let Err(err) = db.save_credential_secret(&secret) {
-            tracing::warn!(error = %err, "保存斗鱼长期凭证失败");
-        }
-    } else {
-        let _ = db.clear_credential_secret("douyu");
-        tracing::warn!("斗鱼扫码登录未拿到 LTP0，自动续期不可用");
-    }
-    let _ = db.clear_credential_refresh("douyu");
+    let secret = ltp0.map(|token| CredentialSecretRow {
+        platform: "douyu".into(),
+        refresh_token: token,
+        device_id: device,
+        updated_at: now_ts(),
+    });
+    let _guard = crate::account::credential_write_guard();
+    let Some(row) = operation().commit(code, || {
+        crate::account::store_account_locked(db, "douyu", &merged, &account, secret.as_ref())
+    })?
+    else {
+        return Ok(qr_error("二维码已取消，请刷新"));
+    };
     remember_confirmed(code);
     crate::account::emit_account_refresh(app);
     tracing::info!(
@@ -924,7 +939,21 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
             updated_at: now,
             ..row
         };
-        if let Err(err) = db.save_credential(&updated) {
+        let next_device = (!keep_device).then(|| existing_device(&merged)).flatten();
+        let result = if let Some(device) = next_device {
+            db.save_login(
+                &updated,
+                Some(&CredentialSecretRow {
+                    platform: "douyu".into(),
+                    refresh_token: ltp0.clone(),
+                    device_id: device,
+                    updated_at: now,
+                }),
+            )
+        } else {
+            db.save_credential(&updated)
+        };
+        if let Err(err) = result {
             tracing::warn!(error = %err, "保存斗鱼续期 Cookie 失败");
             return RefreshOutcome::Transient;
         }
@@ -932,20 +961,8 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
         if was_expired {
             crate::credential::set_status("douyu", "ok");
         }
+        write_status(db, &refreshed_status("已自动续期", now, false));
     }
-    if !keep_device {
-        if let Some(device) = existing_device(&merged) {
-            let secret = CredentialSecretRow {
-                platform: "douyu".into(),
-                refresh_token: ltp0.clone(),
-                device_id: device,
-                updated_at: now,
-            };
-            let _ = db.save_credential_secret(&secret);
-        }
-    }
-    let status = refreshed_status("已自动续期", now, false);
-    write_status(db, &status);
     crate::account::clear_stream_cache(app);
     crate::account::emit_account_refresh(app);
     tracing::info!("斗鱼 Cookie 自动续期完成");

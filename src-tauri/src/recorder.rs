@@ -379,6 +379,7 @@ pub struct Recorder {
     shutting_down: AtomicBool,
     /// The shutdown snapshot must include any ffmpeg currently spawning and being registered.
     child_launches: tokio::sync::RwLock<()>,
+    watcher_work: Arc<tokio::sync::RwLock<()>>,
     /// 弹幕扇出中心：录制与观看共用一条房间连接。测试里可以不挂。
     danmaku: Option<Arc<DanmakuHub>>,
     /// 缩略图生成器：录制一收尾就排队生成九宫格封面，媒体库打开时直接有图。
@@ -402,6 +403,7 @@ impl Recorder {
             finalizing: Mutex::new(HashSet::new()),
             shutting_down: AtomicBool::new(false),
             child_launches: tokio::sync::RwLock::new(()),
+            watcher_work: Arc::default(),
             suppressed: Mutex::new(HashMap::new()),
             offline_stops: Mutex::new(HashSet::new()),
             ended: Mutex::new(HashMap::new()),
@@ -470,6 +472,23 @@ impl Recorder {
     /// 退出流程开始：此后监控不再检测、start 一律拒绝（C1）。
     pub fn begin_shutdown(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn begin_shutdown_if_idle(&self, commit: impl FnOnce() -> bool) -> bool {
+        // An upgrade may own a session outside the active map while it finalizes.
+        let Ok(_work) = self.watcher_work.try_write() else {
+            return false;
+        };
+        let starting = self.starting.lock().expect("开录标记被污染");
+        if !starting.is_empty()
+            || self.active_count() != 0
+            || !self.finalizing.lock().expect("收尾标记被污染").is_empty()
+            || !commit()
+        {
+            return false;
+        }
+        self.begin_shutdown();
+        true
     }
 
     pub fn is_shutting_down(&self) -> bool {
@@ -1066,6 +1085,9 @@ impl Recorder {
 
         // 从这里开始算「开录在途」：停录请求要能穿过解析线路、拉起 ffmpeg 这段窗口（C5）。
         let slot = self.begin_start(&room.id);
+        if self.is_shutting_down() {
+            return Err(AppError::User("应用正在退出".into()));
+        }
 
         // begin_start 之前的一瞬用户可能刚好关掉自动录制：cancel_start 看到
         // 还没进入 starting，不会留下标记。进入在途后立刻再读一次库，
@@ -1559,6 +1581,7 @@ impl Recorder {
     pub async fn shutdown_all(self: &Arc<Self>, app: &AppHandle) {
         // 先立旗再收：监控每秒一拍，晚一步就会在收尾窗口里再拉起一路（C1）。
         self.begin_shutdown();
+        let _watchers = self.watcher_work.write().await;
         let launch = self.child_launches.write().await;
         let ids: Vec<String> = self
             .inner
@@ -1658,6 +1681,10 @@ impl Recorder {
                 let Some(rec) = recorder.upgrade() else {
                     return;
                 };
+                let _work = rec.watcher_work.read().await;
+                if rec.is_shutting_down() {
+                    return;
+                }
                 if rec
                     .active(&room_id)
                     .is_none_or(|active| active.session_id != session_id)
@@ -2267,6 +2294,10 @@ impl Recorder {
             .or_insert_with(|| Arc::new(AsyncMutex::new(())))
             .clone();
         let _gate = gate.lock().await;
+        let work = self.watcher_work.clone().read_owned().await;
+        if self.is_shutting_down() {
+            return false;
+        }
 
         let snapshot = {
             let inner = self.inner.lock().expect("录制状态被污染");
@@ -2490,6 +2521,7 @@ impl Recorder {
                 let app = app.clone();
                 let room_id = room_id.to_string();
                 tauri::async_runtime::spawn(async move {
+                    let _work = work;
                     rec.finalize_active(
                         &app,
                         &room_id,
@@ -5845,6 +5877,21 @@ mod tests {
         // 没有静默可解时返回 false，不刷「按新一场处理」的日志。
         recorder.note_offline_seen("r2");
         assert!(!recorder.new_session_after_offline("r2"));
+    }
+
+    #[test]
+    fn idle_shutdown_waits_for_inflight_and_obeys_cancel() {
+        let rec = test_recorder("idle-shutdown");
+        let start = rec.begin_start("r1");
+        assert!(!rec.begin_shutdown_if_idle(|| true));
+        drop(start);
+        let work = rec.watcher_work.try_read().unwrap();
+        assert!(!rec.begin_shutdown_if_idle(|| true));
+        drop(work);
+        assert!(!rec.begin_shutdown_if_idle(|| false));
+        assert!(!rec.is_shutting_down());
+        assert!(rec.begin_shutdown_if_idle(|| true));
+        assert!(rec.is_shutting_down());
     }
 
     #[test]

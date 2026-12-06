@@ -346,6 +346,7 @@ impl AppState {
                 tracing::error!(dir = %thumbs.dir().display(), error = %err, "创建缩略图目录失败");
                 AppError::from_io(err, thumbs.dir())
             })?;
+        server.register("thumbs", thumbs.dir().to_owned());
         // 录制收尾时自己生成封面，媒体库不用再等 ffmpeg。
         recorder.attach_thumbs(thumbs.clone());
 

@@ -1,3 +1,4 @@
+import { layerHandlesKey } from "../../lib/keyboard";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -990,6 +991,7 @@ export default function RoomRecordingsPage({
   // Esc 先关回放抽屉，其次退回监控列表。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (layerHandlesKey(event, theaterRef.current)) return;
       if (event.key !== "Escape" || burnDialogOpen) return;
       if (playingRef.current) {
         playSeqRef.current += 1;
@@ -1284,7 +1286,7 @@ export default function RoomRecordingsPage({
         prefix={
           room.avatarUrl ? (
             <img
-              src={room.avatarUrl}
+              referrerPolicy="no-referrer" src={room.avatarUrl}
               alt=""
               draggable={false}
               className="h-9 w-9 rounded-[10px] border border-line object-cover"

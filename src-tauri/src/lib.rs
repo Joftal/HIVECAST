@@ -420,6 +420,7 @@ pub fn run() {
             commands::bilibili_refresh_now,
             commands::douyu_qr_start,
             commands::douyu_qr_poll,
+            commands::douyu_qr_cancel,
             commands::douyu_refresh_now,
             commands::douyin_refresh_now,
             commands::huya_qr_start,

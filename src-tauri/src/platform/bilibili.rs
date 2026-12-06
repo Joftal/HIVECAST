@@ -757,7 +757,38 @@ async fn fetch_status_chunk(uids: &[String]) -> Result<Vec<LiveStatus>, Platform
 /// 按 UID 批量查询直播状态；单次最多 200 个，失败重试一次。
 ///
 /// 返回里缺失某个 UID 只表示「没有可用的直播间信息」，不能当成离线。
-pub async fn fetch_live_statuses(uids: &[String]) -> Result<Vec<LiveStatus>, PlatformError> {
+#[derive(Default)]
+pub struct StatusBatch {
+    pub statuses: Vec<LiveStatus>,
+    pub cooldown: Option<u64>,
+}
+
+impl StatusBatch {
+    fn collect_wave(
+        &mut self,
+        results: Vec<Result<Vec<LiveStatus>, PlatformError>>,
+    ) -> Option<PlatformError> {
+        let mut failure = None;
+        for result in results {
+            match result {
+                Ok(mut items) => self.statuses.append(&mut items),
+                Err(err) if err.is_rate_limited() || err.is_risk_blocked() => {
+                    let wait = err
+                        .retry_after()
+                        .unwrap_or(if err.is_risk_blocked() { 120 } else { 30 })
+                        .max(5);
+                    self.cooldown = Some(self.cooldown.unwrap_or(0).max(wait));
+                    failure = Some(err);
+                }
+                Err(err) if failure.is_none() => failure = Some(err),
+                Err(_) => {}
+            }
+        }
+        failure
+    }
+}
+
+pub async fn fetch_live_statuses(uids: &[String]) -> Result<StatusBatch, PlatformError> {
     let mut unique: Vec<String> = uids
         .iter()
         .map(|uid| uid.trim().to_string())
@@ -768,23 +799,33 @@ pub async fn fetch_live_statuses(uids: &[String]) -> Result<Vec<LiveStatus>, Pla
 
     // 每一片都独立并发：5000 个 UID 是 25 片，串行时单片一次 400ms 重试
     // 就会把整批拖成十几秒。片内仍然按接口要求最多 200 个。
-    let results =
-        futures_util::future::join_all(unique.chunks(STATUS_CHUNK).map(|chunk| async move {
-            match fetch_status_chunk(chunk).await {
-                Ok(statuses) => Ok(statuses),
-                Err(first) => {
-                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                    match fetch_status_chunk(chunk).await {
-                        Ok(statuses) => Ok(statuses),
-                        Err(_) => Err(first),
+    let mut out = StatusBatch::default();
+    let mut failure = None;
+    for wave in unique.chunks(STATUS_CHUNK * 6) {
+        let results =
+            futures_util::future::join_all(wave.chunks(STATUS_CHUNK).map(|chunk| async move {
+                match fetch_status_chunk(chunk).await {
+                    Err(first)
+                        if !first.is_rate_limited()
+                            && !first.is_risk_blocked()
+                            && !first.is_auth_expired() =>
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                        fetch_status_chunk(chunk).await
                     }
+                    other => other,
                 }
-            }
-        }))
-        .await;
-    let mut out = Vec::with_capacity(unique.len());
-    for result in results {
-        out.append(&mut result?);
+            }))
+            .await;
+        failure = out.collect_wave(results).or(failure);
+        if out.cooldown.is_some() {
+            break;
+        }
+    }
+    if out.statuses.is_empty() {
+        if let Some(err) = failure {
+            return Err(err);
+        }
     }
     Ok(out)
 }
@@ -983,6 +1024,21 @@ mod tests {
         assert!(by_qn(25_000).available);
         assert!(by_qn(15_000).available);
         assert_eq!(by_qn(10_000).codec.as_deref(), Some("h264"));
+    }
+
+    #[test]
+    fn mixed_wave_preserves_success_after_throttled_chunk() {
+        let mut batch = StatusBatch::default();
+        let item = status_from_item(
+            "123".into(),
+            serde_json::from_value(serde_json::json!({})).unwrap(),
+        );
+        batch.collect_wave(vec![
+            Err(PlatformError::Throttled { retry_after: 75 }),
+            Ok(vec![item]),
+        ]);
+        assert_eq!(batch.statuses.len(), 1);
+        assert_eq!(batch.cooldown, Some(75));
     }
 
     #[test]

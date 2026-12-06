@@ -315,7 +315,8 @@ impl PlatformAdapter for DouyuAdapter {
         // 平台返回的 rate 就是 4，若据此封顶会把原画永久标成不可用，
         // 反而把用户锁在低画质。登录态只信任账号能力表。
         let authed = crate::credential::is_ok("douyu");
-        let mut best_qn = if authed { 0 } else { qn_for_rate(data.rate) };
+        let capped = anonymous_cap(authed, rate, data.rate);
+        let mut best_qn = if capped { qn_for_rate(data.rate) } else { 0 };
         let mut groups: Vec<StreamGroup> = Vec::new();
         for (cdn, line_name) in lines {
             let payload = if cdn == data.rtmp_cdn {
@@ -345,7 +346,7 @@ impl PlatformAdapter for DouyuAdapter {
             let Some(url) = join_url(&payload.rtmp_url, &payload.rtmp_live) else {
                 continue;
             };
-            if !authed {
+            if capped {
                 best_qn = best_qn.max(qn_for_rate(payload.rate));
             }
             let rate_name = payload
@@ -548,6 +549,10 @@ pub fn rate_for_qn(qn: u32) -> i64 {
 
 /// 平台实际返回的 rate 反推成统一 qn，供 UI 显示「已降级」。
 /// rate4/8 分别是蓝光4M/蓝光8M，不能合并。
+fn anonymous_cap(authed: bool, requested: i64, received: i64) -> bool {
+    !authed && (requested == 0 || qn_for_rate(received) < qn_for_rate(requested))
+}
+
 pub fn qn_for_rate(rate: i64) -> u32 {
     match rate {
         0 => 10000,
@@ -765,6 +770,10 @@ mod tests {
         assert!(quality_available(10000, qn_for_rate(0)));
         assert!(quality_available(401, qn_for_rate(0)));
         // 未登录请求原画只拿到蓝光 4M 时，原画/蓝光 8M 必须不可选。
+        assert!(!anonymous_cap(false, 4, 4));
+        assert!(!anonymous_cap(false, 4, 0));
+        assert!(anonymous_cap(false, 0, 4));
+        assert!(!anonymous_cap(true, 0, 4));
         let anon = qn_for_rate(4);
         assert!(!quality_available(10000, anon));
         assert!(!quality_available(401, anon));

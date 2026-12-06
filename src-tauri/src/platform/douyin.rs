@@ -98,10 +98,7 @@ impl DouyinAdapter {
             .await
             .map_err(|err| PlatformError::Network(format!("{} → {err}", room.canonical_url)))?;
         let final_url = response.url().clone();
-        let rid = final_url
-            .path_segments()
-            .and_then(|mut segments| segments.next_back().map(str::to_string))
-            .filter(|segment| is_web_rid(segment));
+        let rid = redirected_web_rid(&final_url);
         rid.ok_or_else(|| PlatformError::RoomNotFound(format!("抖音房间 {}", room.input)))
     }
 
@@ -291,7 +288,7 @@ impl PlatformAdapter for DouyinAdapter {
                 .as_deref()
                 .and_then(parse_count)
                 .or(payload.user_count.map(|count| count.max(0) as u64)),
-            stable_id: None,
+            stable_id: Some(rid),
             extra: json!({
                 "roomId": payload.id_str,
                 "status": payload.status,
@@ -577,6 +574,19 @@ fn encode_query(value: &str) -> String {
         }
     }
     out
+}
+
+fn redirected_web_rid(url: &url::Url) -> Option<String> {
+    if !matches!(
+        url.host_str(),
+        Some("live.douyin.com" | "www.douyin.com" | "douyin.com")
+    ) {
+        return None;
+    }
+    url.path_segments()?
+        .rfind(|part| !part.is_empty())
+        .filter(|part| is_web_rid(part))
+        .map(str::to_owned)
 }
 
 fn is_web_rid(value: &str) -> bool {
@@ -934,6 +944,19 @@ fn cdn_tag(url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn redirected_room_requires_douyin_host_and_accepts_trailing_slash() {
+        for (url, valid) in [
+            ("https://live.douyin.com/938611933111/", true),
+            ("https://example.org/938611933111", false),
+        ] {
+            assert_eq!(
+                super::redirected_web_rid(&url.parse().unwrap()).is_some(),
+                valid
+            );
+        }
+    }
+
     use super::*;
 
     #[test]

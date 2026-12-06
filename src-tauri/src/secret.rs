@@ -28,7 +28,7 @@ pub struct Secret {
 impl Secret {
     /// 读密钥文件；不存在就生成一个（0600）。文件被截断/换行时另存为 .bak 再重建。
     pub fn load_or_create(path: &Path) -> Result<Self, AppError> {
-        let key = match std::fs::read(path) {
+        let key = match read_key(path) {
             Ok(bytes) if bytes.len() == 32 => bytes,
             Ok(_) => {
                 let backup = path.with_extension("bin.bak");
@@ -84,17 +84,41 @@ fn io_err(path: &Path, err: std::io::Error) -> AppError {
     AppError::Path(format!("{}: {err}", path.display()))
 }
 
+fn read_key(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn fresh_key(path: &Path) -> Result<Vec<u8>, AppError> {
     let key: [u8; 32] = rand::random();
     let bytes = key.to_vec();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| io_err(parent, err))?;
     }
-    std::fs::write(path, &bytes).map_err(|err| io_err(path, err))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| io_err(path, e))?;
+    staged
+        .write_all(&bytes)
+        .and_then(|_| staged.as_file().sync_all())
+        .map_err(|e| io_err(path, e))?;
+    match crate::fsutil::persist_named_noclobber(staged, path) {
+        Ok(_) => {}
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return read_key(path).map_err(|e| io_err(path, e))
+        }
+        Err(e) => return Err(io_err(path, e.error)),
     }
     Ok(bytes)
 }
@@ -155,6 +179,12 @@ mod tests {
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            Secret::load_or_create(&path).unwrap();
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
     }
 

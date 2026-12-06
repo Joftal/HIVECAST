@@ -312,7 +312,12 @@ impl Jobs {
             }
             // progress 已经写过同一个终态（100% done / 0% failed 等）时不再追加，
             // 否则时间线尾部会出现两条一模一样的 done。
-            let already_emitted = job.state == state && job.last_event_key.0 == stage;
+            let new_detail = message.is_some() && message != job.message.as_deref();
+            if let Some(message) = message {
+                job.message = Some(message.into());
+            }
+            let already_emitted =
+                !new_detail && job.state == state && job.last_event_key.0 == stage;
             if !already_emitted {
                 if let Err(err) =
                     db.task_event(&event_of(&job, &Some(stage.to_string()), state, now))
@@ -469,6 +474,20 @@ mod tests {
         assert_ne!(history[0].id, history[1].id);
     }
 
+    #[test]
+    fn terminal_event_includes_final_error_detail() {
+        let db = Arc::new(Db::open(std::path::Path::new(":memory:")).unwrap());
+        let jobs = Jobs::new();
+        jobs.attach_db(db.clone());
+        let job = jobs.begin_for("remux", "clip", None, Some("s".into()), None);
+        job.progress(10, "converting", Some("old"));
+        job.finish("failed", Some("disk full"));
+        let page = db.task_event_page(&["session:s".into()], None, 10).unwrap();
+        assert!(page
+            .events
+            .iter()
+            .any(|e| e.state == "failed" && e.message.as_deref() == Some("disk full")));
+    }
     #[test]
     fn guard_registers_and_unregisters() {
         let jobs = Jobs::new();

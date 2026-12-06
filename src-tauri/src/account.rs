@@ -55,19 +55,25 @@ pub(crate) fn credential_write_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-struct QrOperation {
+pub(crate) struct QrOperation {
     generation: u64,
     key: Option<String>,
 }
 
 impl QrOperation {
-    fn replace(&mut self) -> u64 {
+    pub(crate) const fn new() -> Self {
+        Self {
+            generation: 0,
+            key: None,
+        }
+    }
+    pub(crate) fn replace(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.key = None;
         self.generation
     }
 
-    fn set_ticket(&mut self, generation: u64, key: &str) -> bool {
+    pub(crate) fn set_ticket(&mut self, generation: u64, key: &str) -> bool {
         if self.generation != generation {
             return false;
         }
@@ -75,17 +81,17 @@ impl QrOperation {
         true
     }
 
-    fn owns(&self, key: &str) -> bool {
+    pub(crate) fn owns(&self, key: &str) -> bool {
         self.key.as_deref() == Some(key)
     }
 
-    fn cancel(&mut self, key: &str) {
+    pub(crate) fn cancel(&mut self, key: &str) {
         if self.owns(key) {
             self.replace();
         }
     }
 
-    fn commit<T>(
+    pub(crate) fn commit<T>(
         &mut self,
         key: &str,
         write: impl FnOnce() -> Result<T, AppError>,
@@ -472,7 +478,7 @@ pub async fn bilibili_qr_poll(db: &Db, qrcode_key: &str) -> Result<QrPoll, AppEr
             let _credentials = credential_write_guard();
             let mut operation = qr_operation();
             match operation.commit(key, || {
-                store_account_locked(db, "bilibili", &merged, &account)
+                store_account_locked(db, "bilibili", &merged, &account, None)
             }) {
                 Ok(Some(row)) => row,
                 Ok(None) => return Ok(qr_expired()),
@@ -1098,25 +1104,12 @@ pub async fn bilibili_nav(cookie: &str) -> Result<Account, AppError> {
     })
 }
 
-pub(crate) fn store_account(
+pub(crate) fn store_account_locked(
     db: &Db,
     platform: &str,
     cookie: &str,
     account: &Account,
-) -> Result<CredentialRow, AppError> {
-    let _guard = credential_write_guard();
-    let row = store_account_locked(db, platform, cookie, account)?;
-    if platform == "bilibili" {
-        qr_operation().replace();
-    }
-    Ok(row)
-}
-
-fn store_account_locked(
-    db: &Db,
-    platform: &str,
-    cookie: &str,
-    account: &Account,
+    secret: Option<&crate::db::CredentialSecretRow>,
 ) -> Result<CredentialRow, AppError> {
     tracing::debug!(platform, account = %account.name, uid = %account.uid, "保存平台凭据");
     let row = CredentialRow {
@@ -1129,7 +1122,7 @@ fn store_account_locked(
         status: "ok".to_string(),
         updated_at: now_ts(),
     };
-    db.save_credential(&row).map_err(|err| {
+    db.save_login(&row, secret).map_err(|err| {
         tracing::warn!(platform, account = %account.name, error = %err, "保存平台凭据失败");
         err
     })?;
@@ -1171,19 +1164,19 @@ pub async fn save_cookie(db: &Db, platform: &str, raw: &str) -> Result<Credentia
         }
     };
 
-    let row = store_account(db, platform, &cookie, &account)?;
-    if platform == "bilibili" {
-        wake_refresh_loop("保存 Cookie");
-    } else if platform == "douyu" {
-        // 手动粘贴的 Cookie 没有 LTP0：旧凭据留下的长期凭证必须清掉，
-        // 否则续期循环会拿旧账号的 LTP0 去换票，可能把新 Cookie 污染成旧账号。
-        if let Err(err) = db.clear_credential_secret("douyu") {
-            tracing::warn!(error = %err, "清理斗鱼长期凭证失败");
+    let _guard = credential_write_guard();
+    let secret = (platform == "huya")
+        .then(|| crate::huya_auth::login_secret(&cookie))
+        .flatten();
+    let row = store_account_locked(db, platform, &cookie, &account, secret.as_ref())?;
+    match platform {
+        "bilibili" => {
+            qr_operation().replace();
+            wake_refresh_loop("保存 Cookie");
         }
-    } else if platform == "huya" {
-        // 手动 Cookie 里的 udb_cred 才属于当前账号；没有就清掉旧设备的凭证。
-        crate::huya_auth::remember_secret(db, &cookie);
-        crate::huya_auth::reset_revalidation_clock();
+        "douyu" => crate::douyu_auth::invalidate_qr(),
+        "huya" => crate::huya_auth::reset_revalidation_clock(),
+        _ => {}
     }
     tracing::info!(platform, account = %row.account_name, "Cookie 已保存");
     Ok(info_for_row(db, &row))
@@ -1196,6 +1189,9 @@ pub fn delete(db: &Db, platform: &str) -> Result<(), AppError> {
         err
     })?;
     credential::remove(platform);
+    if platform == "douyu" {
+        crate::douyu_auth::invalidate_qr();
+    }
     if platform == "bilibili" {
         qr_operation().replace();
     }

@@ -721,11 +721,17 @@ async fn finish_login(
         cookie = jar_cookie(&jar);
     }
     // checkLogin 可能耗时数百毫秒；落库前再确认面板没有被用户关掉。
+    let _guard = crate::account::credential_write_guard();
     if peek_session(qr_id).is_none() {
         return Ok(qr_state("expired", "二维码已取消，请刷新", 0));
     }
-    let row = crate::account::store_account(db, "huya", &cookie, &account)?;
-    save_secret(db, &cookie, &sdid_of(&cookie));
+    let row = crate::account::store_account_locked(
+        db,
+        "huya",
+        &cookie,
+        &account,
+        login_secret(&cookie).as_ref(),
+    )?;
     remember_confirmed(qr_id);
     expire_session(qr_id);
     // 新账号使用自己的复验窗口，不能沿用上一个账号的 6 小时计时。
@@ -748,27 +754,14 @@ async fn finish_login(
 }
 
 /// 手动粘贴 Cookie 时调用：只有当前 Cookie 带 udb_cred 才保存长期凭证。
-pub(crate) fn remember_secret(db: &Db, cookie: &str) {
-    save_secret(db, cookie, &sdid_of(cookie));
-}
-
-fn save_secret(db: &Db, cookie: &str, sdid: &str) {
-    let cred = cookie_value(cookie, "udb_cred").unwrap_or_default();
-    if cred.is_empty() {
-        if let Err(err) = db.clear_credential_secret("huya") {
-            tracing::warn!(error = %err, "清理虎牙长期凭证失败");
-        }
-        return;
-    }
-    let secret = CredentialSecretRow {
+pub(crate) fn login_secret(cookie: &str) -> Option<CredentialSecretRow> {
+    let refresh_token = cookie_value(cookie, "udb_cred").filter(|cred| !cred.is_empty())?;
+    Some(CredentialSecretRow {
         platform: "huya".into(),
-        refresh_token: cred,
-        device_id: sdid.to_string(),
+        refresh_token,
+        device_id: sdid_of(cookie),
         updated_at: now_ts(),
-    };
-    if let Err(err) = db.save_credential_secret(&secret) {
-        tracing::warn!(error = %err, "保存虎牙长期凭证失败");
-    }
+    })
 }
 
 pub fn has_refresh_token(db: &Db) -> bool {
@@ -1267,7 +1260,11 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
             updated_at: now_ts(),
             ..row.clone()
         };
-        if let Err(err) = db.save_credential(&updated) {
+        let mut secret = login_secret(&merged);
+        if let Some(secret) = secret.as_mut() {
+            secret.device_id.clone_from(&sdid);
+        }
+        if let Err(err) = db.save_login(&updated, secret.as_ref()) {
             tracing::warn!(error = %err, "保存虎牙续期 Cookie 失败");
             return RefreshOutcome::Transient;
         }
@@ -1275,7 +1272,6 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
         crate::credential::set_status("huya", "ok");
         // 长期凭证与 Cookie 必须在同一把写锁内落库，避免扫码登录刚好插进来后
         // 本次旧结果把新账号的 udb_cred 覆盖掉。
-        save_secret(db, &merged, &sdid);
     }
     let status = RefreshStatus {
         checked_at: now_ts(),

@@ -43,6 +43,8 @@ import {
   BURN_RESOLUTION_OPTIONS,
 } from "../../lib/burnOptions";
 
+import { unsignedSetting } from "./numberInput";
+
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -972,7 +974,7 @@ export default function SettingsView({
                     max={86400}
                     value={settings.splitMaxDurationSec}
                     onChange={(event) =>
-                      patch({ splitMaxDurationSec: Number(event.target.value) })
+                      patch({ splitMaxDurationSec: unsignedSetting(event.currentTarget.value, Number(event.currentTarget.max)) })
                     }
                     className={FIELD + " font-mono tabular-nums"}
                   />
@@ -1000,11 +1002,11 @@ export default function SettingsView({
                         : settings.splitMaxSizeMb
                     }
                     onChange={(event) => {
-                      const value = Number(event.target.value);
+                      const value = Number(event.target.value) || 0;
                       patch({
                         splitMaxSizeMb: Math.max(
                           0,
-                          Math.round(value * (sizeUnit === "GB" ? 1024 : 1)),
+                          Math.min(1048576, Math.round(value * (sizeUnit === "GB" ? 1024 : 1))),
                         ),
                       });
                     }}
@@ -1041,7 +1043,7 @@ export default function SettingsView({
                     min={0}
                     max={86400}
                     value={settings.monitorIntervalSec}
-                    onChange={(event) => patch({ monitorIntervalSec: Number(event.target.value) })}
+                    onChange={(event) => patch({ monitorIntervalSec: unsignedSetting(event.currentTarget.value, Number(event.currentTarget.max)) })}
                     className={FIELD + " font-mono tabular-nums"}
                   />
                 </div>
@@ -1076,7 +1078,8 @@ export default function SettingsView({
                     max={3600}
                     disabled={!settings.monitorBackoffEnabled}
                     value={settings.monitorBackoffCapSec}
-                    onChange={(event) => patch({ monitorBackoffCapSec: Number(event.target.value) })}
+                    onBlur={({ currentTarget }) => patch({ monitorBackoffCapSec: unsignedSetting(currentTarget.value, Number(currentTarget.max), Number(currentTarget.min)) })}
+                    onChange={(event) => patch({ monitorBackoffCapSec: unsignedSetting(event.currentTarget.value, Number(event.currentTarget.max)) })}
                     className={FIELD + " font-mono tabular-nums disabled:cursor-not-allowed disabled:opacity-50"}
                   />
                 </div>
@@ -1218,8 +1221,9 @@ export default function SettingsView({
                     max={86400}
                     disabled={settings.postMode !== "custom"}
                     value={settings.postCustomTimeoutSec}
+                    onBlur={({ currentTarget }) => patch({ postCustomTimeoutSec: unsignedSetting(currentTarget.value, Number(currentTarget.max), Number(currentTarget.min)) })}
                     onChange={(event) =>
-                      patch({ postCustomTimeoutSec: Number(event.target.value) })
+                      patch({ postCustomTimeoutSec: unsignedSetting(event.currentTarget.value, Number(event.currentTarget.max)) })
                     }
                     className={FIELD + " font-mono tabular-nums disabled:cursor-not-allowed disabled:opacity-50"}
                   />
@@ -1374,7 +1378,7 @@ export default function SettingsView({
                       min={0}
                       max={3650}
                       value={settings.retentionDays}
-                      onChange={(event) => patch({ retentionDays: Number(event.target.value) })}
+                      onChange={(event) => patch({ retentionDays: unsignedSetting(event.currentTarget.value, Number(event.currentTarget.max)) })}
                       className={FIELD + " font-mono tabular-nums"}
                     />
                   </div>
@@ -1388,7 +1392,7 @@ export default function SettingsView({
                       min={0}
                       max={100000}
                       value={settings.maxTotalGb}
-                      onChange={(event) => patch({ maxTotalGb: Number(event.target.value) })}
+                      onChange={(event) => patch({ maxTotalGb: unsignedSetting(event.currentTarget.value, Number(event.currentTarget.max)) })}
                       className={FIELD + " font-mono tabular-nums"}
                     />
                   </div>
@@ -1550,7 +1554,7 @@ export default function SettingsView({
                     min={0}
                     max={3650}
                     value={settings.logRetentionDays}
-                    onChange={(event) => patch({ logRetentionDays: Number(event.target.value) })}
+                    onChange={(event) => patch({ logRetentionDays: unsignedSetting(event.currentTarget.value, Number(event.currentTarget.max)) })}
                     className={FIELD + " font-mono tabular-nums"}
                   />
                 </div>

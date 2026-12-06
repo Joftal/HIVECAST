@@ -68,8 +68,8 @@ struct Failure {
 struct Inner {
     groups: HashMap<StreamKey, Cached<StreamPlan>>,
     infos: HashMap<String, Cached<RoomInfo>>,
-    group_inflight: HashMap<StreamKey, Arc<AsyncMutex<()>>>,
-    info_inflight: HashMap<String, Arc<AsyncMutex<()>>>,
+    group_inflight: HashMap<StreamKey, std::sync::Weak<AsyncMutex<()>>>,
+    info_inflight: HashMap<String, std::sync::Weak<AsyncMutex<()>>>,
     gates: HashMap<String, Instant>,
     failures: HashMap<String, Failure>,
     /// 凭据变更代次：clear_groups 递增，用来丢弃在途请求的旧结果
@@ -179,7 +179,6 @@ impl StreamBroker {
         }
 
         let mut inner = self.inner.lock().expect("broker 状态被污染");
-        inner.group_inflight.remove(&key);
         match result {
             Ok(plan) => {
                 if inner.epoch != epoch
@@ -296,7 +295,6 @@ impl StreamBroker {
         }
 
         let mut inner = self.inner.lock().expect("broker 状态被污染");
-        inner.info_inflight.remove(&gate_key);
         match result {
             Ok(info) => {
                 if inner.epoch != epoch {
@@ -390,16 +388,12 @@ impl StreamBroker {
 
     fn group_gate(&self, key: &StreamKey) -> Arc<AsyncMutex<()>> {
         let mut inner = self.inner.lock().expect("broker 状态被污染");
-        inner.group_inflight.entry(key.clone()).or_default().clone()
+        share_gate(&mut inner.group_inflight, key.clone())
     }
 
     fn info_gate(&self, gate_key: &str) -> Arc<AsyncMutex<()>> {
         let mut inner = self.inner.lock().expect("broker 状态被污染");
-        inner
-            .info_inflight
-            .entry(gate_key.to_string())
-            .or_default()
-            .clone()
+        share_gate(&mut inner.info_inflight, gate_key.to_owned())
     }
 
     fn backoff_error(&self, gate_key: &str) -> Option<PlatformError> {
@@ -416,17 +410,11 @@ impl StreamBroker {
                 .get(gate_key)
                 .map(|last| *last + MIN_INTERVAL)
                 .unwrap_or(now);
-            let wait = ready_at.saturating_duration_since(now);
-            if wait.is_zero() {
-                inner.gates.insert(gate_key.to_string(), now);
-            }
-            wait
+            let reserved = ready_at.max(now);
+            inner.gates.insert(gate_key.to_string(), reserved);
+            reserved.saturating_duration_since(now)
         };
-        if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
-            let mut inner = self.inner.lock().expect("broker 状态被污染");
-            inner.gates.insert(gate_key.to_string(), Instant::now());
-        }
+        tokio::time::sleep(wait).await;
     }
 
     fn note_failure(&self, inner: &mut Inner, gate_key: &str, err: &PlatformError) {
@@ -451,6 +439,19 @@ impl StreamBroker {
 }
 
 /// 冷却期内的合成错误：调用方据此重排，但不会把它当成一次真失败。
+fn share_gate<K: std::hash::Hash + Eq>(
+    map: &mut HashMap<K, std::sync::Weak<AsyncMutex<()>>>,
+    key: K,
+) -> Arc<AsyncMutex<()>> {
+    if let Some(existing) = map.get(&key).and_then(std::sync::Weak::upgrade) {
+        return existing;
+    }
+    map.retain(|_, weak| weak.strong_count() > 0);
+    let gate = Arc::new(AsyncMutex::new(()));
+    map.insert(key, Arc::downgrade(&gate));
+    gate
+}
+
 fn cooldown_error(failure: &Failure, now: Instant) -> Option<PlatformError> {
     if now >= failure.until {
         return None;
@@ -498,6 +499,17 @@ mod tests {
         assert_eq!(StreamKey::new(&a, 100), other);
     }
 
+    #[test]
+    fn gate_is_shared_until_last_waiter_drops() {
+        let broker = StreamBroker::new();
+        let first = broker.info_gate("a");
+        let waiting = broker.info_gate("a");
+        drop(first);
+        assert!(Arc::ptr_eq(&waiting, &broker.info_gate("a")));
+        drop(waiting);
+        let _other = broker.info_gate("b");
+        assert_eq!(broker.inner.lock().unwrap().info_inflight.len(), 1);
+    }
     #[test]
     fn backoff_grows_and_caps() {
         assert_eq!(backoff(1), Duration::from_secs(5));

@@ -1241,18 +1241,27 @@ fn walk_packets(data: &[u8], depth: usize, out: &mut FrameOutcome) {
     }
 }
 
-fn inflate(body: &[u8]) -> Result<Vec<u8>, std::io::Error> {
-    let mut decoder = flate2::read::ZlibDecoder::new(body);
-    let mut out = Vec::new();
-    decoder.read_to_end(&mut out)?;
-    Ok(out)
+pub(crate) fn read_frame(mut decoder: impl Read) -> std::io::Result<Vec<u8>> {
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    (&mut decoder)
+        .take(LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > LIMIT {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "弹幕帧超过解压上限",
+        ));
+    }
+    Ok(bytes)
 }
 
-fn brotli_decode(body: &[u8]) -> Result<Vec<u8>, std::io::Error> {
-    let mut decoder = brotli::Decompressor::new(body, 4096);
-    let mut out = Vec::new();
-    decoder.read_to_end(&mut out)?;
-    Ok(out)
+fn inflate(body: &[u8]) -> std::io::Result<Vec<u8>> {
+    read_frame(flate2::read::ZlibDecoder::new(body))
+}
+
+fn brotli_decode(body: &[u8]) -> std::io::Result<Vec<u8>> {
+    read_frame(brotli::Decompressor::new(body, 4096))
 }
 
 /// protobuf 的最小读取器：只处理 varint 与 length-delimited，足够解礼物 pb。
@@ -3308,6 +3317,10 @@ async fn run_huya_room(app: AppHandle, conn: Arc<RoomConn>) {
     }
 }
 
+fn huya_read_timed_out(last: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(last) >= IDLE_TIMEOUT
+}
+
 async fn huya_once(
     app: &AppHandle,
     conn: &Arc<RoomConn>,
@@ -3319,20 +3332,36 @@ async fn huya_once(
     let cookie = crate::credential::cookie_for_url("https://www.huya.com/")
         .filter(|value| !value.trim().is_empty());
     let request = huya_ws_request(cookie.as_deref())?;
-    let (mut ws, _) = tokio_tungstenite::connect_async(request)
-        .await
-        .map_err(|err| format!("虎牙弹幕连接失败：{err}"))?;
-    ws.send(ws_binary(huya_register_packet(&ids)))
-        .await
-        .map_err(|err| format!("发送注册包失败：{err}"))?;
-    ws.send(ws_binary(huya_heartbeat_packet(&ids)))
-        .await
-        .map_err(|err| format!("发送心跳失败：{err}"))?;
+    let (mut ws, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio_tungstenite::connect_async(request),
+    )
+    .await
+    .map_err(|_| "虎牙弹幕建连超时")?
+    .map_err(|err| format!("虎牙弹幕连接失败：{err}"))?;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        ws.send(ws_binary(huya_register_packet(&ids))),
+    )
+    .await
+    .map_err(|_| "虎牙弹幕发包超时")?
+    .map_err(|err| format!("发送注册包失败：{err}"))?;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        ws.send(ws_binary(huya_heartbeat_packet(&ids))),
+    )
+    .await
+    .map_err(|_| "虎牙弹幕发包超时")?
+    .map_err(|err| format!("发送心跳失败：{err}"))?;
     if let Some(cookie) = cookie.as_deref() {
         if let Some(uid) = huya_cookie_uid(cookie) {
-            ws.send(ws_binary(huya_verify_cookie_packet(cookie, uid)))
-                .await
-                .map_err(|err| format!("发送 Cookie 校验包失败：{err}"))?;
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                ws.send(ws_binary(huya_verify_cookie_packet(cookie, uid))),
+            )
+            .await
+            .map_err(|_| "虎牙弹幕发包超时")?
+            .map_err(|err| format!("发送 Cookie 校验包失败：{err}"))?;
             tracing::info!(
                 room = %conn.room.room_key,
                 uid,
@@ -3357,14 +3386,16 @@ async fn huya_once(
     let mut batch_tick = tokio::time::interval(BATCH_WINDOW);
     batch_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
+    let mut last_rx = Instant::now();
     loop {
         tokio::select! {
             _ = heartbeat.tick() => {
-                ws.send(ws_binary(huya_heartbeat_packet(&ids)))
-                    .await
+                tokio::time::timeout(Duration::from_secs(10), ws.send(ws_binary(huya_heartbeat_packet(&ids))))
+                    .await.map_err(|_| "虎牙弹幕发包超时")?
                     .map_err(|err| format!("虎牙弹幕心跳失败：{err}"))?;
             }
             incoming = ws.next() => {
+                last_rx = Instant::now();
                 match incoming {
                     Some(Ok(WsMessage::Binary(data))) => {
                         if let Some(valid) = huya_verify_result(&data) {
@@ -3382,6 +3413,7 @@ async fn huya_once(
                 }
             }
             _ = batch_tick.tick() => {
+                if huya_read_timed_out(last_rx, Instant::now()) { return Err("虎牙弹幕接收超时".into()); }
                 flush(app, conn, &mut batch);
             }
         }
@@ -3408,6 +3440,18 @@ mod huya_tests {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
+    #[test]
+    fn silent_huya_connection_expires_at_the_read_deadline() {
+        let start = Instant::now();
+        assert!(!huya_read_timed_out(start, start));
+        assert!(huya_read_timed_out(start, start + IDLE_TIMEOUT));
+    }
+
+    #[test]
+    fn expanded_frame_is_bounded() {
+        assert!(read_frame(std::io::repeat(0)).is_err());
+        assert_eq!(read_frame(&b"ok"[..]).unwrap(), b"ok");
+    }
     #[test]
     fn register_packet_matches_reference() {
         // 参考值由 biliLive-tools/packages/huya-danmu/lib.js 生成。
@@ -3879,7 +3923,7 @@ async fn run_douyin_room(app: AppHandle, conn: Arc<RoomConn>) {
         }
         // 与斗鱼同理：任何退出路径都先冲刷最后一批，重连不能吞掉刚收到的弹幕。
         let mut batch: Vec<DanmakuMessage> = Vec::new();
-        let result = douyin_session(&app, &conn, &mut batch).await;
+        let result = douyin_session(&app, &conn, &mut batch, &mut backoff).await;
         flush(&app, &conn, &mut batch);
         match result {
             Ok(()) => {
@@ -3911,8 +3955,10 @@ async fn douyin_session(
     app: &AppHandle,
     conn: &RoomConn,
     batch: &mut Vec<DanmakuMessage>,
+    backoff: &mut Duration,
 ) -> Result<(), String> {
     let mut stream = crate::douyin_ws::open(&conn.room.room_key).await?;
+    *backoff = Duration::from_secs(3);
     let mut window = Instant::now();
     let mut count = 0u32;
     let mut flush_tick = tokio::time::interval(BATCH_WINDOW);

@@ -271,7 +271,7 @@ function Avatar({ room }: { room: RunRoom | null }) {
   if (room?.avatarUrl && !failed) {
     return (
       <img
-        src={room.avatarUrl}
+        referrerPolicy="no-referrer" src={room.avatarUrl}
         alt=""
         className="h-9 w-9 shrink-0 rounded-full border border-line object-cover"
         onError={() => setFailed(true)}

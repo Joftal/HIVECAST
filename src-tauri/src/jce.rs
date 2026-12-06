@@ -184,7 +184,7 @@ pub fn decode(buf: &[u8]) -> Result<Vec<(u8, Value)>> {
         if ty == T_STRUCT_END {
             break;
         }
-        let value = dec.value(ty)?;
+        let value = dec.value(ty, 0)?;
         if let Some(value) = value {
             fields.push((tag, value));
         }
@@ -199,7 +199,7 @@ struct Dec<'a> {
 
 impl<'a> Dec<'a> {
     fn take(&mut self, len: usize) -> Result<&'a [u8]> {
-        let end = self.pos + len;
+        let end = self.pos.checked_add(len).ok_or("JCE 长度超出限制")?;
         if end > self.buf.len() {
             return Err("JCE 数据提前结束".into());
         }
@@ -259,7 +259,10 @@ impl<'a> Dec<'a> {
     }
 
     /// 返回 None 表示该字段类型不关心，但字节已经跳过。
-    fn value(&mut self, ty: u8) -> Result<Option<Value>> {
+    fn value(&mut self, ty: u8, depth: usize) -> Result<Option<Value>> {
+        if depth > 64 {
+            return Err("JCE 嵌套过深".into());
+        }
         match ty {
             T_ZERO | T_INT8 | T_INT16 | T_INT32 | T_INT64 => Ok(Some(Value::Int(self.int_of(ty)?))),
             T_FLOAT => {
@@ -278,7 +281,7 @@ impl<'a> Dec<'a> {
                     if inner == T_STRUCT_END {
                         break;
                     }
-                    if let Some(value) = self.value(inner)? {
+                    if let Some(value) = self.value(inner, depth + 1)? {
                         fields.push((tag, value));
                     }
                 }
@@ -300,7 +303,7 @@ impl<'a> Dec<'a> {
                 let mut items = Vec::new();
                 for _ in 0..size.max(0) {
                     let (_, inner) = self.head()?;
-                    if let Some(value) = self.value(inner)? {
+                    if let Some(value) = self.value(inner, depth + 1)? {
                         items.push(value);
                     }
                 }
@@ -310,9 +313,9 @@ impl<'a> Dec<'a> {
                 let size = self.counted()?;
                 for _ in 0..size.max(0) {
                     let (_, key_ty) = self.head()?;
-                    self.value(key_ty)?;
+                    self.value(key_ty, depth + 1)?;
                     let (_, value_ty) = self.head()?;
-                    self.value(value_ty)?;
+                    self.value(value_ty, depth + 1)?;
                 }
                 Ok(None)
             }
@@ -325,6 +328,13 @@ impl<'a> Dec<'a> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn depth_limit_and_length_overflow_are_errors() {
+        let mut decoder = Dec { buf: &[0], pos: 1 };
+        assert!(decoder.take(usize::MAX).is_err());
+        assert!(decoder.value(T_ZERO, 65).is_err());
+        assert!(decoder.value(T_ZERO, 64).is_ok());
+    }
     #[test]
     fn small_int_uses_narrow_encoding() {
         let mut enc = Enc::new();

@@ -11,6 +11,7 @@ import {
   credentialsList,
   describeError,
   douyinRefreshNow,
+  douyuQrCancel,
   douyuQrPoll,
   douyuQrStart,
   douyuRefreshNow,
@@ -79,6 +80,7 @@ const PLATFORM_SPECS: readonly PlatformSpec[] = [
     refreshNow: douyuRefreshNow,
     qrStart: douyuQrStart,
     qrPoll: douyuQrPoll,
+    qrCancel: douyuQrCancel,
   },
   {
     id: "huya",

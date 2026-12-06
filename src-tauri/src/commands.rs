@@ -151,6 +151,7 @@ fn canonical_reference(reference: &RoomRef, info: &RoomInfo) -> RoomRef {
         "douyu" => format!("https://www.douyu.com/{stable}"),
         // 虎牙别名同样归一到数字房号，手动添加 lpl 与 660000 只保留一行。
         "huya" => format!("https://www.huya.com/{stable}"),
+        "douyin" => format!("https://live.douyin.com/{stable}"),
         _ => reference.canonical_url.clone(),
     };
     RoomRef {
@@ -347,6 +348,7 @@ pub async fn bilibili_followings(
 pub async fn bilibili_follow_statuses(uids: Vec<String>) -> Result<Vec<LiveStatus>, AppError> {
     crate::platform::bilibili::fetch_live_statuses(&uids)
         .await
+        .map(|batch| batch.statuses)
         .map_err(map_bilibili_error)
 }
 
@@ -4360,8 +4362,9 @@ pub fn filename_preview(
 }
 
 #[tauri::command]
-pub(crate) fn ui_language_set(language: String) {
+pub(crate) fn ui_language_set(app: AppHandle, language: String) {
     crate::i18n::set_effective(&language);
+    crate::tray::refresh(&app);
 }
 
 #[tauri::command]
@@ -4687,6 +4690,11 @@ pub async fn douyu_qr_poll(
         );
     }
     Ok(poll)
+}
+
+#[tauri::command]
+pub fn douyu_qr_cancel(qrcode_key: String) {
+    crate::douyu_auth::qr_cancel(&qrcode_key);
 }
 
 #[tauri::command]
@@ -5190,7 +5198,6 @@ pub async fn task_center(
             &jobs,
             &monitor_status,
             ffmpeg_path.as_deref(),
-            &recorder.media_root(),
             history.unwrap_or(100),
         )
     })
@@ -5502,12 +5509,11 @@ pub fn active_tasks(state: State<'_, AppState>) -> Vec<ActiveTask> {
 
 /// 用户确认「现在就退出」；只有任务清空后前端才会走到这里。
 #[tauri::command]
-pub async fn close_quit_now(app: AppHandle) {
+pub fn close_quit_now(app: AppHandle, state: State<'_, AppState>) {
     tracing::info!(target: "hivecast_lib::commands", "用户确认立即退出");
-    // 先把后处理停下来：run 收到取消后会杀掉 ffmpeg 并删掉半成品临时文件。
-    // 最多等 6 秒，超时也退出，不能让一个卡住的编码器挡住关闭。
-    crate::post::shutdown().await;
-    crate::lifecycle::quit_now(&app);
+    if crate::lifecycle::commit_idle_quit(&state, || true) {
+        crate::lifecycle::quit_now(&app);
+    }
 }
 
 /// 用户勾了「任务完成后自动退出」。

@@ -426,24 +426,6 @@ async fn promote(
         return Ok(None);
     }
 
-    if let Some(room) = db.find_room("douyin", &web_rid)? {
-        db.update_room_info(&room.id, &info)?;
-        // 已有房间可能是先手动添加的，batch_follow 仍为 0；关联时一起补上，
-        // 否则关注转正了却继续走单房轮询。
-        db.mark_douyin_batch_room(&room.id, Some(&item.uid), internal_room_id.as_deref())?;
-        db.mark_douyin_follow_promoted(&item.uid, &room.id)?;
-        let _ = app.emit(EVENT_ROOMS_CHANGED, ());
-        tracing::info!(
-            target: "hivecast_lib::douyin_follow",
-            uid = %item.uid,
-            room = %web_rid,
-            room_id = %room.id,
-            batch_follow = true,
-            "抖音关注开播，已关联到已有房间"
-        );
-        return Ok(Some(room.id));
-    }
-
     let now = now_ts();
     let draft = RoomRecord {
         id: uuid::Uuid::new_v4().to_string(),
@@ -486,19 +468,20 @@ async fn promote(
         batch_follow: true,
         internal_room_id,
     };
-    let room = db.insert_room(&draft, &info)?;
-    db.mark_douyin_follow_promoted(&item.uid, &room.id)?;
+    let Some(room_id) = db.promote_douyin_follow(&item.uid, draft, &info)? else {
+        return Ok(None);
+    };
     let _ = app.emit(EVENT_ROOMS_CHANGED, ());
     tracing::info!(
         target: "hivecast_lib::douyin_follow",
         uid = %item.uid,
         room = %web_rid,
-        room_id = %room.id,
+        room_id = %room_id,
         auto_record,
         monitor,
         "抖音关注开播，已转成正式房间"
     );
-    Ok(Some(room.id))
+    Ok(Some(room_id))
 }
 
 fn pool_interval_from_secs(secs: u32) -> Option<Duration> {

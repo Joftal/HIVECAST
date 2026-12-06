@@ -8,6 +8,7 @@ type Props = {
   armed: boolean;
   busy: boolean;
   onCancel: () => void;
+  onDismiss: () => void;
   onArm: () => void;
   onDisarm: () => void;
   onQuitNow: () => void;
@@ -27,6 +28,7 @@ export default function CloseDialog({
   armed,
   busy,
   onCancel,
+  onDismiss,
   onArm,
   onDisarm,
   onQuitNow,
@@ -35,7 +37,7 @@ export default function CloseDialog({
   const ready = tasks.length === 0;
 
   return (
-    <Dialog open onOpenChange={(next) => { if (!next && !busy) onCancel(); }}>
+    <Dialog open onOpenChange={(next) => { if (!next && !busy) onDismiss(); }}>
       <DialogContent
         title={ready ? t("close.readyTitle") : t("close.title")}
         description={ready ? t("close.readyBody") : t("close.body", { n: tasks.length })}

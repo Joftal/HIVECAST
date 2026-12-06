@@ -616,6 +616,7 @@ mod tests {
     fn translates_static_and_dynamic_messages() {
         let previous = is_english();
         set_effective("en-US");
+        assert_eq!(crate::tray::labels(), ("Show HIVECAST", "Quit HIVECAST"));
         assert_eq!(translate("房间未开播"), "The room is not live.");
         assert_eq!(
             translate("这段正在烧录，请等当前任务结束或先取消"),

@@ -5,29 +5,14 @@
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Runtime};
-
-use crate::state::AppState;
+#[cfg(not(target_os = "macos"))]
+use tauri::Manager;
+use tauri::{AppHandle, Runtime};
 
 pub const TRAY_ID: &str = "hivecast-tray";
 
 const MENU_SHOW: &str = "tray:show";
 const MENU_QUIT: &str = "tray:quit";
-
-/// 托盘文案跟随界面语言；`system` 与未知值按中文处理（与前端默认一致）。
-fn labels(language: &str) -> (&'static str, &'static str) {
-    if language.starts_with("en") {
-        ("Show HIVECAST", "Quit HIVECAST")
-    } else {
-        ("显示 HIVECAST", "退出 HIVECAST")
-    }
-}
-
-fn language<R: Runtime>(app: &AppHandle<R>) -> String {
-    app.try_state::<AppState>()
-        .and_then(|state| state.db.get_setting("ui.language").ok().flatten())
-        .unwrap_or_else(|| "zh-CN".to_string())
-}
 
 /// Windows 没有模板图机制，得自己按任务栏明暗挑一份；macOS 交给系统着色。
 fn tray_image<R: Runtime>(app: &AppHandle<R>) -> Image<'static> {
@@ -55,8 +40,15 @@ fn is_dark<R: Runtime>(app: &AppHandle<R>) -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn labels() -> (&'static str, &'static str) {
+    (
+        crate::i18n::text("显示 HIVECAST", "Show HIVECAST"),
+        crate::i18n::text("退出 HIVECAST", "Quit HIVECAST"),
+    )
+}
+
 fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
-    let (show, quit) = labels(&language(app));
+    let (show, quit) = labels();
     let show_item = MenuItem::with_id(app, MENU_SHOW, show, true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT, quit, true, None::<&str>)?;
     Menu::with_items(app, &[&show_item, &quit_item])

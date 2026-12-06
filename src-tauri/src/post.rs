@@ -751,10 +751,7 @@ async fn run_custom(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
         }
         // 先替换 output 再替换 input：即使源文件名里恰好含有 "{output}"，
         // 也不会在第二步被再次替换。
-        let replaced = token
-            .replace("{output}", &temp.display().to_string())
-            .replace("{input}", &src.display().to_string());
-        args.push(OsString::from(replaced));
+        args.push(expand_custom_token(&token, src, &temp));
     }
     if args.is_empty() {
         return PostOutcome::source_only(src, STATE_FAILED, Some("自定义命令没有有效参数".into()));
@@ -1906,6 +1903,26 @@ fn temp_path(src: &Path, ext: &str) -> PathBuf {
 }
 
 /// 自定义命令模板只做分词，不经过 shell。支持单/双引号与反斜杠转义。
+fn expand_custom_token(mut token: &str, input: &Path, output: &Path) -> OsString {
+    let mut arg = OsString::new();
+    while let Some(index) = token.find('{') {
+        arg.push(&token[..index]);
+        token = &token[index..];
+        if let Some(rest) = token.strip_prefix("{input}") {
+            arg.push(input);
+            token = rest;
+        } else if let Some(rest) = token.strip_prefix("{output}") {
+            arg.push(output);
+            token = rest;
+        } else {
+            arg.push("{");
+            token = &token[1..];
+        }
+    }
+    arg.push(token);
+    arg
+}
+
 pub fn parse_command(template: &str) -> Result<Vec<String>, String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
@@ -2247,6 +2264,16 @@ fn move_to_target(path: &Path, target: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn substitution_preserves_literal_braces_in_both_paths() {
+        let arg = super::expand_custom_token(
+            "{output}={input}",
+            std::path::Path::new("{output}.ts"),
+            std::path::Path::new("{input}.mp4"),
+        );
+        assert_eq!(arg, "{input}.mp4={output}.ts");
+    }
+
     #[cfg(windows)]
     #[test]
     fn recycle_treats_unicode_and_shell_punctuation_as_filename_data() {

@@ -1,3 +1,4 @@
+import { layerHandlesKey } from "../../lib/keyboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -596,6 +597,7 @@ export default function MonitorPage({
   useEffect(() => {
     if (!selectedId) return;
     const onKey = (event: KeyboardEvent) => {
+      if (layerHandlesKey(event)) return;
       if (event.key === "Escape") {
         pendingSettingsScroll.current = null;
         setSelectedId(null);
@@ -1060,6 +1062,7 @@ export default function MonitorPage({
   useEffect(() => {
     if (!selectedId) return;
     const onKey = (event: KeyboardEvent) => {
+      if (layerHandlesKey(event)) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
@@ -2026,7 +2029,7 @@ export default function MonitorPage({
                     >
                       {item.room.avatarUrl ? (
                         <img
-                          src={item.room.avatarUrl}
+                          referrerPolicy="no-referrer" src={item.room.avatarUrl}
                           alt=""
                           draggable={false}
                           className="h-9 w-9 shrink-0 rounded-full border border-line object-cover"

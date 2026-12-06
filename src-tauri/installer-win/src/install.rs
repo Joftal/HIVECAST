@@ -144,6 +144,51 @@ pub fn validate_install_dir(raw: &str) -> Result<PathBuf, String> {
         .replace('/', "\\")
         .trim_end_matches('\\')
         .to_ascii_lowercase();
+    let network = normalized.starts_with(r"\\");
+    let components: Vec<_> = normalized.trim_start_matches('\\').split('\\').collect();
+    if normalized.starts_with(r"\\?\")
+        || normalized.starts_with(r"\\.\")
+        || components.iter().any(|part| {
+            part.is_empty() || matches!(*part, "." | "..") || part.ends_with(['.', ' '])
+        })
+        || network && components.len() < 3
+    {
+        return Err("请选择未包含特殊路径段的安装子目录".into());
+    }
+    let forbidden = [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+    ]
+    .into_iter()
+    .filter_map(std::env::var_os)
+    .map(PathBuf::from)
+    .chain(std::env::var_os("SystemRoot").map(|base| PathBuf::from(base).join("System32")))
+    .chain(
+        std::env::var_os("SystemDrive")
+            .map(|drive| PathBuf::from(format!("{}\\Users", drive.to_string_lossy()))),
+    );
+    if forbidden.into_iter().any(|base| {
+        base.to_string_lossy()
+            .trim_end_matches('\\')
+            .eq_ignore_ascii_case(&normalized)
+    }) {
+        return Err("不能直接安装到系统目录".into());
+    }
+    #[cfg(windows)]
+    for ancestor in path.ancestors() {
+        use std::os::windows::fs::MetadataExt;
+        match ancestor.symlink_metadata() {
+            Ok(meta) if meta.file_attributes() & 0x400 != 0 => {
+                return Err("安装目录包含重解析点".into())
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error.to_string())
+            }
+            _ => {}
+        }
+    }
     if normalized.is_empty() || normalized.len() <= 2 && normalized.ends_with(':') {
         return Err("不能直接安装到磁盘根目录，请选择子文件夹".into());
     }
@@ -423,6 +468,9 @@ mod tests {
             "relative\\dir",
             r"C:\",
             r"C:\Windows",
+            r"C:\safe\..\Windows",
+            r"\\?\C:\Windows",
+            r"\\server\share\",
             r"C:\Program Files",
             "C:\\Bad\nPath",
         ] {

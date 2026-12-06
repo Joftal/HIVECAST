@@ -28,9 +28,10 @@ pub fn build(
     jobs: &Jobs,
     statuses: &MonitorStatusMap,
     ffmpeg_path: Option<&str>,
-    media_root: &Path,
     history: usize,
 ) -> Result<TaskCenter, AppError> {
+    let root = recorder.media_root();
+    let media_root = root.as_path();
     let now = now_ts();
     let history = history.clamp(1, 1_000);
 
@@ -2459,7 +2460,6 @@ mod tests {
             &jobs,
             &Default::default(),
             Some("ffmpeg"),
-            root.path(),
             100,
         )
         .unwrap();
@@ -2612,7 +2612,6 @@ mod tests {
                 &jobs,
                 &Default::default(),
                 Some("ffmpeg"),
-                root.path(),
                 limit,
             )
             .unwrap();
@@ -2646,12 +2645,17 @@ mod tests {
                 &jobs,
                 &Default::default(),
                 Some("ffmpeg"),
-                root.path(),
                 limit,
             )
             .unwrap()
         };
+        let changed = tempfile::tempdir().unwrap();
+        recorder.set_media_root(changed.path().into());
         let empty = snapshot(1);
+        assert_eq!(
+            empty.system.media_root,
+            changed.path().display().to_string()
+        );
         assert!(empty.history.is_empty() && empty.running.is_empty() && !empty.history_has_more);
         db.exec_batch_for_test(
             "INSERT INTO room(id,platform,room_key,canonical_url,host_name,title,created_at,updated_at)
@@ -2719,7 +2723,6 @@ mod tests {
             &jobs,
             &Default::default(),
             Some("ffmpeg"),
-            root.path(),
             1,
         )
         .unwrap();

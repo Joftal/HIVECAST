@@ -25,6 +25,7 @@
     "warningTitle": "注意"
   },
   "burn": {
+    "withDetail": "{{message}}：{{detail}}",
       "dialogTitle": "烧录弹幕",
       "dialogHint": "参数只作用于本次烧录；录像外观使用录制开始时的快照。",
       "source": "源文件",

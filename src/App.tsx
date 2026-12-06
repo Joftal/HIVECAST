@@ -25,7 +25,6 @@ import {
   onAppNotice,
   roomsList,
   onCloseBlocked,
-  onCloseReady,
   settingsGet,
   settingsUpdate,
   settingsPreferences,
@@ -243,11 +242,6 @@ export default function App() {
     void onCloseBlocked((tasks) => {
       if (!alive) return;
       setCloseTasks(tasks);
-      setCloseArmed(false);
-    }).then((off) => (alive ? unlisteners.push(off) : off()));
-    void onCloseReady(() => {
-      if (!alive) return;
-      setCloseTasks((current) => (current ? [] : current));
     }).then((off) => (alive ? unlisteners.push(off) : off()));
     return () => {
       alive = false;
@@ -257,13 +251,12 @@ export default function App() {
 
   // 后端重启 / 事件漏收时兜底拉一次任务表。
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || !closeTasks) return;
+    let alive = true;
     const timer = window.setInterval(() => {
-      if (closeTasks && closeTasks.length > 0) {
-        void activeTasks().then((tasks) => setCloseTasks(tasks)).catch(() => undefined);
-      }
+      void activeTasks().then((tasks) => { if (alive) setCloseTasks(tasks); }).catch(() => undefined);
     }, 2500);
-    return () => window.clearInterval(timer);
+    return () => { alive = false; window.clearInterval(timer); };
   }, [closeTasks]);
 
   const cancelClose = () => {
@@ -320,10 +313,6 @@ export default function App() {
     if (!isTauri()) return;
     void settingsPreferences(patch).then((saved) => {
       notifyRef.current = saved;
-      if (patch.theme) {
-        setTheme(saved.theme as ThemeMode);
-        setAppearance(applyTheme(saved.theme as ThemeMode));
-      }
       if (patch.language) setLanguagePreference(saved.language as Language | "system");
     }).catch((err) => notify.error(err));
   };
@@ -615,6 +604,7 @@ export default function App() {
           tasks={closeTasks}
           armed={closeArmed}
           busy={closeBusy}
+          onDismiss={() => { if (closeArmed) setCloseTasks(null); else cancelClose(); }}
           onCancel={cancelClose}
           onArm={armClose}
           onDisarm={disarmClose}

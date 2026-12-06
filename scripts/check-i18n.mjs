@@ -33,36 +33,20 @@ for (const code of locales) {
 }
 
 // TypeScript AST avoids treating comments, unrelated strings and dynamic keys as translations.
-const { parseSync } = await import("vite");
+import { translationKeys } from "./translation-keys.mjs";
 function scan(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const file = join(directory, entry.name);
     if (entry.isDirectory()) { scan(file); continue; }
     if (!/\.tsx?$/.test(entry.name)) continue;
-    const { program, errors } = parseSync(file, readFileSync(file, "utf8"));
-    if (errors.length) throw new Error(file + " could not be parsed");
-    function check(argument) {
-      if (argument?.type === "ConditionalExpression") {
-        check(argument.consequent);
-        check(argument.alternate);
-      } else if (argument?.type === "Literal" && typeof argument.value === "string") {
-        for (const code of locales) {
-          if (!sets[code].has(argument.value)) {
-            console.error(file, code, "missing", argument.value);
-            failed = true;
-          }
+    for (const key of translationKeys(file, readFileSync(file, "utf8"))) {
+      for (const code of locales) {
+        if (!sets[code].has(key)) {
+          console.error(file, code, "missing", key);
+          failed = true;
         }
       }
     }
-    function visit(node) {
-      if (!node || typeof node !== "object") return;
-      if (node.type === "CallExpression" && (node.callee.name === "t" ||
-          (node.callee.object?.name === "i18n" && node.callee.property?.name === "t"))) {
-        check(node.arguments[0]);
-      }
-      for (const child of Object.values(node)) visit(child);
-    }
-    visit(program);
   }
 }
 scan(join(here, "../src"));

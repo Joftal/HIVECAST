@@ -39,6 +39,10 @@ pub fn clean(root: &Path) -> io::Result<()> {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         let dir = entry.path();
+        if root.ends_with("view") && name == "ffmpeg.log" && ordinary(&dir, false) {
+            fs::remove_file(&dir)?;
+            continue;
+        }
         let id = if root.ends_with("play") {
             let Some((id, stamp)) = name.rsplit_once('-') else {
                 continue;
@@ -58,7 +62,8 @@ pub fn clean(root: &Path) -> io::Result<()> {
             let file = file?;
             let name = file.file_name();
             let name = name.to_string_lossy();
-            let segment = name
+            let published = name.strip_suffix(".tmp").unwrap_or(&name);
+            let segment = published
                 .strip_prefix("seg_")
                 .and_then(|s| s.split_once('.'))
                 .is_some_and(|(number, ext)| {
@@ -66,7 +71,7 @@ pub fn clean(root: &Path) -> io::Result<()> {
                         && number.bytes().all(|b| b.is_ascii_digit())
                         && matches!(ext, "ts" | "m4s")
                 });
-            if (segment || matches!(name.as_ref(), "index.m3u8" | "init.mp4" | "ffmpeg.log"))
+            if (segment || matches!(published, "index.m3u8" | "init.mp4") || name == "ffmpeg.log")
                 && ordinary(&file.path(), false)
             {
                 fs::remove_file(file.path())?;
@@ -77,4 +82,24 @@ pub fn clean(root: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn view_cleanup_removes_session_and_legacy_logs_only() {
+        let root = tempfile::tempdir().unwrap();
+        let view = root.path().join("view");
+        let session = view.join("a".repeat(32));
+        fs::create_dir_all(&session).unwrap();
+        for name in ["ffmpeg.log", "seg_00001.m4s.tmp", "index.m3u8.tmp"] {
+            fs::write(session.join(name), b"sample").unwrap();
+        }
+        fs::write(view.join("ffmpeg.log"), b"old").unwrap();
+        fs::write(view.join("other.log"), b"keep").unwrap();
+        clean(&view).unwrap();
+        assert!(!session.exists() && !view.join("ffmpeg.log").exists());
+        assert_eq!(fs::read(view.join("other.log")).unwrap(), b"keep");
+    }
 }

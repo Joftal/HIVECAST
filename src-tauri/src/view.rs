@@ -124,6 +124,7 @@ struct Slot {
     room: RoomRecord,
     state: Mutex<SlotState>,
     changed: tokio::sync::Notify,
+    cleanup: tokio::sync::Mutex<()>,
 }
 
 impl Slot {
@@ -131,6 +132,7 @@ impl Slot {
         Self {
             state: Mutex::new(SlotState::new(room.view_qn)),
             changed: tokio::sync::Notify::new(),
+            cleanup: tokio::sync::Mutex::new(()),
             room,
         }
     }
@@ -288,7 +290,12 @@ impl ViewManager {
     }
 
     /// 停掉一个槽位：从表里摘除、释放弹幕、通知监督循环退出，收尾放到后台。
-    fn detach(self: &Arc<Self>, _app: &AppHandle, slot: u8, handle: &Arc<Slot>) {
+    fn detach(
+        self: &Arc<Self>,
+        _app: &AppHandle,
+        slot: u8,
+        handle: &Arc<Slot>,
+    ) -> tokio::sync::oneshot::Receiver<()> {
         tracing::debug!(room_id = %handle.room.id, slot, "摘除观看槽位并排后台收尾");
         self.slots.lock().expect("观看槽位被污染").remove(&slot);
         self.danmaku.release(&handle.room.id);
@@ -303,45 +310,28 @@ impl ViewManager {
         }
         let manager = self.clone();
         let handle = handle.clone();
+        let (done, completion) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
             manager.teardown(&handle).await;
+            let _ = done.send(());
         });
         let mut tasks = self.teardowns.lock().expect("观看收尾任务表被污染");
         tasks.retain(|task| !task.is_finished());
         tasks.push(task);
+        completion
     }
 
-    pub async fn close(&self, app: &AppHandle, slot: u8) -> Result<(), AppError> {
-        let handle = {
-            let mut slots = self.slots.lock().expect("观看槽位被污染");
-            slots.remove(&slot)
-        };
-        let Some(handle) = handle else {
-            tracing::debug!(slot, "关闭观看：槽位本来就不存在");
-            return Ok(());
-        };
-        tracing::info!(room_id = %handle.room.id, slot, "关闭观看槽位");
-        self.danmaku.release(&handle.room.id);
-
-        {
-            let mut state = handle.lock();
-            state.closed = true;
-            state.generation += 1;
-            handle.changed.notify_one();
-            if let Some(child) = state.child.as_mut() {
-                send_graceful(child);
-            }
+    pub async fn close(self: &Arc<Self>, app: &AppHandle, slot: u8) -> Result<(), AppError> {
+        let _gate = self.closed.lock().await;
+        let handle = self.slots.lock().expect("观看槽位被污染").remove(&slot);
+        if let Some(handle) = handle {
+            let completion = self.detach(app, slot, &handle);
+            self.emit(app);
+            drop(_gate);
+            completion
+                .await
+                .map_err(|e| AppError::Internal(e.to_string()))?;
         }
-        self.emit(app);
-
-        // 等监督循环把子进程收掉，最多 3 秒；收不掉也没关系，后台会继续清理。
-        for _ in 0..30 {
-            if handle.lock().child.is_none() {
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        tracing::debug!(slot, "关闭观看：3 秒内子进程尚未收尾，交给后台继续清理");
         Ok(())
     }
 
@@ -437,7 +427,7 @@ impl ViewManager {
     }
 
     /// 房间被删除时，把占用它的槽位一起关掉。
-    pub async fn close_room(&self, app: &AppHandle, room_id: &str) {
+    pub async fn close_room(self: &Arc<Self>, app: &AppHandle, room_id: &str) {
         let targets: Vec<u8> = {
             let slots = self.slots.lock().expect("观看槽位被污染");
             slots
@@ -743,7 +733,7 @@ impl ViewManager {
             .arg("-hls_list_size")
             .arg("6")
             .arg("-hls_flags")
-            .arg("delete_segments+append_list+omit_endlist")
+            .arg("delete_segments+append_list+omit_endlist+temp_file")
             .arg("-hls_segment_type")
             .arg("fmp4")
             .arg("-hls_fmp4_init_filename")
@@ -753,7 +743,7 @@ impl ViewManager {
             .arg("index.m3u8")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(ffmpeg_log(&self.root));
+            .stderr(ffmpeg_log(&dir));
 
         {
             // The broker request above may return after shutdown removed this slot.
@@ -877,6 +867,11 @@ impl ViewManager {
 
     /// 收掉当前子进程、注销会话、删缓存目录。
     async fn teardown(&self, handle: &Arc<Slot>) {
+        Self::clean_slot(&self.server, handle).await;
+    }
+
+    async fn clean_slot(server: &StreamServer, handle: &Slot) {
+        let _cleanup = handle.cleanup.lock().await;
         let (session, dir, mut child) = {
             let mut state = handle.lock();
             (
@@ -893,7 +888,7 @@ impl ViewManager {
             }
         }
         if let Some(session) = session.as_deref() {
-            self.server.unregister(session);
+            server.unregister(session);
         }
         if let Some(dir) = dir {
             if let Err(err) = tokio::fs::remove_dir_all(&dir).await {
@@ -915,10 +910,7 @@ enum Ready {
 }
 
 async fn playlist_ready(dir: &Path) -> bool {
-    let Ok(text) = tokio::fs::read_to_string(dir.join("index.m3u8")).await else {
-        return false;
-    };
-    if !text.contains("#EXTINF") {
+    if !crate::stream::playlist_has_media(dir).await {
         return false;
     }
     // fMP4 的 init.mp4 可能比 m3u8 晚一拍落盘；先交给播放器会让 hls.js
@@ -929,7 +921,7 @@ async fn playlist_ready(dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// 转封装失败时唯一的现场：把 stderr 落到 <cache>/view/ffmpeg.log，随启动清空。
+/// 转封装失败时唯一的现场：把 stderr 落到 每个会话的 ffmpeg.log，随会话清理。
 fn ffmpeg_log(root: &std::path::Path) -> Stdio {
     let path = root.join("ffmpeg.log");
     match std::fs::OpenOptions::new()
@@ -1064,6 +1056,25 @@ mod tests {
             candidates: vec![broken],
         };
         assert!(pick_view_candidate(&[group], None).is_none());
+    }
+
+    #[tokio::test]
+    async fn closing_waits_for_in_progress_cleanup_then_removes_session() {
+        let root = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&root.path().join("test.db")).unwrap();
+        db.exec_batch_for_test("INSERT INTO room(id,platform,room_key,canonical_url,title,host_name,created_at,updated_at) VALUES ('view','test','1','','','',0,0)").unwrap();
+        let slot = Slot::new(db.get_room("view").unwrap().unwrap());
+        let dir = root.path().join("session");
+        std::fs::create_dir(&dir).unwrap();
+        slot.lock().dir = Some(dir.clone());
+        let server = StreamServer::start().await.unwrap();
+        let guard = slot.cleanup.lock().await;
+        let close = ViewManager::clean_slot(&server, &slot);
+        tokio::pin!(close);
+        assert!(futures_util::poll!(close.as_mut()).is_pending());
+        drop(guard);
+        close.await;
+        assert!(!dir.exists() && slot.lock().dir.is_none());
     }
 
     #[test]

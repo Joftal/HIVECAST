@@ -69,6 +69,8 @@ fn protected_paths(db: &Connection) -> rusqlite::Result<Option<Vec<PathBuf>>> {
         ("record_session", "source_path"),
         ("record_session", "danmaku_path"),
         ("record_session", "split_manifest"),
+        ("record_session", "burn_path"),
+        ("recording_recovery_copy", "path"),
         ("media_file", "path"),
         ("media_root_history", "path"),
     ] {
@@ -118,6 +120,9 @@ fn clean_runtime(root: &Path, protected: Option<&[PathBuf]>) -> io::Result<()> {
             let Some(protected) = protected else {
                 continue;
             };
+            if !regular(&path, true) && !regular(&path, false) {
+                continue;
+            }
             let actual = path.canonicalize()?;
             if protected
                 .iter()
@@ -344,6 +349,57 @@ mod tests {
         assert_eq!(fs::read(dir.join("project.txt")).unwrap(), b"user");
         assert!(!dir.join("secret.bin").exists());
         assert!(!dir.join("hivecast.db").exists());
+    }
+
+    #[test]
+    fn burn_and_recovery_copies_are_protected_across_schema_versions() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE app_setting(key,value); CREATE TABLE record_session(file_path TEXT)",
+        )
+        .unwrap();
+        assert!(protected_paths(&db).unwrap().unwrap().is_empty());
+        db.execute_batch("ALTER TABLE record_session ADD COLUMN burn_path TEXT; CREATE TABLE recording_recovery_copy(path TEXT)").unwrap();
+        let a = root.path().join("burn.mp4");
+        let b = root.path().join("recovery.flv");
+        db.execute(
+            "INSERT INTO record_session(burn_path) VALUES(?1)",
+            [a.to_str()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO recording_recovery_copy VALUES(?1)",
+            [b.to_str()],
+        )
+        .unwrap();
+        let protected = protected_paths(&db).unwrap().unwrap();
+        assert!(protected.contains(&a) && protected.contains(&b));
+    }
+
+    #[test]
+    fn dangling_runtime_entry_is_preserved() {
+        let root = tempfile::tempdir().unwrap();
+        let logs = root.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let link = logs.join("unknown");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("gone", &link).unwrap();
+        #[cfg(windows)]
+        {
+            let target = root.path().join("gone");
+            fs::create_dir(&target).unwrap();
+            let result = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(&link)
+                .arg(&target)
+                .output()
+                .unwrap();
+            assert!(result.status.success());
+            fs::remove_dir(target).unwrap();
+        }
+        clean_runtime(root.path(), Some(&[])).unwrap();
+        assert!(link.symlink_metadata().is_ok());
     }
 
     #[test]

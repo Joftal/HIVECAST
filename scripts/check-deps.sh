@@ -46,15 +46,12 @@ pnpm check:i18n
 pnpm check:docs
 pnpm build
 
-step "Rust 格式"
-cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-
-step "Rust Clippy"
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked
-
-step "Rust 测试"
-cargo test --manifest-path src-tauri/Cargo.toml --locked
-cargo test --manifest-path src-tauri/ipc-types/Cargo.toml --locked
+for manifest in src-tauri/Cargo.toml src-tauri/ipc-types/Cargo.toml src-tauri/installer-win/Cargo.toml; do
+  step "Rust $manifest"
+  cargo fmt --manifest-path "$manifest" --check
+  cargo clippy --manifest-path "$manifest" --all-targets --locked -- -D warnings
+  cargo test --manifest-path "$manifest" --locked
+done
 
 # ts-rs 单测会重写 bindings，去掉可能的行尾空格差异，避免留下脏工作区。
 step "重新生成 TypeScript 绑定"
@@ -66,7 +63,9 @@ if ((outdated)); then
 
   step "Rust 过期检查"
   if command -v cargo-upgrade >/dev/null 2>&1; then
-    (cd src-tauri && cargo upgrade --dry-run --ignore-rust-version -vv)
+    for dir in src-tauri src-tauri/ipc-types src-tauri/installer-win; do
+      (cd "$dir" && cargo upgrade --dry-run --ignore-rust-version -vv)
+    done
   else
     echo "未安装 cargo-upgrade；执行 cargo install cargo-upgrade 后再试" >&2
     exit 1
@@ -80,7 +79,9 @@ if ((audit)); then
   step "Rust 安全审计（macOS / Windows）"
   for target in macos windows; do
     echo "-- target-os $target"
-    (cd src-tauri && cargo audit --target-os "$target")
+    for dir in src-tauri src-tauri/ipc-types src-tauri/installer-win; do
+      (cd "$dir" && cargo audit --target-os "$target")
+    done
   done
 fi
 

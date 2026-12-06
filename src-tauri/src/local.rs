@@ -321,7 +321,7 @@ impl LocalPlayer {
                 let _ = tokio::fs::remove_dir_all(&dir).await;
                 return Err(AppError::User("应用正在退出".into()));
             }
-            if dir.join("index.m3u8").is_file() {
+            if crate::stream::playlist_has_media(&dir).await {
                 break;
             }
             if let Ok(Some(status)) = child.try_wait() {
@@ -629,7 +629,7 @@ fn spawn_window(
         .arg("-hls_playlist_type")
         .arg(if autorotate { "event" } else { "vod" })
         .arg("-hls_flags")
-        .arg("independent_segments")
+        .arg("independent_segments+temp_file")
         .arg("-hls_segment_filename")
         .arg(dir.join("seg_%05d.ts"))
         .arg(dir.join("index.m3u8"))
