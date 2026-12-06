@@ -936,7 +936,7 @@ impl Recorder {
         broker: &StreamBroker,
         room: &RoomRecord,
     ) -> Result<RecordingInfo, AppError> {
-        self.start_inner(app, broker, room, false, true).await
+        self.start_inner(app, broker, room, false, true, None).await
     }
 
     /// 监控专用入口：拿锁后复查房间是否刚被移除或暂停（R3）。
@@ -954,7 +954,7 @@ impl Recorder {
         if self.in_start_cooldown(&room.id) {
             return Err(AppError::User("连续开录失败，已暂停自动重试 5 分钟".into()));
         }
-        let result = self.start_inner(app, broker, room, true, true).await;
+        let result = self.start_inner(app, broker, room, true, true, None).await;
         match &result {
             Ok(_) => self.clear_start_failure(&room.id),
             Err(err) if start_failure_is_counted(err) => self.note_start_failure(&room.id),
@@ -1023,6 +1023,7 @@ impl Recorder {
         room: &RoomRecord,
         recheck: bool,
         notify_started: bool,
+        handoff: Option<&str>,
     ) -> Result<RecordingInfo, AppError> {
         // 先拿房间级开录锁，再复查状态；否则并发调用会各自拉起一个 ffmpeg 写同一个文件。
         let gate = self.room_start_gate(&room.id);
@@ -1045,7 +1046,7 @@ impl Recorder {
             tracing::debug!(room_id = %room.id, "拒绝开录：上一场仍在收尾");
             return Err(AppError::User("上一场正在收尾".into()));
         }
-        if self.db.room_has_unclosed_recording(&room.id)? {
+        if self.db.room_has_unclosed_recording(&room.id, handoff)? {
             return Err(AppError::User(
                 "上一场录制尚未确认退出，请恢复录像目录后重新启动".into(),
             ));
@@ -1428,7 +1429,7 @@ impl Recorder {
                 }
             }
             self.broadcast_room(app, &room.id);
-            self.spawn_watcher(app.clone(), room.id.clone());
+            self.spawn_watcher(app.clone(), room.id.clone(), recording.session_id.clone());
             return Ok(recording);
         }
 
@@ -1493,7 +1494,7 @@ impl Recorder {
                 "平台没有所选源流格式，已按可用格式开录"
             );
         }
-        self.spawn_watcher(app.clone(), room.id.clone());
+        self.spawn_watcher(app.clone(), room.id.clone(), recording.session_id.clone());
         Ok(recording)
     }
 
@@ -1649,7 +1650,7 @@ impl Recorder {
         }
     }
 
-    fn spawn_watcher(self: &Arc<Self>, app: AppHandle, room_id: String) {
+    fn spawn_watcher(self: &Arc<Self>, app: AppHandle, room_id: String, session_id: String) {
         let recorder = Arc::downgrade(self);
         tokio::spawn(async move {
             loop {
@@ -1657,7 +1658,10 @@ impl Recorder {
                 let Some(rec) = recorder.upgrade() else {
                     return;
                 };
-                if !rec.is_recording(&room_id) {
+                if rec
+                    .active(&room_id)
+                    .is_none_or(|active| active.session_id != session_id)
+                {
                     return;
                 }
                 // 升级会主动停掉旧 ffmpeg；这段窗口的退出是预期行为，
@@ -2441,7 +2445,17 @@ impl Recorder {
         let Some(old) = old else {
             return false;
         };
-        match self.start_inner(app, broker, &room, false, false).await {
+        match self
+            .start_inner(
+                app,
+                broker,
+                &room,
+                false,
+                false,
+                Some(&old.recording.session_id),
+            )
+            .await
+        {
             Ok(new) => {
                 let _ = self.db.set_session_group(
                     &old.recording.session_id,
@@ -2666,10 +2680,11 @@ impl Recorder {
         stop_reason: Option<String>,
         confirmed_end: bool,
     ) {
-        let finalizing_guard = FinalizeGuard {
-            recorder: self,
-            room_id: room_id.to_string(),
-        };
+        let finalizing_guard =
+            (stop_reason.as_deref() != Some("quality_upgrade")).then(|| FinalizeGuard {
+                recorder: self,
+                room_id: room_id.to_string(),
+            });
 
         let elapsed = active.started.elapsed();
         // 收尾产物：分片 → 源封装母带 → 后处理派生文件；合并失败退化为 .ts。
@@ -3997,6 +4012,14 @@ fn part_epoch(part: &Path) -> i64 {
 
 /// 按已落分片规划片段。标题变化映射到分片结束时刻，时长/大小按分片累计；
 /// 边界只落在分片之间，所以不会打断正在写入的 ffmpeg。
+fn empty_attempt_without_media(source: &Path) -> bool {
+    let empty_source = match std::fs::symlink_metadata(source) {
+        Ok(meta) => meta.is_file() && meta.len() == 0,
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    };
+    empty_source && segment::confirmed_no_parts(source)
+}
+
 fn clip_plans(active: &Active) -> Vec<ClipPlan> {
     let source = PathBuf::from(&active.recording.file_path);
     let parts = segment::collect_parts(&source);
@@ -4009,6 +4032,9 @@ fn clip_plans(active: &Active) -> Vec<ClipPlan> {
         })
         .collect();
     if metas.is_empty() {
+        if empty_attempt_without_media(&source) {
+            return Vec::new();
+        }
         return vec![ClipPlan {
             start: 0,
             end: None,
@@ -4414,7 +4440,29 @@ async fn recover_split_manifest(
     if manifest.session_id != session_id || manifest.clips.is_empty() {
         return None;
     }
-    if manifest.completed {
+    // Old versions persisted a recoverable-looking receipt for an empty recording.
+    // Require the terminal DB row, the exact single-output receipt and a readable directory.
+    let empty_legacy = manifest.clips.as_slice().first().is_some_and(|clip| {
+        manifest.clips.len() == 1
+            && clip.id == session_id
+            && clip.start == 0
+            && clip.end.is_none()
+            && clip.final_path.is_none()
+            && clip.path == manifest.source
+            && clip.output == manifest.source
+            && manifest_path(Path::new(&manifest.source)) == file
+            && db
+                .get_session(session_id)
+                .ok()
+                .flatten()
+                .is_some_and(|row| {
+                    row.status == "failed"
+                        && row.file_size == 0
+                        && row.file_path.as_deref() == Some(&manifest.source)
+                })
+            && empty_attempt_without_media(Path::new(&manifest.source))
+    });
+    if manifest.completed || empty_legacy {
         if let Err(err) = complete_split_manifest(db, file, &mut manifest) {
             tracing::warn!(%err, "完成清单清理失败");
         }
@@ -5206,6 +5254,20 @@ mod recovery_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn empty_attempt_requires_accessible_directory_and_no_media() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("r.flv");
+        assert!(super::empty_attempt_without_media(&source));
+        std::fs::write(&source, []).unwrap();
+        assert!(super::empty_attempt_without_media(&source));
+        std::fs::write(super::segment::part_name(&source, 0), b"recover").unwrap();
+        assert!(!super::empty_attempt_without_media(&source));
+        assert!(!super::empty_attempt_without_media(
+            &root.path().join("offline/r.flv")
+        ));
+    }
+
     use super::*;
 
     #[test]

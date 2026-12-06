@@ -858,8 +858,7 @@ async fn run_batch_check(
                     // 抖音关注页只返回在播房间：上一轮离线、这一轮仍没返回，
                     // 且整批没有不可解析项，就可以直接保持离线，不必再打两个单房请求。
                     // 上一轮在播则必须单房确认，避免批量漏项把正在录的直播误停。
-                    None if keep_douyin_offline(&room, unresolved) => {
-                        clear_batch_missing(&missing_streaks, &room.id);
+                    None if keep_douyin_offline(&room, unresolved, &missing_streaks) => {
                         let info = Arc::new(offline_room_info(&room));
                         let outcome =
                             check_room_info_deferred(&app, &db, &broker, &recorder, &room, info)
@@ -876,7 +875,11 @@ async fn run_batch_check(
                         } else {
                             room.platform_uid.as_deref().unwrap_or_default()
                         };
-                        let misses = note_batch_missing(&db, platform, &room, &missing_streaks);
+                        let misses = if platform == "douyin" {
+                            0
+                        } else {
+                            note_batch_missing(&db, platform, &room, &missing_streaks)
+                        };
                         tracing::debug!(
                             target: "hivecast_lib::monitor",
                             room = %room.host_name,
@@ -1071,8 +1074,22 @@ fn note_batch_missing(
 ///
 /// 三个条件缺一不可：确实来自关注导入、上一轮已经离线、整批没有不可解析项。
 /// 上一轮在播必须单房确认，避免批量漏项把正在录的直播误停。
-fn keep_douyin_offline(room: &hivecast_ipc::RoomRecord, unresolved: usize) -> bool {
-    room.platform == "douyin" && room.batch_follow && !room.is_live && unresolved == 0
+fn keep_douyin_offline(
+    room: &hivecast_ipc::RoomRecord,
+    unresolved: usize,
+    streaks: &Mutex<HashMap<String, u32>>,
+) -> bool {
+    if room.platform != "douyin" || !room.batch_follow || room.is_live || unresolved > 0 {
+        return false;
+    }
+    let mut guard = streaks.lock().unwrap_or_else(|e| e.into_inner());
+    let misses = guard.entry(room.id.clone()).or_default();
+    *misses += 1;
+    if *misses >= 3 {
+        guard.remove(&room.id);
+        return false;
+    }
+    true
 }
 
 /// 抖音批量没返回、且上一轮已经离线的关注房：合成一条离线状态。
@@ -1677,19 +1694,22 @@ mod tests {
 
         // 上一轮已离线、整批无不可解析项：这是正常的「没开播」，不再单查。
         room.is_live = false;
-        assert!(keep_douyin_offline(&room, 0));
+        let streaks = Mutex::new(HashMap::new());
+        assert!(keep_douyin_offline(&room, 0, &streaks));
+        assert!(keep_douyin_offline(&room, 0, &streaks));
+        assert!(!keep_douyin_offline(&room, 0, &streaks));
 
         // 上一轮在播：批量漏项不能直接判离线，必须单房确认。
         room.is_live = true;
-        assert!(!keep_douyin_offline(&room, 0));
+        assert!(!keep_douyin_offline(&room, 0, &streaks));
 
         // 有 rawdata 解析失败：缺失可能只是接口异常，全部回退单房。
         room.is_live = false;
-        assert!(!keep_douyin_offline(&room, 1));
+        assert!(!keep_douyin_offline(&room, 1, &streaks));
 
         // 手动添加的抖音房根本不在关注列表，不能拿批量缺失当离线。
         room.batch_follow = false;
-        assert!(!keep_douyin_offline(&room, 0));
+        assert!(!keep_douyin_offline(&room, 0, &streaks));
     }
 
     #[test]

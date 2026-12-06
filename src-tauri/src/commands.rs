@@ -3493,7 +3493,11 @@ mod tests {
             let pending = crate::recorder::reap_orphans(&db).unwrap();
             assert!(pending.contains("r") && pending.contains("clip"));
             assert_eq!(db.close_orphan_sessions(&pending).unwrap(), 0);
-            assert!(db.room_has_unclosed_recording("room").unwrap());
+            assert!(db.room_has_unclosed_recording("room", None).unwrap());
+            assert!(db
+                .room_has_unclosed_recording("room", Some("other"))
+                .unwrap());
+            assert!(!db.room_has_unclosed_recording("room", Some("r")).unwrap());
             assert_eq!(crate::retention::enforce_from_settings(&db).deleted, 0);
             assert_eq!(crate::recorder::recover_parts(&db, &pending).await, (0, 0));
             assert!(marker.exists() && file.exists() && part.exists());
@@ -3502,7 +3506,7 @@ mod tests {
         let pending = crate::recorder::reap_orphans(&db).unwrap();
         assert!(pending.is_empty());
         assert_eq!(db.close_orphan_sessions(&pending).unwrap(), 1);
-        assert!(!db.room_has_unclosed_recording("room").unwrap());
+        assert!(!db.room_has_unclosed_recording("room", None).unwrap());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -5169,21 +5173,29 @@ fn reveal_in_file_manager(path: &std::path::Path) -> Result<(), AppError> {
 
 /// 任务中心全链路快照：把录制、收尾、后处理、历史场次聚合成 Run。
 #[tauri::command]
-pub fn task_center(
+pub async fn task_center(
     state: State<'_, AppState>,
     history: Option<usize>,
 ) -> Result<TaskCenter, AppError> {
     // 运行期安装/切换 ffmpeg 后，任务中心的告警要立刻消失，不能等重启。
-    let ffmpeg_path = crate::ffmpeg::path_string();
-    crate::task_center::build(
-        &state.db,
-        &state.recorder,
-        &state.jobs,
-        &state.monitor_status,
-        ffmpeg_path.as_deref(),
-        &state.media_root,
-        history.unwrap_or(100),
-    )
+    let db = state.db.clone();
+    let recorder = state.recorder.clone();
+    let jobs = state.jobs.clone();
+    let monitor_status = state.monitor_status.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let ffmpeg_path = crate::ffmpeg::path_string();
+        crate::task_center::build(
+            &db,
+            &recorder,
+            &jobs,
+            &monitor_status,
+            ffmpeg_path.as_deref(),
+            &recorder.media_root(),
+            history.unwrap_or(100),
+        )
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
 /// 任务中心详情的时间线：只读当前 Run，避免首屏把上千场事件全部拉进内存。

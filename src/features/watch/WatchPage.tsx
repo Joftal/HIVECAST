@@ -49,6 +49,7 @@ import {
   type ViewSlotInfo,
 } from "../../lib/ipc";
 import { lineText, qualityText, unavailableQualityHint } from "../../lib/platformText";
+import { applyRoomOpen } from "./split";
 import { runViewTransition, saveWatchLayout, whenViewsIdle, whenWatchLayoutSaved } from "../../lib/viewLifecycle";
 import { useWatchPrefs } from "../../lib/watchPrefs";
 import { patchRoomView } from "../monitor/roomViewPatch";
@@ -92,7 +93,13 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
 
   // 分屏：树管版式与比例，order 管「第几格放哪个房间」。order 与后端 slot 解耦。
   const [tree, setTree] = useState<SplitNode>(() => buildTree(1));
-  const [order, setOrder] = useState<(string | null)[]>([]);
+  const [order, renderOrder] = useState<(string | null)[]>([]);
+  const orderRef = useRef(order);
+  const setOrder = useCallback((update: typeof order | ((current: typeof order) => typeof order)) => {
+    const next = typeof update === "function" ? update(orderRef.current) : update;
+    orderRef.current = next;
+    renderOrder(next);
+  }, []);
 
 
   const [panelOpen, setPanelOpen] = useState(false);
@@ -361,49 +368,29 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
     // 选完候选后放置器要立刻收掉：候选行随即从列表里消失，pointerleave 不会再来。
     window.clearTimeout(pickerTimer.current);
     setPicker(null);
-    if (replaceAt !== undefined) {
-      const previous = order[replaceAt];
-      if (previous === roomId) return;
-      // 目标房间已经在别的格子里：只交换两个格子的位置，后端一根管道都不用动。
-      const existing = order.indexOf(roomId);
-      if (existing >= 0) {
-        setOrder((prev) => {
-          const next = [...prev];
-          [next[replaceAt], next[existing]] = [next[existing], next[replaceAt]];
-          return next;
-        });
-        return;
-      }
-    } else {
-      if (order.includes(roomId)) return;
-      if (count >= MAX_SLOTS) {
-        notify.warning(t("watch.slotsFull"));
-        return;
-      }
-    }
-
+    const previous = replaceAt === undefined ? undefined : orderRef.current[replaceAt];
     setBusy(true);
     try {
-      if (replaceAt !== undefined) {
-        const previous = order[replaceAt];
-        const session = previous ? sessions.find((item) => item.roomId === previous) : undefined;
-        // 先换格子里的房间，再让后端原子替换：事件回来时顺序已经就位，不会闪一下占位。
-        setOrder((prev) => prev.map((id, index) => (index === replaceAt ? roomId : id)));
-        try {
-          if (session) await viewReplace(session.slot, roomId);
-          else await viewOpen(roomId);
-        } catch (err) {
-          setOrder((prev) => prev.map((id, index) => (index === replaceAt ? previous ?? id : id)));
-          throw err;
+      await runViewTransition(async () => {
+        const current = orderRef.current;
+        const target = replaceAt === undefined ? -1 : previous ? current.indexOf(previous) : replaceAt;
+        if (replaceAt !== undefined && (target < 0 || current[target] !== previous)) return;
+        if (previous === roomId) return;
+        const existing = current.indexOf(roomId);
+        if (existing >= 0) {
+          if (replaceAt !== undefined) swapCells(target, existing);
+          return;
         }
-      } else {
-        await viewOpen(roomId);
-        const next = order.includes(roomId) ? order : [...order, roomId];
-        setOrder(next);
-        // 同一帧把树补齐，避免多出一格空白再被 effect 补上。
-        if (leafCount(tree) !== next.length) setTree(buildTree(next.length));
-      }
-      await load();
+        if (replaceAt === undefined && current.length >= MAX_SLOTS) {
+          notify.warning(t("watch.slotsFull"));
+          return;
+        }
+        const session = previous ? (await viewSlots()).find((item) => item.roomId === previous) : undefined;
+        if (session) await viewReplace(session.slot, roomId);
+        else await viewOpen(roomId);
+        setOrder((latest) => applyRoomOpen(latest, roomId, previous, target));
+        await load();
+      });
     } catch (err) {
       notify.error(err);
     } finally {
@@ -419,21 +406,15 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
 
   async function closeSlot(slot: number) {
     const roomId = sessions.find((session) => session.slot === slot)?.roomId;
-    if (!roomId) {
-      await viewClose(slot).catch((err) => notify.error(err));
-      await load();
-      return;
-    }
-    // 同样先摘格子：关流事件回来时格子已经收掉，不会出现空占位。
-    const next = order.filter((id) => id !== roomId);
-    setOrder(next);
-    if (next.length === 0) setTree(buildTree(1));
-    else if (leafCount(tree) !== next.length) setTree(buildTree(next.length));
+    if (!roomId) return;
     try {
-      await viewClose(slot);
-      await load();
+      await runViewTransition(async () => {
+        const session = (await viewSlots()).find((item) => item.roomId === roomId);
+        if (session) await viewClose(session.slot);
+        setOrder((latest) => latest.filter((id) => id !== roomId));
+        await load();
+      });
     } catch (err) {
-      setOrder(order);
       notify.error(err);
     }
   }

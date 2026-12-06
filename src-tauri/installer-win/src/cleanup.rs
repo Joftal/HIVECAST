@@ -61,7 +61,7 @@ pub fn product_db(dir: &Path) -> Option<Connection> {
     Some(db)
 }
 
-fn protected_paths(db: &Connection) -> rusqlite::Result<Vec<PathBuf>> {
+fn protected_paths(db: &Connection) -> rusqlite::Result<Option<Vec<PathBuf>>> {
     let mut query = "SELECT value FROM app_setting WHERE key='media.root'".to_owned();
     // Older databases can be uninstalled before the upgraded app has run its migration.
     for (table, column) in [
@@ -88,12 +88,12 @@ fn protected_paths(db: &Connection) -> rusqlite::Result<Vec<PathBuf>> {
         if let Some(value) = row?.filter(|value| !value.is_empty()) {
             let path = PathBuf::from(value);
             if !path.is_absolute() {
-                return Err(rusqlite::Error::InvalidPath(path));
+                return Ok(None);
             }
             paths.push(path.canonicalize().unwrap_or(path));
         }
     }
-    Ok(paths)
+    Ok(Some(paths))
 }
 
 fn remove_empty(dir: &Path) -> io::Result<()> {
@@ -267,7 +267,8 @@ pub fn clean(root: &Path, purge: bool) -> Result<(), String> {
         .as_ref()
         .map(protected_paths)
         .transpose()
-        .map_err(|e| format!("无法核对录像位置：{e}"))?;
+        .map_err(|e| format!("无法核对录像位置：{e}"))?
+        .flatten();
     if let (Some(list), Some(media)) = (&mut protected, std::env::var_os("HIVECAST_MEDIA_DIR")) {
         let path = PathBuf::from(media);
         list.push(path.canonicalize().unwrap_or(path));
@@ -326,7 +327,9 @@ mod tests {
         )
         .unwrap();
         drop(db);
-        let paths = protected_paths(&product_db(&dir).unwrap()).unwrap();
+        let paths = protected_paths(&product_db(&dir).unwrap())
+            .unwrap()
+            .unwrap();
         fs::write(
             root.path().join("webview").join(WEBVIEW_MARKER),
             WEBVIEW_MARKER_CONTENT,
@@ -359,6 +362,23 @@ mod tests {
         fs::write(webview.join(WEBVIEW_MARKER), WEBVIEW_MARKER_CONTENT).unwrap();
         clean_runtime(root.path(), Some(&[])).unwrap();
         assert!(!webview.exists());
+    }
+
+    #[test]
+    fn relative_legacy_path_preserves_unverified_runtime_and_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("data");
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("hivecast.db");
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch("CREATE TABLE app_setting(key TEXT,value TEXT); CREATE TABLE room(room_key TEXT); CREATE TABLE credential(platform TEXT); CREATE TABLE record_session(file_path TEXT); INSERT INTO record_session VALUES('old/clip.mp4')").unwrap();
+        drop(db);
+        let logs = root.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let log = logs.join("hivecast-2026-12-06.log");
+        fs::write(&log, b"keep").unwrap();
+        clean(root.path(), true).unwrap();
+        assert!(file.is_file() && log.is_file());
     }
 
     #[test]

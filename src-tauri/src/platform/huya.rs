@@ -430,6 +430,16 @@ fn hevc_bitrate_for_qn(qn: u32) -> Option<u32> {
 
 /// 按期望 qn 从 vMultiStreamInfo 里挑最接近的一档。
 /// HEVC 专用 qn 精确取对应码率；其余 qn 只取 H.264，保证兼容性。
+fn hevc_qn(bitrate: u32) -> u32 {
+    match bitrate {
+        20_100.. => 30_000,
+        20_000.. => 20_000,
+        14_100.. => 15_100,
+        14_000.. => 15_000,
+        _ => qn_for_bitrate(bitrate),
+    }
+}
+
 fn pick_quality(stream: &Value, qn: u32, cap_qn: u32) -> Quality {
     // 已保存的 4K 偏好在账号/房间不满足时自动回落，不能让录制继续撞 4K。
     let qn = if qn == 0 { qn } else { qn.min(cap_qn) };
@@ -446,7 +456,8 @@ fn pick_quality(stream: &Value, qn: u32, cap_qn: u32) -> Quality {
                         .unwrap_or("")
                         .to_string();
                     let codec_type = item.get("iCodecType").and_then(Value::as_i64).unwrap_or(0);
-                    (!name.is_empty()).then_some((bitrate, name, codec_type))
+                    let allowed = codec_type == 0 || hevc_qn(bitrate) <= cap_qn;
+                    (allowed && !name.is_empty()).then_some((bitrate, name, codec_type))
                 })
                 .collect()
         })
@@ -474,7 +485,7 @@ fn pick_quality(stream: &Value, qn: u32, cap_qn: u32) -> Quality {
             return Quality {
                 bitrate: *bitrate,
                 name: name.clone(),
-                qn,
+                qn: hevc_qn(*bitrate),
                 codec: Codec::H265,
             };
         }
@@ -499,7 +510,11 @@ fn pick_quality(stream: &Value, qn: u32, cap_qn: u32) -> Quality {
         Some((bitrate, name, codec_type)) => Quality {
             bitrate: *bitrate,
             name: name.clone(),
-            qn: qn_for_bitrate(*bitrate),
+            qn: if *codec_type == 0 {
+                qn_for_bitrate(*bitrate)
+            } else {
+                hevc_qn(*bitrate)
+            },
             codec: if *codec_type == 0 {
                 Codec::H264
             } else {
@@ -968,6 +983,15 @@ mod tests {
         );
         // 没有 vMultiStreamInfo 时退回原画。
         assert_eq!(pick_quality(&serde_json::json!({}), 250, 30_000).bitrate, 0);
+    }
+
+    #[test]
+    fn capped_hevc_without_exact_target_uses_allowed_fallback() {
+        let stream = serde_json::json!({"vMultiStreamInfo":[
+            {"iBitRate": 20000, "iCodecType":1, "sDisplayName":"4K"},
+            {"iBitRate": 14000, "iCodecType":1, "sDisplayName":"2K"}]});
+        let quality = pick_quality(&stream, 20000, 15100);
+        assert_eq!((quality.bitrate, quality.qn), (14000, 15000));
     }
 
     #[test]

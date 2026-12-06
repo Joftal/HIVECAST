@@ -272,3 +272,13 @@ function sanitizeTree(node: SplitNode): SplitNode {
 export function serializeLayout(count: number, tree: SplitNode, rooms: (string | null)[]): string {
   return JSON.stringify({ version: 1, count, tree, rooms: rooms.slice(0, count) });
 }
+
+/** Apply a completed backend command to the layout that exists when it finishes. */
+export function applyRoomOpen(
+  rooms: (string | null)[], room: string, previous: string | null | undefined, target: number,
+): (string | null)[] {
+  if (rooms.includes(room)) return rooms;
+  const index = previous ? rooms.indexOf(previous) : target;
+  if (index < 0 || index >= rooms.length || rooms[index] !== previous) return [...rooms, room];
+  return rooms.map((id, i) => i === index ? room : id);
+}

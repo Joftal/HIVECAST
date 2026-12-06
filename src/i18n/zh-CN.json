@@ -1086,6 +1086,8 @@
     "dragHint": "拖动格子标题到另一格即可交换位置，拖动分割线可调大小",
     "remove": "移出观看",
     "stage": {
+      "starting": "正在起播…",
+      "offline": "未开播",
       "empty": "等待画面"
     },
     "panel": {

@@ -213,6 +213,10 @@ pub(crate) fn path_entry_exists(path: &Path) -> std::io::Result<bool> {
 }
 
 pub(crate) fn recording_stem_in_use(path: &Path) -> std::io::Result<bool> {
+    stem_in_use_except(path, None)
+}
+
+pub(crate) fn stem_in_use_except(path: &Path, except: Option<&Path>) -> std::io::Result<bool> {
     for ext in [
         "flv",
         "mp4",
@@ -229,7 +233,8 @@ pub(crate) fn recording_stem_in_use(path: &Path) -> std::io::Result<bool> {
         "split.json",
         "ffmpeg.pid",
     ] {
-        if path_entry_exists(&path.with_extension(ext))? {
+        let sibling = path.with_extension(ext);
+        if Some(sibling.as_path()) != except && path_entry_exists(&sibling)? {
             return Ok(true);
         }
     }
@@ -245,7 +250,8 @@ pub(crate) fn recording_stem_in_use(path: &Path) -> std::io::Result<bool> {
         let Some(ext) = entry.extension().and_then(|s| s.to_str()) else {
             continue;
         };
-        if ext.len() <= 8
+        if Some(entry.as_path()) != except
+            && ext.len() <= 8
             && ext.bytes().all(|b| b.is_ascii_alphanumeric())
             && entry
                 .file_stem()

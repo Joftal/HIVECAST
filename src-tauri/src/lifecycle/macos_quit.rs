@@ -45,8 +45,52 @@ extern "C-unwind" fn should_terminate(
     let Some(handle) = super::EXIT_HANDLE.get() else {
         return NSApplicationTerminateReply::TerminateNow;
     };
-    // quit_now 收尾后通过 Tauri 的消息退出事件循环。AppKit 的这次请求
-    // 先取消，保留录制和 WebView，让用户在原窗口决定是否退出。
-    super::on_quit_requested(handle);
-    NSApplicationTerminateReply::TerminateCancel
+    use std::sync::atomic::Ordering;
+    use tauri::Manager;
+
+    if super::force_quit() {
+        return NSApplicationTerminateReply::TerminateNow;
+    }
+    let tasks = super::active_tasks(&handle.state::<crate::state::AppState>());
+    if native_reply(tasks.len()) == NSApplicationTerminateReply::TerminateCancel {
+        super::warn_before_quit(handle, &tasks);
+        return NSApplicationTerminateReply::TerminateCancel;
+    }
+    if !super::EXIT_STARTED.swap(true, Ordering::SeqCst) {
+        super::QUITTING.store(true, Ordering::SeqCst);
+        crate::window_state::flush_now(handle);
+        tauri::async_runtime::spawn(async move {
+            crate::drain_app_tasks(handle).await;
+            super::FORCE_QUIT.store(true, Ordering::SeqCst);
+            if let Err(err) = handle.run_on_main_thread(|| {
+                let main = MainThreadMarker::new().expect("AppKit 主线程");
+                NSApplication::sharedApplication(main).replyToApplicationShouldTerminate(true);
+            }) {
+                tracing::error!(%err, "回复系统退出请求失败");
+                handle.exit(0);
+            }
+        });
+    }
+    native_reply(tasks.len())
+}
+
+fn native_reply(tasks: usize) -> NSApplicationTerminateReply {
+    if tasks == 0 {
+        NSApplicationTerminateReply::TerminateLater
+    } else {
+        NSApplicationTerminateReply::TerminateCancel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn idle_requests_wait_for_drain_and_busy_requests_cancel() {
+        assert_eq!(native_reply(0), NSApplicationTerminateReply::TerminateLater);
+        assert_eq!(
+            native_reply(1),
+            NSApplicationTerminateReply::TerminateCancel
+        );
+    }
 }

@@ -1910,8 +1910,30 @@ impl Db {
 
     // ---- 崩溃恢复与保留策略（M7.1） ----
 
-    pub fn room_has_unclosed_recording(&self, room_id: &str) -> Result<bool, AppError> {
-        self.lock().query_row("SELECT EXISTS(SELECT 1 FROM record_session WHERE room_id=?1 AND status='recording')", [room_id], |row| row.get(0)).map_err(db_err)
+    pub(crate) fn other_session_owns_stem(&self, id: &str, path: &Path) -> Result<bool, AppError> {
+        let mut prefix = path.with_extension("").to_string_lossy().into_owned();
+        prefix.push('.');
+        self.lock()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM (
+              SELECT id, file_path AS path FROM record_session UNION ALL
+              SELECT id, source_path FROM record_session UNION ALL
+              SELECT id, danmaku_path FROM record_session UNION ALL
+              SELECT id, burn_path FROM record_session UNION ALL
+              SELECT session_id, path FROM media_file
+            ) WHERE id <> ?1 AND substr(path,1,length(?2)) = ?2 COLLATE NOCASE)",
+                params![id, prefix],
+                |row| row.get(0),
+            )
+            .map_err(db_err)
+    }
+
+    pub fn room_has_unclosed_recording(
+        &self,
+        room_id: &str,
+        handoff: Option<&str>,
+    ) -> Result<bool, AppError> {
+        self.lock().query_row("SELECT EXISTS(SELECT 1 FROM record_session WHERE room_id=?1 AND status='recording' AND id IS NOT ?2)", params![room_id,handoff], |row| row.get(0)).map_err(db_err)
     }
 
     /// 上次没收尾的会话：启动时据此把遗留分片合成 mp4。

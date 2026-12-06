@@ -1,5 +1,5 @@
 // CI 用：确保中英两套文案 key 完全一致，避免出现只翻译一半的界面。
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -32,5 +32,39 @@ for (const code of locales) {
   }
 }
 
+// TypeScript AST avoids treating comments, unrelated strings and dynamic keys as translations.
+const { parseSync } = await import("vite");
+function scan(directory) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const file = join(directory, entry.name);
+    if (entry.isDirectory()) { scan(file); continue; }
+    if (!/\.tsx?$/.test(entry.name)) continue;
+    const { program, errors } = parseSync(file, readFileSync(file, "utf8"));
+    if (errors.length) throw new Error(file + " could not be parsed");
+    function check(argument) {
+      if (argument?.type === "ConditionalExpression") {
+        check(argument.consequent);
+        check(argument.alternate);
+      } else if (argument?.type === "Literal" && typeof argument.value === "string") {
+        for (const code of locales) {
+          if (!sets[code].has(argument.value)) {
+            console.error(file, code, "missing", argument.value);
+            failed = true;
+          }
+        }
+      }
+    }
+    function visit(node) {
+      if (!node || typeof node !== "object") return;
+      if (node.type === "CallExpression" && (node.callee.name === "t" ||
+          (node.callee.object?.name === "i18n" && node.callee.property?.name === "t"))) {
+        check(node.arguments[0]);
+      }
+      for (const child of Object.values(node)) visit(child);
+    }
+    visit(program);
+  }
+}
+scan(join(here, "../src"));
 if (failed) process.exit(1);
 console.log("i18n ok: " + sets[locales[0]].size + " keys");

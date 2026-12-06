@@ -320,7 +320,28 @@ fn filter_supported(path: &Path, deadline: Instant) -> bool {
 
 /// 供前端展示的绝对路径。
 pub fn path_string() -> Option<String> {
-    resolve().map(|path| path.display().to_string())
+    static DISPLAY: std::sync::Mutex<Option<(u64, Option<String>)>> = std::sync::Mutex::new(None);
+    let mut cached = DISPLAY.lock().unwrap_or_else(|e| e.into_inner());
+    display_path_for(
+        &mut cached,
+        CONFIG_GENERATION.load(Ordering::SeqCst),
+        || resolve().map(|path| path.display().to_string()),
+    )
+}
+
+fn display_path_for(
+    cached: &mut Option<(u64, Option<String>)>,
+    generation: u64,
+    probe: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if let Some((previous, value)) = cached.as_ref() {
+        if *previous == generation {
+            return value.clone();
+        }
+    }
+    let value = probe();
+    *cached = Some((generation, value.clone()));
+    value
 }
 
 /// 设置页的状态行：当前实际路径、来源、版本，以及用户配置的原始路径。
@@ -505,6 +526,22 @@ fn is_runnable(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn display_polling_probes_once_per_configuration() {
+        let mut cache = None;
+        assert_eq!(super::display_path_for(&mut cache, 0, || None), None);
+        for _ in 0..6 {
+            assert_eq!(
+                super::display_path_for(&mut cache, 0, || panic!("repeated probe")),
+                None
+            );
+        }
+        assert_eq!(
+            super::display_path_for(&mut cache, 1, || Some("new".into())).as_deref(),
+            Some("new")
+        );
+    }
+
     use super::*;
 
     #[test]

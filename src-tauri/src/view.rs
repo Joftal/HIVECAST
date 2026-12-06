@@ -79,6 +79,30 @@ impl SlotState {
         }
     }
 
+    fn claim_supervisor(&mut self) -> bool {
+        if self.closed || self.alive {
+            return false;
+        }
+        self.alive = true;
+        true
+    }
+
+    fn publish_failure(&mut self, generation: u64, attempts: u32, message: &str) -> bool {
+        if self.closed || self.generation != generation {
+            return false;
+        }
+        self.error = Some(message.into());
+        if attempts > MAX_RETRIES {
+            self.status = "error".into();
+            self.retry_at = None;
+            self.alive = false;
+        } else {
+            self.status = "reconnecting".into();
+            self.retry_at = Some(crate::clock::now_ms() + backoff(attempts).as_millis() as i64);
+        }
+        true
+    }
+
     fn info(&self, slot: u8, room_id: &str) -> ViewSlotInfo {
         ViewSlotInfo {
             slot,
@@ -99,12 +123,14 @@ impl SlotState {
 struct Slot {
     room: RoomRecord,
     state: Mutex<SlotState>,
+    changed: tokio::sync::Notify,
 }
 
 impl Slot {
     fn new(room: RoomRecord) -> Self {
         Self {
             state: Mutex::new(SlotState::new(room.view_qn)),
+            changed: tokio::sync::Notify::new(),
             room,
         }
     }
@@ -270,6 +296,7 @@ impl ViewManager {
             let mut state = handle.lock();
             state.closed = true;
             state.generation += 1;
+            handle.changed.notify_one();
             if let Some(child) = state.child.as_mut() {
                 send_graceful(child);
             }
@@ -300,6 +327,7 @@ impl ViewManager {
             let mut state = handle.lock();
             state.closed = true;
             state.generation += 1;
+            handle.changed.notify_one();
             if let Some(child) = state.child.as_mut() {
                 send_graceful(child);
             }
@@ -334,6 +362,7 @@ impl ViewManager {
                     return Ok(state.info(slot, &handle.room.id));
                 }
                 state.generation += 1;
+                handle.changed.notify_one();
                 state.status = "starting".into();
                 state.error = None;
                 true
@@ -341,6 +370,7 @@ impl ViewManager {
                 tracing::info!(slot, room_id = %handle.room.id, from = state.requested_qn, to = qn, "切换观看画质");
                 state.requested_qn = qn;
                 state.generation += 1;
+                handle.changed.notify_one();
                 state.status = "starting".into();
                 state.error = None;
                 !state.alive
@@ -370,6 +400,7 @@ impl ViewManager {
             tracing::info!(slot, room_id = %handle.room.id, line = ?line, "切换观看线路");
             state.preferred_line = line;
             state.generation += 1;
+            handle.changed.notify_one();
             state.status = "starting".into();
             state.error = None;
             !state.alive
@@ -393,6 +424,7 @@ impl ViewManager {
         let needs_spawn = {
             let mut state = handle.lock();
             state.generation += 1;
+            handle.changed.notify_one();
             state.error = None;
             state.status = "starting".into();
             !state.alive
@@ -440,6 +472,7 @@ impl ViewManager {
             let mut state = handle.lock();
             state.closed = true;
             state.generation += 1;
+            handle.changed.notify_one();
             if let Some(child) = state.child.as_mut() {
                 send_graceful(child);
             }
@@ -466,6 +499,7 @@ impl ViewManager {
             let mut state = handle.lock();
             state.closed = true;
             state.generation += 1;
+            handle.changed.notify_one();
             if let Some(child) = state.child.as_mut() {
                 send_graceful(child);
             }
@@ -540,10 +574,9 @@ impl ViewManager {
     ) {
         {
             let mut state = handle.lock();
-            if state.closed {
+            if !state.claim_supervisor() {
                 return;
             }
-            state.alive = true;
         }
         let manager = self.clone();
         let app = app.clone();
@@ -560,135 +593,73 @@ impl ViewManager {
         handle: Arc<Slot>,
         room: RoomRecord,
     ) {
-        let mut attempts: u32 = 0;
+        let mut attempts = 0;
+        let mut last_generation = None;
         loop {
-            let (closed, generation, qn, preferred) = {
-                let state = handle.lock();
+            let (generation, qn, preferred) = {
+                let mut state = handle.lock();
+                if state.closed {
+                    state.alive = false;
+                    return;
+                }
                 (
-                    state.closed,
                     state.generation,
                     state.requested_qn,
                     state.preferred_line.clone(),
                 )
             };
-            if closed {
-                break;
+            if last_generation != Some(generation) {
+                attempts = 0;
+                last_generation = Some(generation);
             }
-
-            match self
+            let outcome = self
                 .start_once(&app, &broker, &handle, &room, qn, preferred, generation)
-                .await
-            {
+                .await;
+            let failure = match outcome {
                 Ok(()) => {
                     attempts = 0;
                     match self.wait_cycle(&handle, generation).await {
-                        Cycle::Closed => {
-                            self.teardown(&handle).await;
-                            break;
-                        }
-                        Cycle::Restart => {
-                            self.teardown(&handle).await;
-                            continue;
-                        }
-                        Cycle::Exited => {
-                            let closed = handle.lock().closed;
-                            self.teardown(&handle).await;
-                            if closed {
-                                break;
-                            }
-                            attempts += 1;
-                            if attempts > MAX_RETRIES {
-                                let message = crate::i18n::text(
-                                    "转封装多次失败，已停止重连",
-                                    "Stream remuxing failed repeatedly; reconnecting has stopped.",
-                                );
-                                {
-                                    let mut state = handle.lock();
-                                    state.status = "error".into();
-                                    state.error = Some(message.into());
-                                }
-                                self.emit(&app);
-                                notify_failure(&app, &room, message);
-                                break;
-                            }
-                            tracing::warn!(
-                                slot,
-                                room_id = %room.id,
-                                attempt = attempts,
-                                max = MAX_RETRIES,
-                                "观看转封装中断，准备重连"
-                            );
-                            {
-                                let mut state = handle.lock();
-                                state.status = "reconnecting".into();
-                                state.error = Some(if crate::i18n::is_english() {
-                                    format!(
-                                        "Remuxing was interrupted; reconnecting (attempt {attempts})"
-                                    )
-                                } else {
-                                    format!("转封装中断，正在第 {attempts} 次重连")
-                                });
-                            }
-                            let wait = backoff(attempts);
-                            {
-                                let mut state = handle.lock();
-                                state.retry_at =
-                                    Some(crate::clock::now_ms() + wait.as_millis() as i64);
-                            }
-                            self.emit(&app);
-                            // 丢掉地址缓存，重连时拿一条新线路。
-                            // 别用 invalidate：它会把录制侧共享的失败退避也清掉（A5）。
-                            broker.invalidate_address(&room_ref(&room));
-                            tokio::time::sleep(wait).await;
-                            handle.lock().retry_at = None;
-                        }
+                        Cycle::Closed | Cycle::Restart => None,
+                        Cycle::Exited => Some(
+                            crate::i18n::text("观看转封装中断", "Stream remuxing was interrupted.")
+                                .to_owned(),
+                        ),
                     }
                 }
-                Err(err) => {
-                    let closed = handle.lock().closed;
-                    if closed {
-                        self.teardown(&handle).await;
-                        break;
-                    }
-                    // start_once 超时可能已经拉起 FFmpeg、注册了路由并建了缓存
-                    // 目录；重试前必须先收掉，否则每次超时都泄漏一套资源。
-                    self.teardown(&handle).await;
-                    attempts += 1;
-                    let log_message = err.to_string();
-                    let message = err.localized_message();
-                    if attempts > MAX_RETRIES {
-                        tracing::warn!(slot, room_id = %room.id, attempts, error = %log_message, "观看多次起播失败，放弃重连");
-                        {
-                            let mut state = handle.lock();
-                            state.status = "error".into();
-                            state.error = Some(message.clone());
-                        }
-                        self.emit(&app);
-                        notify_failure(&app, &room, &message);
-                        self.teardown(&handle).await;
-                        break;
-                    }
-                    tracing::warn!(slot, room_id = %room.id, attempt = attempts, max = MAX_RETRIES, error = %log_message, "观看起播失败，准备重连");
-                    {
-                        let mut state = handle.lock();
-                        state.status = "reconnecting".into();
-                        state.error = Some(message);
-                    }
-                    let wait = backoff(attempts);
-                    {
-                        let mut state = handle.lock();
-                        state.retry_at = Some(crate::clock::now_ms() + wait.as_millis() as i64);
-                    }
-                    self.emit(&app);
-                    broker.invalidate_address(&room_ref(&room));
-                    tokio::time::sleep(wait).await;
-                    handle.lock().retry_at = None;
+                Err(err) => Some(err.localized_message()),
+            };
+            self.teardown(&handle).await;
+            let Some(message) = failure else { continue };
+            attempts += 1;
+            if !handle
+                .lock()
+                .publish_failure(generation, attempts, &message)
+            {
+                continue;
+            }
+            self.emit(&app);
+            if attempts > MAX_RETRIES {
+                notify_failure(&app, &room, &message);
+                return;
+            }
+            tracing::warn!(slot, attempts, error = %message, "观看起播失败，准备重连");
+            broker.invalidate_address(&room_ref(&room));
+            let timer = tokio::time::sleep(backoff(attempts));
+            tokio::pin!(timer);
+            loop {
+                let changed = {
+                    let state = handle.lock();
+                    state.closed || state.generation != generation
+                };
+                if changed {
+                    break;
+                }
+                tokio::select! {
+                    _ = &mut timer => break,
+                    _ = handle.changed.notified() => {}
                 }
             }
         }
-
-        handle.lock().alive = false;
-        tracing::debug!(slot, "观看监督循环退出");
     }
 
     // 启动参数来自槽位与房间快照，显式传参比临时结构体更清楚。
@@ -1093,6 +1064,19 @@ mod tests {
             candidates: vec![broken],
         };
         assert!(pick_view_candidate(&[group], None).is_none());
+    }
+
+    #[test]
+    fn supervisor_claim_and_terminal_handoff_share_one_state() {
+        let mut state = SlotState::new(0);
+        assert!(state.claim_supervisor());
+        assert!(!state.claim_supervisor());
+        state.generation += 1;
+        assert!(!state.publish_failure(0, MAX_RETRIES + 1, "old"));
+        assert!(state.alive && state.retry_at.is_none() && state.error.is_none());
+        assert!(state.publish_failure(1, MAX_RETRIES + 1, "current"));
+        assert!(!state.alive);
+        assert!(state.claim_supervisor());
     }
 
     #[test]

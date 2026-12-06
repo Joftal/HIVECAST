@@ -2147,15 +2147,10 @@ pub fn trash(path: &Path) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        let script = format!(
-            "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{}','OnlyErrorDialogs','SendToRecycleBin')",
-            path.display().to_string().replace('\'', "''")
-        );
+        const RECYCLE: &str = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:HIVECAST_RECYCLE_PATH,'OnlyErrorDialogs','SendToRecycleBin')";
         let output = crate::process::background("powershell")
-            .arg("-NoProfile")
-            .arg("-NonInteractive")
-            .arg("-Command")
-            .arg(script)
+            .args(["-NoProfile", "-NonInteractive", "-Command", RECYCLE])
+            .env("HIVECAST_RECYCLE_PATH", path.as_os_str())
             .output()
             .map_err(|err| err.to_string())?;
         if output.status.success() {
@@ -2252,6 +2247,19 @@ fn move_to_target(path: &Path, target: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn recycle_treats_unicode_and_shell_punctuation_as_filename_data() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("Don’t ‘stop’; ($) # [演示].flv");
+        let sibling = root.path().join("keep.txt");
+        std::fs::write(&sibling, b"keep").unwrap();
+        std::fs::write(&file, b"fixture").unwrap();
+        super::trash(&file).unwrap();
+        assert!(!file.exists());
+        assert_eq!(std::fs::read(sibling).unwrap(), b"keep");
+    }
+
     use super::*;
 
     #[test]

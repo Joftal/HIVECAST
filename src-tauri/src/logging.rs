@@ -244,7 +244,7 @@ struct LogState {
     default_dir: PathBuf,
     inner: Mutex<WriterState>,
     dropped: AtomicU64,
-    drop_warned: Mutex<Instant>,
+    drop_warned: Mutex<Option<Instant>>,
     last_error: Mutex<Option<String>>,
     fallback: Mutex<Option<(String, String)>>,
     retention_days: AtomicU32,
@@ -256,7 +256,7 @@ impl LogState {
             default_dir,
             inner: Mutex::new(WriterState::new()),
             dropped: AtomicU64::new(0),
-            drop_warned: Mutex::new(Instant::now() - DROP_WARN_INTERVAL),
+            drop_warned: Mutex::new(None),
             last_error: Mutex::new(None),
             fallback: Mutex::new(None),
             retention_days: AtomicU32::new(DEFAULT_RETENTION_DAYS),
@@ -278,8 +278,8 @@ impl LogState {
             .drop_warned
             .lock()
             .map(|mut last| {
-                if last.elapsed() >= DROP_WARN_INTERVAL {
-                    *last = Instant::now();
+                if last.is_none_or(|at| at.elapsed() >= DROP_WARN_INTERVAL) {
+                    *last = Some(Instant::now());
                     true
                 } else {
                     false
@@ -894,6 +894,17 @@ fn cleanup_dir(dir: &Path, retention_days: u32, current: Option<&Path>) -> io::R
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn first_drop_needs_no_synthetic_past_instant() {
+        let state = super::LogState::new(std::path::PathBuf::new());
+        assert!(state.drop_warned.lock().unwrap().is_none());
+        state.note_dropped(1, "fixture");
+        let first = *state.drop_warned.lock().unwrap();
+        assert!(first.is_some());
+        state.note_dropped(1, "fixture");
+        assert_eq!(*state.drop_warned.lock().unwrap(), first);
+    }
+
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 

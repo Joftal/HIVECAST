@@ -1086,6 +1086,8 @@
     "dragHint": "Drag a cell title onto another cell to swap them; drag a divider to resize",
     "remove": "Stop watching",
     "stage": {
+      "starting": "Starting…",
+      "offline": "Offline",
       "empty": "Waiting for video"
     },
     "panel": {

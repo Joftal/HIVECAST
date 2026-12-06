@@ -334,7 +334,13 @@ pub(crate) fn owned_files(
             track.with_extension("ass"),
             crate::postprocess::danmaku_profile_path(&track),
         ]);
-        files.extend(export_ass_sidecars(&track));
+        for candidate in export_ass_sidecars(&track) {
+            if !crate::filename::stem_in_use_except(&candidate, Some(&candidate))?
+                && !db.other_session_owns_stem(&session.id, &candidate)?
+            {
+                files.push(candidate);
+            }
+        }
         files.push(track);
     }
     let mut seen = HashSet::new();
@@ -687,6 +693,10 @@ mod tests {
         assert!(files.contains(&part), "残留分片必须清理");
         assert!(files.contains(&export), "手导 ASS 副本应清理");
         assert!(files.contains(&export_two), "多份手导 ASS 副本应清理");
+        std::fs::write(export.with_extension("flv"), b"another recording").unwrap();
+        db.exec_batch_for_test(&format!("INSERT INTO record_session (id,room_id,started_at,status,source_path) VALUES ('other','r',2,'finished','{}')", export_two.with_extension("flv").display())).unwrap();
+        let protected = owned_files(&db, &session).unwrap();
+        assert!(!protected.contains(&export) && !protected.contains(&export_two));
         assert!(!files.contains(&source), "已删的源母带不应再次进入删除清单");
     }
 
