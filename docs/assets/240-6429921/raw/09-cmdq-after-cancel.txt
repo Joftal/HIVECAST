@@ -1,0 +1,9 @@
+== after cancel ==
+  PID ELAPSED COMM
+ 5792   05:50 /private/var/folders/0g/ts3ggjj159s53c2mt4wfxfvm0000gn/T/opencode/hivecast-mac-retest.240/install/HIVECAST.app/Contents/MacOS/hivecast
+6ac9261e-227f-48cd-94b1-64961527c719|recording|/private/var/folders/0g/ts3ggjj159s53c2mt4wfxfvm0000gn/T/opencode/hivecast-mac-retest.240/media/哔哩哔哩/macqa-live/哔哩哔哩-macqa-live-MACQA 录制测试-2026-12-06_11-54-29.flv
+-rw-r--r--@ 1 joftal  staff  9699328 Dec  6 11:54 /private/var/folders/0g/ts3ggjj159s53c2mt4wfxfvm0000gn/T/opencode/hivecast-mac-retest.240/media/哔哩哔哩/macqa-live/哔哩哔哩-macqa-live-MACQA 录制测试-2026-12-06_11-54-29.part0000.hivecast-ts
+6279 /opt/homebrew/bin/ffmpeg -nostdin -hide_banner -loglevel warning -y -rw_timeout 30000000 -headers Origin: https://live.bilibili.com
+Referer: https://live.bilibili.com/
+User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36
+ -i https://d1--cn-gotcha07b.bilivideo.com/live-bvc/150216/live_474595620_47012959_2500.flv?expires=1796532869&len=0&oi=1885095830&pt=web&qn=250&trid=10004ee12982a7c6bb625bf9a48aef6b14dc&bmt=2&sigparams=cdn,expires,len,oi,pt,qn,trid,bmt&cdn=cn-gotcha07&sign=a30a63057a71d44102234a9429ee2097&site=4f952b90d97042b5fae8623e1d0891bd&free_type=0&mid=0&sche=ban&trace=32&isp=cu&rg=South&pv=Guangdong&score=1&hdr_type=0&deploy_env=prod&cid=21622781&source=puv3_onetier&pp=&info_source=cache&sk=889a4f9fb474b07cc4ab4b8b873214d4&codec=0&media_type=0&origin_bitrate=2070&sl=1&hot_cdn=0&suffix=2500&p2p_type=1&vd=bc&src=puv3&order=2 -map 0:V:0? -map 0:a:0? -c copy -f segment -segment_time 300 -segment_format mpegts -reset_timestamps 1 /private/var/folders/0g/ts3ggjj159s53c2mt4wfxfvm0000gn/T/opencode/hivecast-mac-retest.240/media/哔哩哔哩/macqa-live/哔哩哔哩-macqa-live-MACQA 录制测试-2026-12-06_11-54-29.part%04d.hivecast-ts
