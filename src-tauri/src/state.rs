@@ -222,6 +222,8 @@ impl AppState {
         let db_for_auth = db.clone();
         let app_for_auth = app.clone();
         tauri::async_runtime::spawn(async move {
+            // 留出前端挂载 app://notice 监听器的短暂缓冲窗口，避免启动首轮过期通知丢失。
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             loop {
                 crate::account::revalidate(&db_for_auth, &app_for_auth).await;
                 tokio::time::sleep(crate::account::REVALIDATE_INTERVAL).await;
@@ -252,6 +254,7 @@ impl AppState {
         let db_for_huya_check = db.clone();
         let app_for_huya_check = app.clone();
         tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             loop {
                 crate::huya_auth::revalidate(&db_for_huya_check, &app_for_huya_check).await;
                 tokio::time::sleep(std::time::Duration::from_secs(30 * 60)).await;

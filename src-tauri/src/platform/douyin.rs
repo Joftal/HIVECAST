@@ -27,45 +27,88 @@ const ENTER: &str = "https://live.douyin.com/webcast/room/web/enter/";
 /// 抖音直播接口的 aid，写死在签名里，不能改。
 const AID: &str = "6383";
 
+/// 匿名 ttwid 缓存有效期：定期刷新避免长驻进程一直复用失效或被风控的 ttwid。
+const ANON_TTWID_TTL: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
 /// 匿名访问时页面经常直接返回验证码中间页，不会下发 ttwid。
-/// 这里走字节的 union register 主动注册一个，进程内复用，避免每轮监控都注册。
-pub(crate) async fn anon_ttwid() -> Option<&'static str> {
-    // 只缓存成功结果：注册偶发失败时下一次请求还能重试，不会把进程永久锁死在匿名不可用。
-    static TTWID: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
-    TTWID
-        .get_or_try_init(|| async {
-            let body = json!({
-                "region": "cn",
-                "aid": 1768,
-                "needFid": false,
-                "service": "www.ixigua.com",
-                "migrate_info": { "ticket": "", "source": "node" },
-                "cbUrlProtocol": "https",
-                "union": true,
-            });
-            let response = http::client()
-                .post("https://ttwid.bytedance.com/ttwid/union/register/")
-                .header("User-Agent", abogus::SIGN_UA)
-                .header("Content-Type", "application/json")
-                .json(&body)
-                .send()
-                .await
-                .ok()
-                .ok_or(())?;
-            let ttwid = response
-                .headers()
-                .get_all(reqwest::header::SET_COOKIE)
-                .iter()
-                .filter_map(|value| value.to_str().ok())
-                .find_map(|text| text.split(';').next()?.strip_prefix("ttwid="))
-                .ok_or(())?
-                .to_string();
-            tracing::debug!(ttwid_len = ttwid.len(), "抖音匿名 ttwid 注册完成");
-            Ok::<String, ()>(ttwid)
-        })
+/// 这里走字节的 union register 主动注册一个，带 TTL 进程内复用，避免每轮监控都注册。
+pub(crate) async fn anon_ttwid() -> Option<String> {
+    static TTWID: std::sync::OnceLock<tokio::sync::Mutex<Option<(String, std::time::Instant)>>> =
+        std::sync::OnceLock::new();
+    let cache = TTWID.get_or_init(|| tokio::sync::Mutex::new(None));
+    let mut guard = cache.lock().await;
+    if let Some((ref value, fetched_at)) = *guard {
+        if fetched_at.elapsed() < ANON_TTWID_TTL {
+            return Some(value.clone());
+        }
+    }
+    let body = json!({
+        "region": "cn",
+        "aid": 1768,
+        "needFid": false,
+        "service": "www.ixigua.com",
+        "migrate_info": { "ticket": "", "source": "node" },
+        "cbUrlProtocol": "https",
+        "union": true,
+    });
+    let response = http::client()
+        .post("https://ttwid.bytedance.com/ttwid/union/register/")
+        .header("User-Agent", abogus::SIGN_UA)
+        .header("Content-Type", "application/json")
+        .json(&body)
+        .send()
         .await
-        .ok()
-        .map(String::as_str)
+        .ok()?;
+    let ttwid = response
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|text| text.split(';').next()?.strip_prefix("ttwid="))?
+        .trim()
+        .to_string();
+    if ttwid.is_empty() {
+        return None;
+    }
+    tracing::debug!(ttwid_len = ttwid.len(), "抖音匿名 ttwid 注册完成");
+    *guard = Some((ttwid.clone(), std::time::Instant::now()));
+    Some(ttwid)
+}
+
+/// 检查 Cookie 串里是否已含非空 `ttwid=`。
+pub(crate) fn has_non_empty_ttwid(cookie: &str) -> bool {
+    cookie.split(';').any(|pair| {
+        pair.trim()
+            .strip_prefix("ttwid=")
+            .is_some_and(|value| !value.trim().is_empty())
+    })
+}
+
+/// 无论匿名还是已登录 Cookie 缺少 `ttwid`，都自动补齐匿名 `ttwid`，避免进房/弹幕被空响应拦截。
+pub(crate) async fn ensure_ttwid_cookie(saved: &str) -> String {
+    if has_non_empty_ttwid(saved) {
+        return saved.to_string();
+    }
+    let Some(ttwid) = anon_ttwid().await else {
+        return saved.to_string();
+    };
+    let pair = format!("ttwid={ttwid}");
+    if saved.trim().is_empty() {
+        pair
+    } else {
+        credential::merge(saved, &pair)
+    }
+}
+
+/// 将 `http://` 抖音分享短链升级为 `https://`，防止明文跳转。
+fn upgrade_short_url_https(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(mut parsed) = Url::parse(trimmed) {
+        if parsed.scheme() == "http" && parsed.set_scheme("https").is_ok() {
+            return parsed.to_string();
+        }
+    }
+    trimmed.to_string()
 }
 
 pub struct DouyinAdapter;
@@ -85,10 +128,11 @@ impl DouyinAdapter {
             return Ok(room.room_key.clone());
         }
 
+        let target_url = upgrade_short_url_https(&room.canonical_url);
         let mut request = http::client()
-            .get(&room.canonical_url)
+            .get(&target_url)
             .header("User-Agent", http::USER_AGENT);
-        if let Some(cookie) = credential::cookie_for_url(&room.canonical_url) {
+        if let Some(cookie) = credential::cookie_for_url(&target_url) {
             if let Ok(value) = reqwest::header::HeaderValue::from_str(&cookie) {
                 request = request.header(reqwest::header::COOKIE, value);
             }
@@ -96,7 +140,7 @@ impl DouyinAdapter {
         let response = request
             .send()
             .await
-            .map_err(|err| PlatformError::Network(http::request_error(&room.canonical_url, err)))?;
+            .map_err(|err| PlatformError::Network(http::request_error(&target_url, err)))?;
         check_access_status(response.status().as_u16())?;
         let final_url = response.url().clone();
         let rid = redirected_web_rid(&final_url);
@@ -109,14 +153,7 @@ impl DouyinAdapter {
         // 登录态参与房间信息与画质：抖音对已登录账号会返回更高的清晰度档位。
         // Cookie 只发给 douyin.com；响应里的新 ttwid 仍要合并，避免旧 ttwid 过期。
         let saved = credential::cookie_for_url(&page_url).unwrap_or_default();
-        let base = if saved.is_empty() {
-            anon_ttwid()
-                .await
-                .map(|ttwid| format!("ttwid={ttwid}"))
-                .unwrap_or_default()
-        } else {
-            saved.clone()
-        };
+        let base = ensure_ttwid_cookie(&saved).await;
         let mut page_request = http::client()
             .get(&page_url)
             .header("User-Agent", abogus::SIGN_UA)
@@ -237,8 +274,8 @@ impl PlatformAdapter for DouyinAdapter {
         let canonical = if is_web_rid(&key) {
             format!("{HOME}/{key}")
         } else {
-            // 短链原样记下来，等 room_info / stream_groups 时再跟随跳转
-            input.trim().to_string()
+            // 短链强制规范升级为 HTTPS，避免首个跳转请求明文暴露凭据或被劫持。
+            upgrade_short_url_https(input)
         };
         Some(RoomRef {
             platform: self.id().to_string(),
@@ -251,7 +288,15 @@ impl PlatformAdapter for DouyinAdapter {
     async fn room_info(&self, room: &RoomRef) -> Result<RoomInfo, PlatformError> {
         let rid = self.real_room_key(room).await?;
         let entered = self.enter(&rid).await?;
-        let (payload, anchor, _) = unwrap_enter(entered, &rid)?;
+        let (payload, anchor, _) = match unwrap_enter(entered, &rid) {
+            Ok(parts) => parts,
+            // 30003 / data: null 代表明确未开播：返回离线 RoomInfo，
+            // 避免监控收到 Err(NotLive) 跳过下播状态流转导致房间永久卡在「直播中」。
+            Err(PlatformError::NotLive) => {
+                return Ok(offline_room_info(rid));
+            }
+            Err(err) => return Err(err),
+        };
 
         let host_name = anchor
             .as_ref()
@@ -498,6 +543,21 @@ pub(crate) async fn live_room_id(
     Ok((payload.id_str, payload.status == 2))
 }
 
+fn offline_room_info(rid: String) -> RoomInfo {
+    RoomInfo {
+        host_name: String::new(),
+        room_name: String::new(),
+        avatar_url: None,
+        cover_url: None,
+        area_name: None,
+        is_live: false,
+        started_at: None,
+        online: None,
+        stable_id: Some(rid),
+        extra: json!({}),
+    }
+}
+
 fn unwrap_enter(
     entered: EnterResponse,
     rid: &str,
@@ -728,7 +788,9 @@ fn collect_qualities(stream: &StreamUrl) -> Vec<Quality> {
                         continue;
                     }
                     let Some(main) = wrap.main else { continue };
-                    if main.flv.is_none() && main.hls.is_none() {
+                    let flv = main.flv.filter(|url| !url.trim().is_empty());
+                    let hls = main.hls.filter(|url| !url.trim().is_empty());
+                    if flv.is_none() && hls.is_none() {
                         continue;
                     }
                     let params = main
@@ -749,8 +811,8 @@ fn collect_qualities(stream: &StreamUrl) -> Vec<Quality> {
                         height,
                         fps: (params.fps > 0.0).then_some(params.fps as f32),
                         codec: parse_codec(&params.v_codec),
-                        flv: main.flv.filter(|url| !url.is_empty()),
-                        hls: main.hls.filter(|url| !url.is_empty()),
+                        flv,
+                        hls,
                     });
                 }
             }
@@ -758,11 +820,24 @@ fn collect_qualities(stream: &StreamUrl) -> Vec<Quality> {
     }
 
     if qualities.is_empty() {
-        // 老接口形态：只有按 FULL_HD1 / HD1 / SD1 分组的地址
-        let keys: Vec<String> = stream.flv_pull_url.keys().cloned().collect();
+        // 老接口形态：同时遍历 flv_pull_url 与 hls_pull_url_map，避免仅 HLS 房间被误判离线。
+        let mut keys: std::collections::BTreeSet<String> =
+            stream.flv_pull_url.keys().cloned().collect();
+        keys.extend(stream.hls_pull_url_map.keys().cloned());
         for key in keys {
-            let flv = stream.flv_pull_url.get(&key).cloned();
-            let hls = stream.hls_pull_url_map.get(&key).cloned();
+            let flv = stream
+                .flv_pull_url
+                .get(&key)
+                .cloned()
+                .filter(|url| !url.trim().is_empty());
+            let hls = stream
+                .hls_pull_url_map
+                .get(&key)
+                .cloned()
+                .filter(|url| !url.trim().is_empty());
+            if flv.is_none() && hls.is_none() {
+                continue;
+            }
             let qn = qn_for_legacy(&key);
             qualities.push(Quality {
                 name: stream
@@ -842,13 +917,15 @@ fn parse_codec(text: &str) -> Codec {
     }
 }
 
-/// 选档：qn=0 视为自动（取码率最高），否则取 qn 最接近的档位。
+/// 选档：qn=0 视为自动（按码率与清晰度等级综合取最高），否则取 qn 最接近的档位。
 fn pick_quality(qualities: &[Quality], qn: u32) -> Option<&Quality> {
     if qualities.is_empty() {
         return None;
     }
     if qn == 0 {
-        return qualities.iter().max_by_key(|quality| quality.bitrate_kbps);
+        return qualities
+            .iter()
+            .max_by_key(|quality| (quality.bitrate_kbps, quality.qn));
     }
     let mut best: Option<&Quality> = None;
     for quality in qualities {
@@ -1186,6 +1263,72 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].candidates[0].name, "蓝光 · FLV");
         assert_eq!(groups[0].name, "t5 FLV");
+    }
+
+    #[test]
+    fn short_url_upgrades_cleartext_http_to_https() {
+        let adapter = DouyinAdapter::new();
+        let short = adapter
+            .resolve("http://v.douyin.com/iAbCdEf/")
+            .expect("http 短链应自动升级为 https");
+        assert_eq!(short.canonical_url, "https://v.douyin.com/iAbCdEf/");
+        assert_eq!(
+            upgrade_short_url_https("http://v.douyin.com/abc/"),
+            "https://v.douyin.com/abc/"
+        );
+        assert_eq!(
+            upgrade_short_url_https("https://v.douyin.com/abc/"),
+            "https://v.douyin.com/abc/"
+        );
+    }
+
+    #[test]
+    fn pick_quality_auto_breaks_zero_bitrate_ties_by_qn() {
+        let stream: StreamUrl = serde_json::from_str(
+            r#"{
+              "flv_pull_url": {
+                "FULL_HD1": "https://pull-flv-t5.douyincdn.com/hd.flv",
+                "SD1": "https://pull-flv-t5.douyincdn.com/sd.flv"
+              },
+              "resolution_name": { "FULL_HD1": "蓝光", "SD1": "标清" }
+            }"#,
+        )
+        .expect("legacy");
+        let qualities = collect_qualities(&stream);
+        assert!(qualities.iter().all(|q| q.bitrate_kbps == 0));
+        let picked = pick_quality(&qualities, 0).expect("应选中最高档");
+        assert_eq!(picked.qn, 400, "0 码率并列时应优先高 qn 而非最后一项 SD1");
+    }
+
+    #[test]
+    fn collect_qualities_ignores_blank_urls_and_keeps_hls_only_legacy() {
+        let stream: StreamUrl = serde_json::from_str(
+            r#"{
+              "flv_pull_url": { "FULL_HD1": "   " },
+              "hls_pull_url_map": {
+                "FULL_HD1": "https://pull-hls-t5.douyincdn.com/hd.m3u8",
+                "SD1": ""
+              },
+              "resolution_name": { "FULL_HD1": "蓝光", "SD1": "标清" }
+            }"#,
+        )
+        .expect("hls-only legacy");
+        let qualities = collect_qualities(&stream);
+        assert_eq!(qualities.len(), 1);
+        assert_eq!(qualities[0].qn, 400);
+        assert!(qualities[0].flv.is_none());
+        assert_eq!(
+            qualities[0].hls.as_deref(),
+            Some("https://pull-hls-t5.douyincdn.com/hd.m3u8")
+        );
+    }
+
+    #[test]
+    fn has_non_empty_ttwid_checks_actual_cookie_value() {
+        assert!(has_non_empty_ttwid("sessionid=a; ttwid=1%7Cabc"));
+        assert!(!has_non_empty_ttwid("sessionid=a; ttwid="));
+        assert!(!has_non_empty_ttwid("sessionid=a; other_ttwid=123"));
+        assert!(!has_non_empty_ttwid("sessionid=a"));
     }
 
     #[test]

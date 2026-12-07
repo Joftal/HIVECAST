@@ -18,6 +18,63 @@ const GITHUB_API_RELEASES_URL: &str =
     "https://api.github.com/repos/Joftal/HIVECAST/releases?per_page=100";
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
+const MAX_API_PAGES: usize = 5;
+const MAX_FEED_BYTES: usize = 2 * 1024 * 1024;
+
+/// 仅允许指向本项目官方 GitHub Releases 页面的 https 链接；
+/// 防止第三方 CDN/镜像被篡改时把用户导流到恶意下载页。
+pub(crate) fn sanitize_release_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return RELEASES_URL.to_string();
+    };
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || !parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("github.com"))
+    {
+        return RELEASES_URL.to_string();
+    }
+    let Some(mut segments) = parsed.path_segments() else {
+        return RELEASES_URL.to_string();
+    };
+    let owner = segments.next().unwrap_or_default();
+    let repo = segments.next().unwrap_or_default();
+    let section = segments.next().unwrap_or_default();
+    let rest_safe =
+        !segments.any(|seg| seg == "." || seg == ".." || seg.to_ascii_lowercase().contains("%2e"));
+    if owner.eq_ignore_ascii_case("Joftal")
+        && repo.eq_ignore_ascii_case("HIVECAST")
+        && section.eq_ignore_ascii_case("releases")
+        && rest_safe
+    {
+        parsed.into()
+    } else {
+        RELEASES_URL.to_string()
+    }
+}
+
+async fn read_body_limited(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, String> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(format!("更新响应过大（超过 {max_bytes} 字节）"));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("更新响应过大（超过 {max_bytes} 字节）"));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|e| format!("更新响应编码无效：{e}"))
+}
 
 fn parse_version(raw: &str) -> Option<Version> {
     let tag = raw.trim();
@@ -109,7 +166,7 @@ async fn fetch_static_feed(
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
     }
-    let text = resp.text().await.map_err(|e| e.to_string())?;
+    let text = read_body_limited(resp, MAX_FEED_BYTES).await?;
     parse_static_feed(&text)
 }
 
@@ -118,7 +175,7 @@ async fn fetch_github_api_releases(
     url: &str,
 ) -> Result<Vec<ReleaseEntry>, String> {
     let mut releases = Vec::new();
-    for page in 1.. {
+    for page in 1..=MAX_API_PAGES {
         let resp = client
             .get(format!("{url}&page={page}"))
             .header(reqwest::header::ACCEPT, "application/vnd.github+json")
@@ -133,7 +190,7 @@ async fn fetch_github_api_releases(
             .get(reqwest::header::LINK)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.contains("rel=\"next\""));
-        let text = resp.text().await.map_err(|e| e.to_string())?;
+        let text = read_body_limited(resp, MAX_FEED_BYTES).await?;
         releases.extend(parse_github_api_releases(&text)?);
         if !more {
             break;
@@ -335,21 +392,13 @@ pub fn build_result(
             (
                 Some(entry.version.clone()),
                 newer,
-                if entry.url.trim().is_empty() {
-                    RELEASES_URL.to_string()
-                } else {
-                    entry.url.clone()
-                },
+                sanitize_release_url(&entry.url),
             )
         }
         (_, Some((_, entry))) => (
             Some(entry.version.clone()),
             false,
-            if entry.url.trim().is_empty() {
-                RELEASES_URL.to_string()
-            } else {
-                entry.url.clone()
-            },
+            sanitize_release_url(&entry.url),
         ),
         _ => (None, false, RELEASES_URL.to_string()),
     };
@@ -364,7 +413,14 @@ pub fn build_result(
         download_url,
         changelog_url: CHANGELOG_SITE_URL.to_string(),
         source: source.to_string(),
-        releases: releases.into_iter().take(8).collect(),
+        releases: releases
+            .into_iter()
+            .take(8)
+            .map(|mut entry| {
+                entry.url = sanitize_release_url(&entry.url);
+                entry
+            })
+            .collect(),
     }
 }
 
@@ -487,6 +543,94 @@ mod tests {
                 .as_deref(),
             Some("2.0.0")
         );
+    }
+
+    #[test]
+    fn sanitize_release_url_restricts_to_official_github_releases() {
+        assert_eq!(
+            sanitize_release_url("https://github.com/Joftal/HIVECAST/releases/tag/v0.2.0"),
+            "https://github.com/Joftal/HIVECAST/releases/tag/v0.2.0"
+        );
+        for bad in [
+            "",
+            "http://github.com/Joftal/HIVECAST/releases/tag/v0.2.0",
+            "https://evil.example/Joftal/HIVECAST/releases/tag/v0.2.0",
+            "https://github.com/attacker/HIVECAST/releases/tag/v0.2.0",
+            "https://github.com/Joftal/HIVECAST/releases/../../attacker/repo/releases",
+            "https://user@github.com/Joftal/HIVECAST/releases/tag/v0.2.0",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(
+                sanitize_release_url(bad),
+                RELEASES_URL,
+                "非法更新地址必须回落官方 Releases：{bad}"
+            );
+        }
+        let tainted = vec![ReleaseEntry {
+            version: "9.9.9".into(),
+            published_at: "2026-12-07".into(),
+            url: "https://evil.example/fake.exe".into(),
+            prerelease: false,
+            notes: vec![],
+        }];
+        let res = build_result("0.1.0", "jsdelivr", tainted);
+        assert_eq!(res.download_url, RELEASES_URL);
+        assert_eq!(res.releases[0].url, RELEASES_URL);
+    }
+
+    #[tokio::test]
+    async fn api_pagination_stops_at_max_pages_and_enforces_size_limit() {
+        use axum::{http::Uri, response::IntoResponse, routing::get, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let server = Router::new()
+            .route(
+                "/infinite",
+                get(move |_uri: Uri| {
+                    let hits = hits_clone.clone();
+                    async move {
+                        let page = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                        (
+                            [("link", "<next>; rel=\"next\"")],
+                            format!(
+                                r#"[{{"tag_name":"v0.1.{page}","html_url":"https://github.com/Joftal/HIVECAST/releases/tag/v0.1.{page}"}}]"#
+                            ),
+                        )
+                            .into_response()
+                    }
+                }),
+            )
+            .route(
+                "/huge",
+                get(|| async move { "x".repeat(MAX_FEED_BYTES + 1024) }),
+            );
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .unwrap();
+
+        let entries =
+            fetch_github_api_releases(&client, &format!("http://{addr}/infinite?per_page=100"))
+                .await
+                .unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), MAX_API_PAGES);
+        assert_eq!(entries.len(), MAX_API_PAGES);
+
+        let err = fetch_static_feed(&client, &format!("http://{addr}/huge"))
+            .await
+            .expect_err("超限响应体必须被拒绝");
+        assert!(err.contains("过大"), "err={err}");
+        task.abort();
     }
 
     #[test]

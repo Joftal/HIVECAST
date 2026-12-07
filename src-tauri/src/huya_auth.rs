@@ -53,13 +53,26 @@ static QR_CONFIRMED: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 /// 内存里的复验时间。复用 DB 的 checked_at 会和 20 分钟轮换互相覆盖。
 static REVALIDATED_AT: AtomicI64 = AtomicI64::new(0);
 
+/// 扫码会话代际：手动粘贴 Cookie、退登或重新开码时递增，阻止延迟确认覆盖新凭据或复活已删账号。
+static QR_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 struct QrSession {
     jar: BTreeMap<String, String>,
     created_at: i64,
+    generation: u64,
 }
 
 /// 二维码只活 225 秒；用 Vec 保存少量会话，读取时顺手清理过期项。
 static QR_SESSIONS: Mutex<Vec<(String, QrSession)>> = Mutex::new(Vec::new());
+
+/// 失效所有未完成的虎牙二维码会话（粘贴 Cookie / 退登 / 开启新一轮扫码时调用）。
+pub fn invalidate_qr() {
+    QR_GENERATION.fetch_add(1, Ordering::SeqCst);
+    lock_sessions().clear();
+    if let Ok(mut confirmed) = QR_CONFIRMED.lock() {
+        confirmed.clear();
+    }
+}
 
 fn lock_sessions() -> std::sync::MutexGuard<'static, Vec<(String, QrSession)>> {
     QR_SESSIONS.lock().unwrap_or_else(|err| err.into_inner())
@@ -441,6 +454,7 @@ fn qr_svg(png: &[u8]) -> String {
 
 /// 生成虎牙二维码。设备 Cookie 完全由客户端生成，不需要先打开网页。
 pub async fn qr_start() -> Result<QrTicket, AppError> {
+    let generation = QR_GENERATION.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
     let mut jar = new_device_jar();
     let (qr_id, extra) = fetch_qr_id(&jar).await?;
     for (name, value) in extra {
@@ -450,18 +464,21 @@ pub async fn qr_start() -> Result<QrTicket, AppError> {
     let expires_in = QR_TTL;
     {
         let mut sessions = lock_sessions();
-        let cutoff = now_ts() - 10 * 60;
-        sessions.retain(|(_, session)| session.created_at >= cutoff);
-        sessions.push((
-            qr_id.clone(),
-            QrSession {
-                jar,
-                created_at: now_ts(),
-            },
-        ));
-        if sessions.len() > 16 {
-            let drop = sessions.len() - 16;
-            sessions.drain(0..drop);
+        if QR_GENERATION.load(Ordering::SeqCst) == generation {
+            let cutoff = now_ts() - 10 * 60;
+            sessions.retain(|(_, session)| session.created_at >= cutoff);
+            sessions.push((
+                qr_id.clone(),
+                QrSession {
+                    jar,
+                    created_at: now_ts(),
+                    generation,
+                },
+            ));
+            if sessions.len() > 16 {
+                let drop = sessions.len() - 16;
+                sessions.drain(0..drop);
+            }
         }
     }
     tracing::info!(expires_in, "虎牙扫码二维码已生成");
@@ -499,6 +516,7 @@ fn peek_session(qr_id: &str) -> Option<QrSession> {
         .map(|(_, session)| QrSession {
             jar: session.jar.clone(),
             created_at: session.created_at,
+            generation: session.generation,
         })
 }
 
@@ -720,9 +738,10 @@ async fn finish_login(
         jar.insert("udb_cred".into(), cred);
         cookie = jar_cookie(&jar);
     }
-    // checkLogin 可能耗时数百毫秒；落库前再确认面板没有被用户关掉。
+    // checkLogin 可能耗时数百毫秒；落库前再确认面板与代际未被取消/替换。
     let _guard = crate::account::credential_write_guard();
-    if peek_session(qr_id).is_none() {
+    let active_generation = QR_GENERATION.load(Ordering::SeqCst);
+    if !peek_session(qr_id).is_some_and(|session| session.generation == active_generation) {
         return Ok(qr_state("expired", "二维码已取消，请刷新", 0));
     }
     let row = crate::account::store_account_locked(
@@ -736,7 +755,7 @@ async fn finish_login(
     expire_session(qr_id);
     // 新账号使用自己的复验窗口，不能沿用上一个账号的 6 小时计时。
     reset_revalidation_clock();
-    crate::account::clear_stream_cache(app);
+    crate::account::clear_platform_stream_cache(app, "huya");
     crate::account::emit_account_refresh(app);
     tracing::info!(
         account = %account.name,
@@ -1038,6 +1057,8 @@ fn mark_expired_locked(db: &Db, app: &AppHandle, row: &CredentialRow) -> bool {
     ) {
         Ok(true) => {
             crate::credential::set_status("huya", "expired");
+            crate::account::clear_platform_stream_cache(app, "huya");
+            crate::account::emit_account_refresh(app);
             notify_expired(app, &row.account_name);
             true
         }
@@ -1086,7 +1107,7 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
     }
 
     let _guard = REFRESH_LOCK.lock().await;
-    // 等锁期间用户可能重新扫码/删除，重新读凭据与长期凭证。
+    // 等锁期间用户可能重新扫码/删除，或上一轮续期已完成；锁内重读凭据、长期凭证与续期状态。
     let Some(row) = db
         .credentials()
         .ok()
@@ -1100,6 +1121,16 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
     let udb_cred = secret.refresh_token;
     if udb_cred.trim().is_empty() {
         return RefreshOutcome::NotRefreshable;
+    }
+    let before = crate::account::load_refresh_status(db, "huya");
+    if !refresh_due(
+        force,
+        row.status == "expired",
+        &before,
+        row.updated_at,
+        now_ts(),
+    ) {
+        return RefreshOutcome::Fresh;
     }
     let sdid = if secret.device_id.trim().is_empty() {
         sdid_of(&row.cookie)
@@ -1246,7 +1277,9 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
 
     let changed = merged != row.cookie;
     let was_expired = row.status == "expired";
-    {
+    let profile_changed = row.account_name != account.name || row.avatar != account.avatar;
+    let should_persist = changed || rotated || was_expired || profile_changed;
+    if should_persist {
         let _guard = crate::account::credential_write_guard();
         if !cookie_is_current(&row) {
             tracing::info!("虎牙续期期间 Cookie 已更新，丢弃本轮结果");
@@ -1303,8 +1336,12 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
         }
         write_status(db, &status);
     }
-    crate::account::clear_stream_cache(app);
-    crate::account::emit_account_refresh(app);
+    if changed || rotated || was_expired {
+        crate::account::clear_platform_stream_cache(app, "huya");
+        crate::account::emit_account_refresh(app);
+    } else if force {
+        crate::account::emit_account_refresh(app);
+    }
     tracing::info!(
         changed,
         rotated,
@@ -1347,21 +1384,27 @@ async fn record_transient(
     RefreshOutcome::Transient
 }
 
-/// 设置页「立即检查」：强制走一遍续期链路并返回最新状态。
+/// 设置页「立即检查」：强制走一遍续期链路；手动 Cookie（无 udb_cred）执行一次真实登录态复验。
 pub async fn refresh_now(db: &Db, app: &AppHandle) -> Result<RefreshStatus, AppError> {
     let outcome = refresh_once(db, app, true).await;
     match outcome {
         RefreshOutcome::NoCredential => Err(user("尚未登录虎牙")),
         RefreshOutcome::NotRefreshable => {
-            let status = RefreshStatus {
-                checked_at: now_ts(),
-                outcome: "not_refreshable".into(),
-                message: Some("虎牙 Cookie 没有长期凭证，请扫码登录后启用自动续期".into()),
-                key_stale: false,
-                last_refreshed_at: 0,
-            };
-            write_status(db, &status);
-            Ok(status)
+            revalidate_inner(db, app, true).await;
+            let status = crate::account::load_refresh_status(db, "huya");
+            if status.checked_at > 0 && status.outcome != "never" {
+                Ok(status)
+            } else {
+                let fallback = RefreshStatus {
+                    checked_at: now_ts(),
+                    outcome: "not_refreshable".into(),
+                    message: Some("虎牙 Cookie 没有长期凭证，请扫码登录后启用自动续期".into()),
+                    key_stale: false,
+                    last_refreshed_at: 0,
+                };
+                write_status(db, &fallback);
+                Ok(fallback)
+            }
         }
         _ => Ok(crate::account::load_refresh_status(db, "huya")),
     }
@@ -1387,6 +1430,10 @@ pub(crate) fn reset_revalidation_clock() {
 /// 每 6 小时独立复验一次。cookieExchange 失败不一定代表登录失效，
 /// 所以用 checkLogin 单独判断，避免把网络问题写成「需要重新登录」。
 pub async fn revalidate(db: &Db, app: &AppHandle) {
+    revalidate_inner(db, app, false).await;
+}
+
+async fn revalidate_inner(db: &Db, app: &AppHandle, force: bool) {
     let Some(row) = db
         .credentials()
         .ok()
@@ -1394,12 +1441,12 @@ pub async fn revalidate(db: &Db, app: &AppHandle) {
     else {
         return;
     };
-    if !has_login_cookie(&row.cookie) {
+    if !force && !has_login_cookie(&row.cookie) {
         return;
     }
     let now = now_ts();
     let last = REVALIDATED_AT.load(Ordering::Relaxed);
-    if last > 0 && now - last < REVALIDATE_EVERY {
+    if !force && last > 0 && now - last < REVALIDATE_EVERY {
         return;
     }
     REVALIDATED_AT.store(now, Ordering::Relaxed);
@@ -1423,16 +1470,28 @@ pub async fn revalidate(db: &Db, app: &AppHandle) {
             }
             let mut status = crate::account::load_refresh_status(db, "huya");
             status.checked_at = now_ts();
-            if status.outcome == "never" || status.outcome == "failed" {
+            if force || status.outcome == "never" || status.outcome == "failed" {
+                let has_cred = db
+                    .credential_secret("huya")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|s| !s.refresh_token.trim().is_empty());
                 status.outcome = "fresh".into();
-                status.message = Some("虎牙登录态有效".into());
+                status.message = Some(
+                    if has_cred {
+                        "虎牙登录态有效"
+                    } else {
+                        "虎牙登录态有效（手动 Cookie 不支持自动续期）"
+                    }
+                    .into(),
+                );
                 status.key_stale = false;
             }
             crate::account::save_refresh_status(db, "huya", &status);
             drop(guard);
             if recovered {
                 crate::account::emit_account_refresh(app);
-                crate::account::clear_stream_cache(app);
+                crate::account::clear_platform_stream_cache(app, "huya");
                 if let Some(state) = app.try_state::<crate::state::AppState>() {
                     state.recorder.recheck_all_quality(
                         app,
@@ -1441,24 +1500,37 @@ pub async fn revalidate(db: &Db, app: &AppHandle) {
                         "huya_revalidated",
                     );
                 }
+            } else if force {
+                crate::account::emit_account_refresh(app);
             }
         }
         Ok(Check::LoggedOut) => {
+            let has_cred = db
+                .credential_secret("huya")
+                .ok()
+                .flatten()
+                .is_some_and(|s| !s.refresh_token.trim().is_empty());
             let guard = crate::account::credential_write_guard();
             if !cookie_is_current(&row) {
                 drop(guard);
                 return;
             }
-            let status = RefreshStatus {
-                checked_at: now_ts(),
-                outcome: "failed".into(),
-                message: Some("虎牙登录态已失效，请重新扫码登录".into()),
-                key_stale: true,
-                last_refreshed_at: 0,
-            };
-            write_status(db, &status);
             mark_expired_locked(db, app, &row);
+            if !has_cred {
+                let status = RefreshStatus {
+                    checked_at: now_ts(),
+                    outcome: "failed".into(),
+                    message: Some("虎牙登录态已失效，请重新登录".into()),
+                    key_stale: true,
+                    last_refreshed_at: 0,
+                };
+                write_status(db, &status);
+            }
             drop(guard);
+            // 仍有长期 udb_cred 时绝不写死 key_stale=true 锁死 24 小时：立即尝试 credLogin 自动恢复。
+            if has_cred {
+                let _ = refresh_once(db, app, true).await;
+            }
         }
         Ok(Check::Transient) | Err(_) => {}
     }
@@ -1553,6 +1625,7 @@ mod tests {
                 QrSession {
                     jar: new_device_jar(),
                     created_at: now_ts(),
+                    generation: QR_GENERATION.load(Ordering::Acquire),
                 },
             ));
         }
@@ -1675,6 +1748,30 @@ mod tests {
         assert!(ticket.svg.contains("data:image/png;base64,"));
         assert!(ticket.svg.starts_with("<svg"));
         assert_eq!(ticket.expires_in, QR_TTL);
+    }
+
+    #[test]
+    fn invalidate_qr_advances_generation_and_clears_pending_sessions() {
+        let qr_id = "unit-qr-invalidate";
+        let before = QR_GENERATION.load(Ordering::Acquire);
+        {
+            let mut sessions = lock_sessions();
+            sessions.push((
+                qr_id.to_string(),
+                QrSession {
+                    jar: new_device_jar(),
+                    created_at: now_ts(),
+                    generation: before,
+                },
+            ));
+        }
+        assert!(peek_session(qr_id).is_some());
+        invalidate_qr();
+        assert!(QR_GENERATION.load(Ordering::Acquire) > before);
+        assert!(
+            peek_session(qr_id).is_none(),
+            "手动保存或删除虎牙账号时必须使旧扫码会话失效"
+        );
     }
 
     #[test]

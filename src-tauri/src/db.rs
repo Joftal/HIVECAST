@@ -616,11 +616,11 @@ impl Db {
                     batch_follow = MAX(batch_follow, excluded.batch_follow),
                     internal_room_id = COALESCE(excluded.internal_room_id, internal_room_id),
                     canonical_url = excluded.canonical_url,
-                    title = excluded.title,
-                    host_name = excluded.host_name,
-                    avatar_url = excluded.avatar_url,
-                    cover_url = excluded.cover_url,
-                    area_name = excluded.area_name,
+                    title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE title END,
+                    host_name = CASE WHEN excluded.host_name <> '' THEN excluded.host_name ELSE host_name END,
+                    avatar_url = COALESCE(excluded.avatar_url, avatar_url),
+                    cover_url = COALESCE(excluded.cover_url, cover_url),
+                    area_name = COALESCE(excluded.area_name, area_name),
                     is_live = excluded.is_live,
                     started_at = excluded.started_at,
                     online = excluded.online,
@@ -637,8 +637,16 @@ impl Db {
                     room.room_key,
                     platform_uid_of(info).or_else(|| room.platform_uid.clone()),
                     room.canonical_url,
-                    info.room_name,
-                    info.host_name,
+                    if info.room_name.trim().is_empty() {
+                        room.title.as_str()
+                    } else {
+                        info.room_name.as_str()
+                    },
+                    if info.host_name.trim().is_empty() {
+                        room.host_name.as_str()
+                    } else {
+                        info.host_name.as_str()
+                    },
                     info.avatar_url,
                     info.cover_url,
                     info.area_name,
@@ -696,8 +704,12 @@ impl Db {
         self.lock()
             .execute(
                 "UPDATE room SET
-                    title = ?2, host_name = ?3, avatar_url = ?4, cover_url = ?5,
-                    area_name = ?6, is_live = ?7, started_at = ?8, online = ?9,
+                    title = CASE WHEN ?2 <> '' THEN ?2 ELSE title END,
+                    host_name = CASE WHEN ?3 <> '' THEN ?3 ELSE host_name END,
+                    avatar_url = COALESCE(?4, avatar_url),
+                    cover_url = COALESCE(?5, cover_url),
+                    area_name = COALESCE(?6, area_name),
+                    is_live = ?7, started_at = ?8, online = ?9,
                     platform_uid = COALESCE(?11, platform_uid),
                     internal_room_id = COALESCE(?12, internal_room_id),
                     last_checked_at = ?10, updated_at = ?10
@@ -6634,5 +6646,36 @@ mod tests {
         db.shift_group_clip_indices_if_needed("old", 0, 2, &old_ids)
             .unwrap();
         assert_eq!(db.get_session("new").unwrap().unwrap().clip_index, 3);
+    }
+
+    #[test]
+    fn update_room_info_preserves_metadata_when_offline_response_omits_it() {
+        let db = Db::open(Path::new(":memory:")).expect("内存库");
+        db.exec_batch_for_test(
+            "INSERT INTO room(id,platform,room_key,canonical_url,title,host_name,avatar_url,cover_url,area_name,is_live,started_at,created_at,updated_at)
+             VALUES('r-dy','douyin','938611933111','https://live.douyin.com/938611933111','正在直播','原始主播','https://a.jpg','https://c.jpg','颜值',1,1700000000,1,1);",
+        )
+        .unwrap();
+        let offline = RoomInfo {
+            host_name: String::new(),
+            room_name: String::new(),
+            avatar_url: None,
+            cover_url: None,
+            area_name: None,
+            is_live: false,
+            started_at: None,
+            online: None,
+            stable_id: Some("938611933111".into()),
+            extra: serde_json::json!({}),
+        };
+        db.update_room_info("r-dy", &offline).unwrap();
+        let row = db.get_room("r-dy").unwrap().unwrap();
+        assert!(!row.is_live, "下播状态必须落库");
+        assert_eq!(row.started_at, None, "下播应清空开播时间");
+        assert_eq!(row.title, "正在直播", "空离线响应不得清空历史标题");
+        assert_eq!(row.host_name, "原始主播", "空离线响应不得清空历史主播名");
+        assert_eq!(row.avatar_url.as_deref(), Some("https://a.jpg"));
+        assert_eq!(row.cover_url.as_deref(), Some("https://c.jpg"));
+        assert_eq!(row.area_name.as_deref(), Some("颜值"));
     }
 }

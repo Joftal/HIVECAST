@@ -122,6 +122,20 @@ impl Stream {
     }
 }
 
+/// 校验重定向目标域名属于 `douyin.com`，并从非空路径段末尾提取纯数字 `web_rid`。
+fn extract_redirect_web_rid(url: &reqwest::Url) -> Option<String> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host != "douyin.com" && !host.ends_with(".douyin.com") {
+        return None;
+    }
+    let segment = url.path_segments()?.rfind(|seg| !seg.is_empty())?;
+    if !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit()) {
+        Some(segment.to_string())
+    } else {
+        None
+    }
+}
+
 /// 建立连接。room_key 是网页地址里的 web_rid（纯数字）。
 /// 地址栏里的 web_rid；分享短链要先跟随跳转。
 async fn resolve_web_rid(room_key: &str) -> Result<String, String> {
@@ -135,11 +149,7 @@ async fn resolve_web_rid(room_key: &str) -> Result<String, String> {
         .send()
         .await
         .map_err(|err| format!("解析抖音短链失败：{err}"))?;
-    response
-        .url()
-        .path_segments()
-        .and_then(|mut segments| segments.next_back().map(str::to_string))
-        .filter(|segment| segment.bytes().all(|b| b.is_ascii_digit()))
+    extract_redirect_web_rid(response.url())
         .ok_or_else(|| format!("短链 {room_key} 没有跳转到直播间"))
 }
 
@@ -149,16 +159,8 @@ pub async fn open(room_key: &str) -> Result<Stream, String> {
     // 登录态会让弹幕接口返回更完整的事件（尤其是礼物/进场），但 WS 只连
     // douyin.com，不会把 Cookie 带到 CDN。
     let saved = crate::credential::cookie_for_url(&page_url).unwrap_or_default();
-    // 匿名时页面多半是验证码中间页，拿不到 ttwid；用主动注册的 ttwid 兜底，
-    // 与房间信息取流共用同一个进程内 ttwid。
-    let base = if saved.is_empty() {
-        crate::platform::douyin::anon_ttwid()
-            .await
-            .map(|ttwid| format!("ttwid={ttwid}"))
-            .unwrap_or_default()
-    } else {
-        saved.clone()
-    };
+    // 无论匿名还是已登录 Cookie 缺 ttwid，都自动补齐匿名 ttwid 避免触发风控拦截。
+    let base = crate::platform::douyin::ensure_ttwid_cookie(&saved).await;
     let mut page_request = http::client()
         .get(&page_url)
         .header("User-Agent", UA)
@@ -427,9 +429,10 @@ fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
 }
 
 fn read_bytes<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
-    let len = read_varint(buf, pos)? as usize;
-    let slice = buf.get(*pos..*pos + len)?;
-    *pos += len;
+    let len = usize::try_from(read_varint(buf, pos)?).ok()?;
+    let end = pos.checked_add(len)?;
+    let slice = buf.get(*pos..end)?;
+    *pos = end;
     Some(slice)
 }
 
@@ -446,14 +449,14 @@ fn walk_fields(buf: &[u8], mut visit: impl FnMut(u32, Value) -> bool) -> Option<
                     return Some(());
                 }
             }
-            1 => pos += 8,
+            1 => pos = pos.checked_add(8)?,
             2 => {
                 let raw = read_bytes(buf, &mut pos)?.to_vec();
                 if !visit(number, Value::Bytes(raw)) {
                     return Some(());
                 }
             }
-            5 => pos += 4,
+            5 => pos = pos.checked_add(4)?,
             _ => return None,
         }
         if pos > buf.len() {
@@ -933,6 +936,49 @@ mod tests {
                 .is_none(),
             "控制帧应直接忽略"
         );
+    }
+
+    #[test]
+    fn extract_redirect_web_rid_handles_trailing_slash_and_rejects_foreign_host() {
+        let parse = |s: &str| reqwest::Url::parse(s).unwrap();
+        assert_eq!(
+            extract_redirect_web_rid(&parse("https://live.douyin.com/938611933111/")).as_deref(),
+            Some("938611933111")
+        );
+        assert_eq!(
+            extract_redirect_web_rid(&parse(
+                "https://live.douyin.com/938611933111?enter_from=share"
+            ))
+            .as_deref(),
+            Some("938611933111")
+        );
+        assert_eq!(
+            extract_redirect_web_rid(&parse("https://evil.example/938611933111/")),
+            None
+        );
+        assert_eq!(
+            extract_redirect_web_rid(&parse("https://live.douyin.com/not-digits/")),
+            None
+        );
+    }
+
+    #[test]
+    fn read_bytes_rejects_overflowing_varint_length() {
+        // varint u64::MAX (10 bytes: 0xff * 9, 0x01)
+        let mut buf = Vec::new();
+        write_varint(&mut buf, u64::MAX);
+        let mut pos = 0;
+        assert!(read_bytes(&buf, &mut pos).is_none());
+        // 含非法长度字段的帧不能 panic
+        let mut frame = Vec::new();
+        write_varint(&mut frame, (1 << 3) | 2);
+        write_varint(&mut frame, u64::MAX);
+        let mut visited = 0usize;
+        walk_fields(&frame, |_, _| {
+            visited += 1;
+            true
+        });
+        assert_eq!(visited, 0);
     }
 
     #[test]

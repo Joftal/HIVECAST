@@ -318,6 +318,8 @@ fn mark_expired_locked(db: &Db, app: &AppHandle, row: &CredentialRow) -> bool {
     ) {
         Ok(true) => {
             credential::set_status("douyin", "expired");
+            crate::account::clear_platform_stream_cache(app, "douyin");
+            crate::account::emit_account_refresh(app);
             notify_expired(app, &row.account_name);
             true
         }
@@ -337,6 +339,26 @@ fn recheck_recording(app: &AppHandle, reason: &'static str) {
     }
 }
 
+fn rotation_due(force: bool, before: &RefreshStatus, updated_at: i64, now: i64) -> bool {
+    if force {
+        return true;
+    }
+    match before.outcome.as_str() {
+        // 无变化结果（fresh）不会推进 last_refreshed_at；必须同时参考 checked_at，
+        // 否则每 30 分钟维护循环都会把首页重新拉一遍。
+        "fresh" => {
+            now >= before
+                .checked_at
+                .max(before.last_refreshed_at)
+                .max(updated_at)
+                + REFRESH_EVERY
+        }
+        "refreshed" => now >= before.last_refreshed_at.max(updated_at) + REFRESH_EVERY,
+        "failed" => now >= before.checked_at + RETRY_FAILED,
+        _ => now >= updated_at + REFRESH_EVERY,
+    }
+}
+
 /// 6 小时轮换一次：访问直播首页吸收新 ttwid，不重新登录、不改 sessionid。
 async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
     let Some(row) = current_row(db) else {
@@ -350,15 +372,7 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
         return RefreshOutcome::NotRefreshable;
     }
     let before = crate::account::load_refresh_status(db, "douyin");
-    let due = force
-        || match before.outcome.as_str() {
-            "refreshed" | "fresh" => {
-                now_ts() >= before.last_refreshed_at.max(row.updated_at) + REFRESH_EVERY
-            }
-            "failed" => now_ts() >= before.checked_at + RETRY_FAILED,
-            _ => now_ts() >= row.updated_at + REFRESH_EVERY,
-        };
-    if !due {
+    if !rotation_due(force, &before, row.updated_at, now_ts()) {
         return RefreshOutcome::Fresh;
     }
 
@@ -366,10 +380,14 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
     let Some(row) = current_row(db) else {
         return RefreshOutcome::NoCredential;
     };
-    // 等锁期间 revalidate 可能已经把它标成过期，必须重新看一眼。
+    // 等锁期间 revalidate 可能已经把它标成过期，或上一轮轮换刚完成，必须锁内重读。
     if !rotation_allowed(&row) {
         tracing::debug!(status = %row.status, "等锁期间抖音登录态不可轮换，跳过 Cookie 轮换");
         return RefreshOutcome::NotRefreshable;
+    }
+    let before = crate::account::load_refresh_status(db, "douyin");
+    if !rotation_due(force, &before, row.updated_at, now_ts()) {
+        return RefreshOutcome::Fresh;
     }
 
     tracing::debug!(platform = "douyin", force, "开始抖音 Cookie 轮换检查");
@@ -452,9 +470,8 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
             return RefreshOutcome::Transient;
         }
         credential::set("douyin", &next_cookie);
-        // ttwid 变了，缓存里的旧候选地址可能仍带着上一轮签名；丢掉缓存，
-        // 下一次取流用新 Cookie 重新解析。正在录的 ffmpeg 不受影响。
-        crate::account::clear_stream_cache(app);
+        // ttwid 变了，仅失效抖音自身的流缓存，不影响其他平台。
+        crate::account::clear_platform_stream_cache(app, "douyin");
     }
 
     let status = RefreshStatus {
@@ -737,6 +754,28 @@ mod tests {
             db.credential_refresh("douyin").unwrap().unwrap().checked_at,
             123
         );
+    }
+
+    #[test]
+    fn rotation_due_respects_fresh_checked_at_and_avoids_half_hour_loop() {
+        let now = 1_700_000_000;
+        let fresh = RefreshStatus {
+            checked_at: now - 30 * 60,
+            outcome: "fresh".into(),
+            message: None,
+            key_stale: false,
+            last_refreshed_at: 0,
+        };
+        assert!(
+            !rotation_due(false, &fresh, now - 48 * 3600, now),
+            "fresh 距上次检查未满 6 小时不应每 30 分钟重复拉首页"
+        );
+        let due_fresh = RefreshStatus {
+            checked_at: now - REFRESH_EVERY - 1,
+            ..fresh.clone()
+        };
+        assert!(rotation_due(false, &due_fresh, now - 48 * 3600, now));
+        assert!(rotation_due(true, &fresh, now, now));
     }
 
     #[test]

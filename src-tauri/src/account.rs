@@ -676,17 +676,8 @@ pub async fn refresh_bilibili_cookie(
     db: &Db,
     app: &tauri::AppHandle,
 ) -> Result<RefreshOutcome, AppError> {
-    let checked_cookie = credential::get("bilibili");
-    let result = refresh_bilibili_cookie_inner(db, app).await;
-    // 续期期间用户可能重新扫码/保存/删除；结果只允许写到「本次检查的那份凭据」上。
-    // Refreshed 时 inner 已经写回新 Cookie，所以 expected 要取写回后的值。
-    let expected = match &result {
-        Ok(RefreshOutcome::Refreshed) | Ok(RefreshOutcome::ConfirmFailed) => {
-            credential::get("bilibili")
-        }
-        Ok(RefreshOutcome::NoCredential) => None,
-        _ => checked_cookie,
-    };
+    let _guard = REFRESH_LOCK.lock().await;
+    let (result, expected) = refresh_bilibili_cookie_locked(db, app).await;
     if record_refresh_result_checked(db, &result, expected.as_deref()) {
         emit_account_refresh(app);
     }
@@ -783,31 +774,51 @@ fn write_refresh_result(db: &Db, result: &Result<RefreshOutcome, AppError>) {
     }
 }
 
-async fn refresh_bilibili_cookie_inner(
+async fn refresh_bilibili_cookie_locked(
     db: &Db,
     app: &tauri::AppHandle,
-) -> Result<RefreshOutcome, AppError> {
-    let _guard = REFRESH_LOCK.lock().await;
-
-    let rows = db.credentials()?;
+) -> (Result<RefreshOutcome, AppError>, Option<String>) {
+    let rows = match db.credentials() {
+        Ok(rows) => rows,
+        Err(err) => return (Err(err), credential::get("bilibili")),
+    };
     let Some(row) = rows.into_iter().find(|row| row.platform == "bilibili") else {
-        return Ok(RefreshOutcome::NoCredential);
+        return (Ok(RefreshOutcome::NoCredential), None);
     };
     let original = row.cookie.clone();
+    let expected_original = Some(original.clone());
     let Some(old_token) = credential::value(&original, "ac_time_value")
         .filter(|token| !token.is_empty())
         .map(str::to_string)
     else {
         tracing::debug!(platform = "bilibili", "没有 ac_time_value，跳过自动续期");
-        return Ok(RefreshOutcome::NotRefreshable);
+        return (Ok(RefreshOutcome::NotRefreshable), expected_original);
     };
     let Some(old_jct) = credential::value(&original, "bili_jct")
         .filter(|token| !token.is_empty())
         .map(str::to_string)
     else {
         tracing::debug!(platform = "bilibili", "没有 bili_jct，跳过自动续期");
-        return Ok(RefreshOutcome::NotRefreshable);
+        return (Ok(RefreshOutcome::NotRefreshable), expected_original);
     };
+
+    match refresh_bilibili_with_tokens(db, app, row, &original, &old_token, &old_jct).await {
+        Ok((outcome, persisted_cookie)) => (Ok(outcome), persisted_cookie.or(expected_original)),
+        Err(err) => (Err(err), expected_original),
+    }
+}
+
+async fn refresh_bilibili_with_tokens(
+    db: &Db,
+    app: &tauri::AppHandle,
+    row: CredentialRow,
+    original: &str,
+    old_token: &str,
+    old_jct: &str,
+) -> Result<(RefreshOutcome, Option<String>), AppError> {
+    let original = original.to_string();
+    let old_token = old_token.to_string();
+    let old_jct = old_jct.to_string();
 
     let info_url = format!("{PASSPORT}/x/passport-login/web/cookie/info");
     let info: Envelope<CookieInfoData> =
@@ -819,7 +830,7 @@ async fn refresh_bilibili_cookie_inner(
         (-101, _) => {
             let was_ok = row.status == "ok";
             if mark_credential_expired(db, &row) {
-                clear_stream_cache(app);
+                clear_platform_stream_cache(app, "bilibili");
                 if was_ok {
                     notify_credential_expired(app, &row.account_name);
                 }
@@ -839,7 +850,7 @@ async fn refresh_bilibili_cookie_inner(
     };
     if !need_refresh {
         tracing::debug!(platform = "bilibili", "cookie/info 表示暂不需要续期");
-        return Ok(RefreshOutcome::Fresh);
+        return Ok((RefreshOutcome::Fresh, None));
     }
 
     let now_ms = crate::clock::now_ms();
@@ -937,6 +948,29 @@ async fn refresh_bilibili_cookie_inner(
         .unwrap_or_default()
         .to_string();
 
+    // 先在写锁内落库持久化新 Cookie，再调 confirm/refresh 销毁旧 token：
+    // 防止 confirm/refresh 成功后写库失败或崩溃导致新旧两边凭据双双失效。
+    let refreshed_row = {
+        let _guard = credential_write_guard();
+        if credential::get("bilibili").as_deref() != Some(original.as_str()) {
+            tracing::info!(
+                platform = "bilibili",
+                "续期期间 Cookie 已更新，丢弃本轮结果"
+            );
+            return Ok((RefreshOutcome::Discarded, None));
+        }
+        let refreshed_row = CredentialRow {
+            cookie: merged.clone(),
+            status: "ok".to_string(),
+            updated_at: now_ts(),
+            ..row
+        };
+        db.save_credential(&refreshed_row)?;
+        credential::set("bilibili", &refreshed_row.cookie);
+        refreshed_row
+    };
+    clear_platform_stream_cache(app, "bilibili");
+
     // 确认接口必须用「新 bili_jct + 旧 refresh_token」，顺序错了会 400。
     let confirm_url = format!("{PASSPORT}/x/passport-login/web/confirm/refresh");
     let confirm_form = [("csrf", new_jct), ("refresh_token", old_token.clone())];
@@ -957,7 +991,7 @@ async fn refresh_bilibili_cookie_inner(
                 platform = "bilibili",
                 code = confirmed.data.code,
                 message = %confirmed.data.message.unwrap_or_default(),
-                "确认续期失败，保留已轮换的新 Cookie 等下次重试"
+                "确认续期失败，保留已落库的新 Cookie 等下次重试"
             )
         }
         Err(err) => {
@@ -965,33 +999,10 @@ async fn refresh_bilibili_cookie_inner(
             tracing::warn!(
                 platform = "bilibili",
                 error = %err,
-                "确认续期请求失败，保留已轮换的新 Cookie 等下次重试"
+                "确认续期请求失败，保留已落库的新 Cookie 等下次重试"
             )
         }
     }
-
-    // 请求期间用户可能重新扫码/保存/删除账号；比较与写回必须持有同一把写锁，
-    // 否则刚比对完就可能被新登录覆盖，反过来把新登录冲掉。
-    let refreshed_row = {
-        let _guard = credential_write_guard();
-        if credential::get("bilibili").as_deref() != Some(original.as_str()) {
-            tracing::info!(
-                platform = "bilibili",
-                "续期期间 Cookie 已更新，丢弃本轮结果"
-            );
-            return Ok(RefreshOutcome::Discarded);
-        }
-        let refreshed_row = CredentialRow {
-            cookie: merged,
-            status: "ok".to_string(),
-            updated_at: now_ts(),
-            ..row
-        };
-        db.save_credential(&refreshed_row)?;
-        credential::set("bilibili", &refreshed_row.cookie);
-        refreshed_row
-    };
-    clear_stream_cache(app);
     if confirm_failed {
         tracing::info!(
             platform = "bilibili",
@@ -1007,11 +1018,14 @@ async fn refresh_bilibili_cookie_inner(
             "B 站 Cookie 续期成功"
         );
     }
-    Ok(if confirm_failed {
-        RefreshOutcome::ConfirmFailed
-    } else {
-        RefreshOutcome::Refreshed
-    })
+    Ok((
+        if confirm_failed {
+            RefreshOutcome::ConfirmFailed
+        } else {
+            RefreshOutcome::Refreshed
+        },
+        Some(refreshed_row.cookie),
+    ))
 }
 
 /// 后台续期循环：正常每 12 小时问一次，失败按 1h → 6h → 24h 退避，并加抖动。
@@ -1060,6 +1074,34 @@ pub async fn refresh_now(db: &Db, app: &tauri::AppHandle) -> Result<RefreshStatu
     tracing::info!(platform = "bilibili", "手动检查 Cookie 续期");
     match refresh_bilibili_cookie(db, app).await? {
         RefreshOutcome::NoCredential => Err(AppError::User("尚未登录 B 站".into())),
+        RefreshOutcome::NotRefreshable => {
+            revalidate(db, app).await;
+            let row = db
+                .credentials()
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|r| r.platform == "bilibili"));
+            let prev = load_refresh_status(db, "bilibili");
+            let next = match row.as_ref().map(|r| r.status.as_str()) {
+                Some("expired") => RefreshStatus {
+                    checked_at: now_ts(),
+                    outcome: "failed".into(),
+                    message: Some("B 站登录已失效，请重新登录".into()),
+                    key_stale: false,
+                    last_refreshed_at: prev.last_refreshed_at,
+                },
+                Some("ok") => RefreshStatus {
+                    checked_at: now_ts(),
+                    outcome: "fresh".into(),
+                    message: Some("B 站登录态有效（手动 Cookie 不支持自动续期）".into()),
+                    key_stale: false,
+                    last_refreshed_at: prev.last_refreshed_at,
+                },
+                _ => prev,
+            };
+            save_refresh_status(db, "bilibili", &next);
+            emit_account_refresh(app);
+            Ok(next)
+        }
         _ => Ok(load_refresh_status(db, "bilibili")),
     }
 }
@@ -1175,7 +1217,10 @@ pub async fn save_cookie(db: &Db, platform: &str, raw: &str) -> Result<Credentia
             wake_refresh_loop("保存 Cookie");
         }
         "douyu" => crate::douyu_auth::invalidate_qr(),
-        "huya" => crate::huya_auth::reset_revalidation_clock(),
+        "huya" => {
+            crate::huya_auth::invalidate_qr();
+            crate::huya_auth::reset_revalidation_clock();
+        }
         _ => {}
     }
     tracing::info!(platform, account = %row.account_name, "Cookie 已保存");
@@ -1192,6 +1237,9 @@ pub fn delete(db: &Db, platform: &str) -> Result<(), AppError> {
     if platform == "douyu" {
         crate::douyu_auth::invalidate_qr();
     }
+    if platform == "huya" {
+        crate::huya_auth::invalidate_qr();
+    }
     if platform == "bilibili" {
         qr_operation().replace();
     }
@@ -1207,11 +1255,10 @@ pub fn list(db: &Db) -> Result<Vec<CredentialInfo>, AppError> {
         .collect())
 }
 
-/// 启动时与运行中定期复验 B 站登录态：过期就标 expired，设置页会提示重新扫码。
-/// 登录态变化后清空取流缓存，避免继续使用旧画质/旧 Cookie 换来的候选地址。
-pub(crate) fn clear_stream_cache(app: &tauri::AppHandle) {
+/// 仅清空单个平台的取流与房间信息缓存，避免某平台轮换误伤其他三个平台的流缓存。
+pub(crate) fn clear_platform_stream_cache(app: &tauri::AppHandle, platform: &str) {
     if let Some(state) = app.try_state::<crate::state::AppState>() {
-        state.broker.clear_groups();
+        state.broker.clear_platform_groups(platform);
     }
 }
 
@@ -1263,7 +1310,7 @@ pub async fn revalidate(db: &Db, app: &tauri::AppHandle) {
                             account = %account.name,
                             "B 站登录态复验通过，已更新账号信息"
                         );
-                        clear_stream_cache(app);
+                        clear_platform_stream_cache(app, "bilibili");
                         emit_account_refresh(app);
                     }
                     Ok(false) => {
@@ -1321,7 +1368,7 @@ pub async fn revalidate(db: &Db, app: &tauri::AppHandle) {
                 ) {
                     Ok(true) => {
                         credential::set_status("bilibili", "expired");
-                        clear_stream_cache(app);
+                        clear_platform_stream_cache(app, "bilibili");
                         emit_account_refresh(app);
                     }
                     Ok(false) => tracing::warn!(

@@ -945,7 +945,7 @@ impl Recorder {
             .await
         {
             Ok(info) if info.is_live => PlatformState::Live,
-            Ok(_) => PlatformState::Offline,
+            Ok(_) | Err(crate::platform::PlatformError::NotLive) => PlatformState::Offline,
             Err(err) => {
                 tracing::warn!(%err, room_id, "查询平台状态失败");
                 PlatformState::Unknown

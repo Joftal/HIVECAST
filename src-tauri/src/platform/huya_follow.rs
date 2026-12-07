@@ -573,11 +573,15 @@ impl<'a> Reader<'a> {
     }
 
     fn take(&mut self, len: usize) -> Result<&'a [u8], PlatformError> {
-        if self.pos + len > self.data.len() {
+        let end = self
+            .pos
+            .checked_add(len)
+            .ok_or_else(|| protocol_error("字段长度溢出"))?;
+        if end > self.data.len() {
             return Err(protocol_error("字段越过响应末尾"));
         }
-        let slice = &self.data[self.pos..self.pos + len];
-        self.pos += len;
+        let slice = &self.data[self.pos..end];
+        self.pos = end;
         Ok(slice)
     }
 
@@ -649,6 +653,15 @@ impl<'a> Reader<'a> {
     }
 
     fn skip(&mut self, kind: u8) -> Result<(), PlatformError> {
+        self.skip_depth(kind, 0)
+    }
+
+    fn skip_depth(&mut self, kind: u8, depth: usize) -> Result<(), PlatformError> {
+        const MAX_JCE_DEPTH: usize = 32;
+        const MAX_JCE_COLLECTION: i32 = 10_000;
+        if depth >= MAX_JCE_DEPTH {
+            return Err(protocol_error("JCE 嵌套层数超出安全上限"));
+        }
         match kind {
             T_ZERO | T_STRUCT_END => {}
             T_INT8 => {
@@ -673,19 +686,25 @@ impl<'a> Reader<'a> {
                 self.take(len)?;
             }
             T_MAP => {
-                let count = self.read_i32_field()?.max(0);
+                let count = self.read_i32_field()?;
+                if !(0..=MAX_JCE_COLLECTION).contains(&count) {
+                    return Err(protocol_error("JCE Map 元素数量异常"));
+                }
                 for _ in 0..count {
                     let (_, key_kind) = self.head()?;
-                    self.skip(key_kind)?;
+                    self.skip_depth(key_kind, depth + 1)?;
                     let (_, value_kind) = self.head()?;
-                    self.skip(value_kind)?;
+                    self.skip_depth(value_kind, depth + 1)?;
                 }
             }
             T_LIST => {
-                let count = self.read_i32_field()?.max(0);
+                let count = self.read_i32_field()?;
+                if !(0..=MAX_JCE_COLLECTION).contains(&count) {
+                    return Err(protocol_error("JCE List 元素数量异常"));
+                }
                 for _ in 0..count {
                     let (_, item_kind) = self.head()?;
-                    self.skip(item_kind)?;
+                    self.skip_depth(item_kind, depth + 1)?;
                 }
             }
             T_SIMPLE_LIST => {
@@ -693,15 +712,18 @@ impl<'a> Reader<'a> {
                 if inner != T_INT8 {
                     return Err(protocol_error("简单数组元素类型异常"));
                 }
-                let len = self.read_i32_field()?.max(0) as usize;
-                self.take(len)?;
+                let len = self.read_i32_field()?;
+                if len < 0 {
+                    return Err(protocol_error("简单数组长度为负"));
+                }
+                self.take(len as usize)?;
             }
             T_STRUCT_BEGIN => loop {
                 let (_, field_kind) = self.head()?;
                 if field_kind == T_STRUCT_END {
                     break;
                 }
-                self.skip(field_kind)?;
+                self.skip_depth(field_kind, depth + 1)?;
             },
             _ => return Err(protocol_error("未知 JCE 类型")),
         }
@@ -878,6 +900,24 @@ mod tests {
         wide.string(3, &long);
         assert_eq!(&wide.out[..7], &[0x37, 0x00, 0x00, 0x01, 0x2c, b'x', b'x']);
         assert_eq!(wide.out.len(), 5 + 300);
+    }
+
+    #[test]
+    fn jce_skip_rejects_excessive_nesting_and_oversized_collections() {
+        // 40 层 T_STRUCT_BEGIN 嵌套：超过 MAX_JCE_DEPTH(32) 必须安全报错，不得栈溢出。
+        let deep = vec![T_STRUCT_BEGIN; 40];
+        let mut reader = Reader::new(&deep);
+        let err = reader.skip(T_STRUCT_BEGIN).expect_err("深层嵌套应被拒绝");
+        assert!(err.to_string().contains("嵌套"));
+
+        // 超大列表计数（100_000）：超过 MAX_JCE_COLLECTION(10_000) 必须直接拒绝。
+        let mut list_buf = Vec::new();
+        // tag=0, T_INT32 (2), value = 100_000
+        list_buf.push(T_INT32);
+        list_buf.extend_from_slice(&100_000i32.to_be_bytes());
+        let mut reader = Reader::new(&list_buf);
+        let err = reader.skip(T_LIST).expect_err("超大列表应被拒绝");
+        assert!(err.to_string().contains("数量异常"));
     }
 
     #[test]

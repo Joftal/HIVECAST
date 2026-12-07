@@ -75,6 +75,11 @@ pub fn translate(message: &str) -> String {
     if !is_english() {
         return message.to_string();
     }
+    translate_to_english(message)
+}
+
+/// 无视全局语言设置，直接把后端中文文案翻成英文；供显式指定导出语言的路径使用。
+pub fn translate_to_english(message: &str) -> String {
     let msg = message.trim();
     if let Some(exact) = exact(msg) {
         return exact.to_string();
@@ -92,7 +97,20 @@ pub fn translate(message: &str) -> String {
 pub fn localize_burn_message(kind: &str, message: &mut Option<String>) {
     if kind == "burn" && is_english() {
         if let Some(value) = message {
-            *value = translate(value);
+            *value = translate_to_english(value);
+        }
+    }
+}
+
+/// 按显式传入的导出语言（未传时回退当前界面语言）本地化烧录任务诊断文案。
+pub fn localize_burn_message_for(lang: Option<&str>, kind: &str, message: &mut Option<String>) {
+    let english = match lang {
+        Some(value) if !value.trim().is_empty() => crate::labels::is_english(Some(value)),
+        _ => is_english(),
+    };
+    if kind == "burn" && english {
+        if let Some(value) = message {
+            *value = translate_to_english(value);
         }
     }
 }
@@ -133,9 +151,14 @@ fn exact(msg: &str) -> Option<&'static str> {
         "同名清单属于其他场次" => "A manifest with this name belongs to another session.",
         "媒体目录不能为空" => "The media folder cannot be empty.",
         "导出路径为空" => "The export path is empty.",
+        "导出路径必须是绝对路径" => "The export path must be an absolute path.",
         "导出路径是一个目录，请选择 .csv 文件" => {
             "The export path is a folder. Choose a .csv file."
         }
+        "导出文件必须使用 .csv 扩展名" => "The export file must have a .csv extension.",
+        "导出路径不能是符号链接" => "The export path cannot be a symbolic link.",
+        "导出路径缺少父目录" => "The export path has no parent folder.",
+        "导出目录不是有效文件夹" => "The export folder is not a valid directory.",
         "尚未登录 B 站" => "Not signed in to Bilibili.",
         "尚未登录斗鱼" => "Not signed in to Douyu.",
         "布局数据过大" => "Layout data is too large.",

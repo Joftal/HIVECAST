@@ -47,9 +47,9 @@ const FIRST_CHECK_MAX_DELAY: i64 = 30;
 /// 平台信息没有结构性变化时，写库的最小间隔（G2）。
 /// 在线人数这类字段每拍都在跳，但没必要每秒整行 UPDATE 一次。
 const ROOM_TOUCH_INTERVAL: i64 = 10;
-/// 虎牙关注房连续这么多拍在关注列表里缺失，就退回单房检查。
+/// 虎牙/斗鱼关注房连续这么多拍在关注列表里缺失，就退回单房检查。
 /// 取关后仍保留 batch_follow 的房间不会每 30 秒再打两次接口。
-const HUYA_MISS_DEGRADE_AFTER: u32 = 3;
+const FOLLOW_MISS_DEGRADE_AFTER: u32 = 3;
 
 /// 每个房间的下次检测时间与失败计数。
 #[derive(Clone, Copy)]
@@ -110,7 +110,7 @@ struct BatchState {
     interval: Option<i64>,
     inflight: Arc<AtomicBool>,
     not_before: Arc<Mutex<Option<Instant>>>,
-    /// 连续批量缺项计数，按 room.id 记；只用于虎牙降级。
+    /// 连续批量缺项计数，按 room.id 记；用于虎牙/斗鱼降级与抖音离线周期确认。
     missing: Arc<Mutex<HashMap<String, u32>>>,
 }
 
@@ -146,6 +146,8 @@ enum Outcome {
     Throttled,
     /// broker 冷却中：按给定秒数重排，不计失败。
     Retry(i64),
+    /// 平台批量冷却中：与 `not_before` 共用同一单调截止时刻，避免 drain 延迟造成拍点漂移。
+    RetryAt(Instant),
     /// 房间本身的问题（不存在、解析失败等）：按失败退避，不每拍硬打平台。
     Failed,
 }
@@ -236,7 +238,13 @@ fn batchable_platform(
     if is_batchable(room) {
         return Some("bilibili");
     }
-    if douyu_ready && room.platform == "douyu" && !room.room_key.trim().is_empty() {
+    // 斗鱼关注列表只覆盖已关注的房间；手动添加的未关注房间不能塞进批量，
+    // 否则每次都要把关注列表翻完（最多 20 页）再全部回退单房 betard。
+    if douyu_ready
+        && room.platform == "douyu"
+        && room.batch_follow
+        && !room.room_key.trim().is_empty()
+    {
         return Some("douyu");
     }
     // 抖音只有关注导入的房间能进 follow/feed；手动添加的房间不在关注列表里，
@@ -337,7 +345,7 @@ fn apply(
     entry.last_outcome = Some(match outcome {
         Outcome::Ok => "ok",
         Outcome::Throttled => "throttled",
-        Outcome::Retry(_) => "retry",
+        Outcome::Retry(_) | Outcome::RetryAt(_) => "retry",
         Outcome::Failed => "failed",
     });
     match outcome {
@@ -368,6 +376,12 @@ fn apply(
             // broker 已经知道什么时候能恢复，照着排就行，不算失败。
             entry.next_at = now + Duration::from_secs(secs.max(1) as u64);
             entry.grid_at = entry.next_at;
+            entry.backoff = true;
+        }
+        Outcome::RetryAt(until) => {
+            // 与平台批量冷却 not_before 共用精确截止时刻，冷却结束那一拍立刻参与恢复。
+            entry.next_at = until;
+            entry.grid_at = until;
             entry.backoff = true;
         }
         Outcome::Failed => {
@@ -832,9 +846,10 @@ async fn run_batch_check(
     };
     match fetched {
         Ok((statuses, unresolved, confirm_failed)) => {
-            if let Some(wait) = partial_cooldown {
-                *not_before.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(Instant::now() + Duration::from_secs(wait));
+            let partial_until =
+                partial_cooldown.map(|wait| Instant::now() + Duration::from_secs(wait));
+            if let Some(until) = partial_until {
+                *not_before.lock().unwrap_or_else(|e| e.into_inner()) = Some(until);
             }
             let returned = statuses.len();
             let live = statuses.iter().filter(|status| status.is_live).count();
@@ -866,12 +881,12 @@ async fn run_batch_check(
                     // 抖音关注页只返回在播房间：上一轮离线、这一轮仍没返回，
                     // 且整批没有不可解析项，就可以直接保持离线，不必再打两个单房请求。
                     // 上一轮在播则必须单房确认，避免批量漏项把正在录的直播误停。
-                    None if partial_cooldown.is_some() => {
+                    None if partial_until.is_some() => {
                         send_batch_outcome(
                             &tx,
                             &completed,
                             room.id,
-                            Outcome::Retry(partial_cooldown.unwrap_or(30) as i64),
+                            Outcome::RetryAt(partial_until.expect("checked is_some")),
                         );
                     }
                     None if keep_douyin_offline(&room, unresolved, &missing_streaks) => {
@@ -945,10 +960,10 @@ async fn run_batch_check(
             // 平台级短时冷却：这一拍所有房间统一按 retry_after 重排，
             // 下一批也至少等到冷却结束。
             let wait = err.retry_after().unwrap_or(30).max(5);
+            let until = Instant::now() + Duration::from_secs(wait);
             *not_before
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                Some(Instant::now() + Duration::from_secs(wait));
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(until);
             tracing::warn!(
                 error = %err,
                 platform,
@@ -958,7 +973,7 @@ async fn run_batch_check(
                 "批量状态被限流，整平台冷却"
             );
             for room in rooms {
-                send_batch_outcome(&tx, &completed, room.id, Outcome::Retry(wait as i64));
+                send_batch_outcome(&tx, &completed, room.id, Outcome::RetryAt(until));
             }
         }
         Err(err) if err.is_auth_expired() => {
@@ -977,11 +992,11 @@ async fn run_batch_check(
         Err(err) if err.is_risk_blocked() => {
             // 明确的风控拦截：逐房降级只会把 N 个请求变成新的风控证据，
             // 整平台暂停 2 分钟，等接口恢复再发下一批。
-            let wait = 120i64;
+            let wait = 120u64;
+            let until = Instant::now() + Duration::from_secs(wait);
             *not_before
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                Some(Instant::now() + Duration::from_secs(wait as u64));
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(until);
             tracing::warn!(
                 error = %err,
                 platform,
@@ -991,7 +1006,7 @@ async fn run_batch_check(
                 "批量状态被风控，整平台暂停检查"
             );
             for room in rooms {
-                send_batch_outcome(&tx, &completed, room.id, Outcome::Retry(wait));
+                send_batch_outcome(&tx, &completed, room.id, Outcome::RetryAt(until));
             }
         }
         Err(err) => {
@@ -1039,10 +1054,10 @@ fn clear_batch_missing(streaks: &Mutex<HashMap<String, u32>>, room_id: &str) {
 
 /// 连续缺项到阈值且仍标记为关注导入时，应该退回单房检查。
 fn should_clear_batch_follow(platform: &str, misses: u32, batch_follow: bool) -> bool {
-    platform == "huya" && misses >= HUYA_MISS_DEGRADE_AFTER && batch_follow
+    matches!(platform, "huya" | "douyu") && misses >= FOLLOW_MISS_DEGRADE_AFTER && batch_follow
 }
 
-/// 记一次批量缺项；虎牙连续缺 3 拍后清掉 `batch_follow`，下一拍改走单房。
+/// 记一次批量缺项；虎牙/斗鱼连续缺 3 拍后清掉 `batch_follow`，下一拍改走单房。
 ///
 /// 不能一开始就清：关注列表可能因为服务端缓存/隐私设置短暂缺项，
 /// 三次是「确实不在关注列表」和「临时抖动」之间的折中。
@@ -1065,18 +1080,20 @@ fn note_batch_missing(
             Ok(()) => {
                 tracing::warn!(
                     target: "hivecast_lib::monitor",
+                    platform,
                     room_id = %room.id,
                     room_key = %room.room_key,
                     misses,
-                    "虎牙关注房连续缺项，改为单房间检查"
+                    "关注房连续缺项，改为单房间检查"
                 );
                 clear_batch_missing(streaks, &room.id);
             }
             Err(err) => tracing::warn!(
                 target: "hivecast_lib::monitor",
+                platform,
                 room_id = %room.id,
                 error = %err,
-                "虎牙关注房缺项降级写库失败"
+                "关注房缺项降级写库失败"
             ),
         }
     }
@@ -1122,11 +1139,8 @@ fn offline_room_info(room: &hivecast_ipc::RoomRecord) -> crate::platform::RoomIn
         online: None,
         stable_id: Some(room.room_key.clone()),
         extra: serde_json::json!({
-            // 抖音必须回填内部 room_id；写成 web_rid 会让批量资格与单房信息互相覆盖。
-            "roomId": room
-                .internal_room_id
-                .clone()
-                .unwrap_or_else(|| room.room_key.clone()),
+            // 仅在已有内部 room_id 时回填；不要用 web_rid 冒充内部 room_id。
+            "roomId": room.internal_room_id,
             "liveStatus": 0,
             "videoLoop": false,
         }),
@@ -1261,6 +1275,11 @@ async fn check_room(
     let reference = room_ref(room);
     match broker.room_info_fresh(&reference).await {
         Ok(info) => check_room_info(app, db, broker, recorder, room, info).await,
+        Err(PlatformError::NotLive) => {
+            // 平台明确返回「未开播」：统一走离线状态推进，确保 is_live 归零并触发自动停录确认。
+            let info = Arc::new(offline_room_info(room));
+            check_room_info(app, db, broker, recorder, room, info).await
+        }
         Err(err) => check_room_error(app, db, recorder, room, err).await,
     }
 }
@@ -1322,11 +1341,11 @@ async fn check_room_info_deferred(
 /// 里更新在线人数，UID 永远补不上。
 fn needs_room_write(room: &hivecast_ipc::RoomRecord, info: &RoomInfo) -> bool {
     info.is_live != room.is_live
-        || info.room_name != room.title
-        || info.host_name != room.host_name
-        || info.avatar_url != room.avatar_url
-        || info.cover_url != room.cover_url
-        || info.area_name != room.area_name
+        || (!info.room_name.is_empty() && info.room_name != room.title)
+        || (!info.host_name.is_empty() && info.host_name != room.host_name)
+        || (info.avatar_url.is_some() && info.avatar_url != room.avatar_url)
+        || (info.cover_url.is_some() && info.cover_url != room.cover_url)
+        || (info.area_name.is_some() && info.area_name != room.area_name)
         || info.started_at != room.started_at
         || crate::db::platform_uid_of(info)
             .is_some_and(|uid| room.platform_uid.as_deref() != Some(uid.as_str()))
@@ -1606,8 +1625,14 @@ mod tests {
         );
         assert_eq!(
             batchable_platform(&room, true, false, false),
+            None,
+            "手动添加的斗鱼房（batch_follow=false）不进关注列表批量"
+        );
+        room.batch_follow = true;
+        assert_eq!(
+            batchable_platform(&room, true, false, false),
             Some("douyu"),
-            "登录后单个斗鱼房间也按房间号进批量"
+            "登录后关注导入的斗鱼房按房间号进批量"
         );
     }
 
@@ -1683,12 +1708,14 @@ mod tests {
     }
 
     #[test]
-    fn huya_missing_degrades_only_after_three_misses() {
-        assert!(!should_clear_batch_follow("huya", 1, true));
-        assert!(!should_clear_batch_follow("huya", 2, true));
-        assert!(should_clear_batch_follow("huya", 3, true));
-        assert!(should_clear_batch_follow("huya", 4, true));
-        assert!(!should_clear_batch_follow("huya", 3, false));
+    fn huya_and_douyu_missing_degrade_only_after_three_misses() {
+        for platform in ["huya", "douyu"] {
+            assert!(!should_clear_batch_follow(platform, 1, true));
+            assert!(!should_clear_batch_follow(platform, 2, true));
+            assert!(should_clear_batch_follow(platform, 3, true));
+            assert!(should_clear_batch_follow(platform, 4, true));
+            assert!(!should_clear_batch_follow(platform, 3, false));
+        }
         assert!(!should_clear_batch_follow("douyin", 3, true));
     }
 
@@ -1735,14 +1762,15 @@ mod tests {
     }
 
     #[test]
-    fn douyu_batch_requires_login_only() {
+    fn douyu_batch_requires_login_and_batch_follow() {
         assert!(!douyu_batch_ready(false), "未登录时不能请求关注列表");
-        assert!(douyu_batch_ready(true), "登录后 1 个房间也走批量");
+        assert!(douyu_batch_ready(true), "登录后关注房可走批量");
 
         let mut room = batch_room();
         room.platform = "douyu".into();
         room.platform_uid = None;
         room.room_key = "9999".into();
+        room.batch_follow = false;
         assert_eq!(
             batchable_platform(&room, false, false, false),
             None,
@@ -1750,8 +1778,14 @@ mod tests {
         );
         assert_eq!(
             batchable_platform(&room, true, false, false),
+            None,
+            "手动添加的斗鱼房间不在关注列表内，应走单房检查"
+        );
+        room.batch_follow = true;
+        assert_eq!(
+            batchable_platform(&room, true, false, false),
             Some("douyu"),
-            "登录后单个斗鱼房间也进批量"
+            "登录后关注导入的斗鱼房间进批量"
         );
     }
 
@@ -2161,6 +2195,64 @@ mod tests {
             assert!(at >= now - secs(3) && at <= now + secs(3));
         }
         assert_eq!(add_jitter(now, "rm-b6", secs(0)), now);
+    }
+
+    #[test]
+    fn batch_retry_at_aligns_with_cooldown_deadline_without_drift() {
+        let until = Instant::now() + secs(30);
+        let mut s = entry(0);
+        apply(
+            "rm-b4-35",
+            &mut s,
+            Outcome::RetryAt(until),
+            secs(30),
+            secs(120),
+            true,
+        );
+        assert_eq!(s.next_at, until, "RetryAt 必须精确对齐平台冷却截止时刻");
+        assert!(s.backoff);
+        assert!(
+            !batch_room_ready(&s, true, false, until - Duration::from_millis(1)),
+            "冷却未到不能提前入批"
+        );
+        assert!(
+            batch_room_ready(&s, true, false, until),
+            "冷却解封同一拍必须立即可用，不再因 drain 延迟跳过整批"
+        );
+    }
+
+    #[test]
+    fn needs_room_write_ignores_empty_offline_metadata_placeholders() {
+        let mut room = batch_room();
+        room.platform = "douyin".into();
+        room.is_live = false;
+        room.started_at = None;
+        room.title = "老标题".into();
+        room.host_name = "老主播".into();
+        room.avatar_url = Some("https://example.com/a.jpg".into());
+        room.cover_url = Some("https://example.com/c.jpg".into());
+        room.area_name = Some("分区".into());
+        let placeholder_offline = RoomInfo {
+            host_name: String::new(),
+            room_name: String::new(),
+            avatar_url: None,
+            cover_url: None,
+            area_name: None,
+            is_live: false,
+            started_at: None,
+            online: None,
+            stable_id: Some(room.room_key.clone()),
+            extra: serde_json::json!({}),
+        };
+        assert!(
+            !needs_room_write(&room, &placeholder_offline),
+            "离线空元数据占位不应反复触发整行写库"
+        );
+        room.is_live = true;
+        assert!(
+            needs_room_write(&room, &placeholder_offline),
+            "从在播翻到离线必须触发整行写库"
+        );
     }
 
     #[test]

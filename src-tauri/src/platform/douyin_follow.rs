@@ -275,8 +275,11 @@ fn parse_follow_item(item: &Value) -> Option<DouyinFollow> {
         if let Some(status) = douyin_batch::parse_room(&raw) {
             follow.is_live = follow.is_live || status.is_live;
             follow.internal_room_id = Some(status.uid);
-            if status.short_id.is_some() {
-                follow.web_rid = status.short_id;
+            if let Some(rid) = status
+                .short_id
+                .filter(|value| !value.trim().is_empty() && value.trim() != "0")
+            {
+                follow.web_rid = Some(rid);
             }
             if !status.title.trim().is_empty() {
                 follow.title = status.title;
@@ -351,10 +354,20 @@ pub async fn refresh_pool(db: &Db, app: &AppHandle) -> anyhow::Result<PoolStats>
         .collect();
     let mut remaining: HashSet<String> = pending_by_uid.keys().cloned().collect();
     let mut cursor: Option<String> = None;
+    let mut seen_cursors: HashSet<String> = HashSet::new();
+    const MAX_POOL_PAGES: usize = 100;
     let mut stats = PoolStats::default();
     let started = Instant::now();
 
     loop {
+        if stats.pages >= MAX_POOL_PAGES {
+            tracing::warn!(
+                target: "hivecast_lib::douyin_follow",
+                pages = stats.pages,
+                "抖音关注池翻页达到安全上限，本轮提前结束"
+            );
+            break;
+        }
         let page = fetch_follow_page(cursor.as_deref()).await?;
         stats.pages += 1;
         for item in page.items {
@@ -365,7 +378,12 @@ pub async fn refresh_pool(db: &Db, app: &AppHandle) -> anyhow::Result<PoolStats>
             stats.matched += 1;
             db.update_douyin_follow_status(&item)
                 .context("写回抖音关注状态失败")?;
-            if item.is_live && item.web_rid.is_some() {
+            if item.is_live
+                && item
+                    .web_rid
+                    .as_deref()
+                    .is_some_and(|rid| !rid.trim().is_empty() && rid.trim() != "0")
+            {
                 match promote(db, app, &item, saved.monitor, saved.auto_record).await {
                     Ok(Some(_)) => stats.promoted += 1,
                     Ok(None) => {}
@@ -383,10 +401,18 @@ pub async fn refresh_pool(db: &Db, app: &AppHandle) -> anyhow::Result<PoolStats>
         if remaining.is_empty() || !page.has_more {
             break;
         }
-        cursor = page.next_cursor;
-        if cursor.is_none() {
+        let Some(next) = page.next_cursor else {
+            break;
+        };
+        if !seen_cursors.insert(next.clone()) {
+            tracing::warn!(
+                target: "hivecast_lib::douyin_follow",
+                cursor = %next,
+                "抖音关注池检测到重复游标环路，中止本轮翻页"
+            );
             break;
         }
+        cursor = Some(next);
         // 页间留一点间隔，别把 77 页在一秒内打满。
         tokio::time::sleep(Duration::from_millis(120)).await;
     }
@@ -411,7 +437,11 @@ async fn promote(
     monitor: bool,
     auto_record: bool,
 ) -> anyhow::Result<Option<String>> {
-    let Some(web_rid) = item.web_rid.clone() else {
+    let Some(web_rid) = item
+        .web_rid
+        .clone()
+        .filter(|value| !value.trim().is_empty() && value.trim() != "0")
+    else {
         return Ok(None);
     };
     let internal_room_id = item.internal_room_id.clone();
@@ -501,11 +531,20 @@ fn pool_first_delay(interval: Duration) -> Duration {
     interval.min(POOL_STARTUP_MAX)
 }
 
+/// 关注池扫描连续失败时按 2x 指数退避，最高不超过 15 分钟，避免限流期反复高频刷接口。
+fn pool_error_backoff(base: Duration, consecutive_errors: u32) -> Duration {
+    const MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
+    let shift = consecutive_errors.min(4);
+    let factor = 1u32 << shift;
+    base.saturating_mul(factor).min(MAX_BACKOFF).max(base)
+}
+
 /// 关注池后台循环：启动后先检查一次，之后跟随「监控检测间隔」。
 /// 间隔为 0（关闭自动检测）时暂停检查，改回正数后重新开始。
 pub async fn pool_loop(db: std::sync::Arc<Db>, app: AppHandle) {
     let mut interval = pool_interval(&db);
     let mut next_at = interval.map(|delay| Instant::now() + pool_first_delay(delay));
+    let mut consecutive_errors = 0u32;
     match interval {
         Some(delay) => tracing::info!(
             target: "hivecast_lib::douyin_follow",
@@ -548,14 +587,25 @@ pub async fn pool_loop(db: std::sync::Arc<Db>, app: AppHandle) {
             let now = Instant::now();
             let due = next_at.is_none_or(|at| now >= at);
             if due {
-                if let Err(err) = refresh_pool(&db, &app).await {
-                    tracing::warn!(
-                        target: "hivecast_lib::douyin_follow",
-                        error = %err,
-                        "抖音关注池扫描失败"
-                    );
-                }
-                next_at = Some(Instant::now() + delay);
+                let backoff_delay = match refresh_pool(&db, &app).await {
+                    Ok(_) => {
+                        consecutive_errors = 0;
+                        delay
+                    }
+                    Err(err) => {
+                        consecutive_errors = consecutive_errors.saturating_add(1);
+                        let backed_off = pool_error_backoff(delay, consecutive_errors);
+                        tracing::warn!(
+                            target: "hivecast_lib::douyin_follow",
+                            error = %err,
+                            consecutive_errors,
+                            next_retry_secs = backed_off.as_secs(),
+                            "抖音关注池扫描失败，已启用退避重试"
+                        );
+                        backed_off
+                    }
+                };
+                next_at = Some(Instant::now() + backoff_delay);
             }
             // 睡到下一个拍点，而不是固定 2 秒一跳：5 秒间隔不能被量化成 6 秒。
             if let Some(at) = next_at {
@@ -724,6 +774,42 @@ mod tests {
         assert_eq!(
             pool_interval_from_secs(3600),
             Some(Duration::from_secs(3600))
+        );
+    }
+
+    #[test]
+    fn filters_zero_web_rid_and_backs_off_pool_errors_with_cap() {
+        let root = serde_json::json!({
+            "status_code": 0,
+            "data": {
+                "followings": [{
+                    "uid": "456",
+                    "sec_uid": "MS4wLjAB456",
+                    "nickname": "零短号主播",
+                    "live_status": 1,
+                    "room_id": "7708405304424041099",
+                    "room_data": "{\"id_str\":\"7708405304424041099\",\"status\":2,\"owner\":{\"short_id\":0,\"web_rid\":\"0\"}}"
+                }],
+                "has_more": false
+            }
+        });
+        let page = parse_follow_page(&root, None).expect("解析");
+        assert_eq!(page.items.len(), 1);
+        assert!(
+            page.items[0].web_rid.is_none(),
+            "\"0\" 不得被当成有效 web_rid 写入关注池"
+        );
+        assert_eq!(
+            pool_error_backoff(Duration::from_secs(30), 1),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            pool_error_backoff(Duration::from_secs(30), 2),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            pool_error_backoff(Duration::from_secs(600), 4),
+            Duration::from_secs(15 * 60)
         );
     }
 

@@ -226,7 +226,7 @@ pub async fn room_add(
             _ => {}
         }
     }
-    if let Some(existing) = existing {
+    if let Some(ref existing) = existing {
         if !state.db.room_removed(&existing.id)? {
             state.db.update_room_info(&existing.id, &info)?;
             let room = state
@@ -244,13 +244,23 @@ pub async fn room_add(
 
     let settings = crate::settings::load(&state.db);
     let timestamp = now_ts();
+    let fallback_host = existing
+        .as_ref()
+        .map(|row| row.host_name.as_str())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(canonical.room_key.as_str());
+    let host_name = if info.host_name.trim().is_empty() {
+        fallback_host.to_string()
+    } else {
+        info.host_name.clone()
+    };
     let draft = RoomRecord {
         id: uuid::Uuid::new_v4().to_string(),
         platform: canonical.platform.clone(),
         room_key: canonical.room_key.clone(),
         canonical_url: canonical.canonical_url.clone(),
         title: info.room_name.clone(),
-        host_name: info.host_name.clone(),
+        host_name,
         avatar_url: info.avatar_url.clone(),
         cover_url: info.cover_url.clone(),
         area_name: info.area_name.clone(),
@@ -728,7 +738,7 @@ pub async fn rooms_import(
                     } else {
                         None
                     },
-                    batch_follow: platform == "douyin" || platform == "huya",
+                    batch_follow: matches!(platform, "douyin" | "huya" | "douyu"),
                     internal_room_id: crate::db::internal_room_id_of(&info),
                     updated_at: timestamp,
                     ..room
@@ -819,6 +829,26 @@ pub async fn rooms_import(
                                 ),
                             }
                         }
+                        // 斗鱼：先手动添加的房间导入关注后补写 batch_follow，下一拍即可进入关注列表批量。
+                        if platform == "douyu" && !room.batch_follow {
+                            match state.db.mark_platform_batch_room(&room.id, "douyu", None) {
+                                Ok(()) => {
+                                    upgraded += 1;
+                                    tracing::info!(
+                                        target: "hivecast_lib::commands",
+                                        room_id = %room.id,
+                                        room_key = room_id,
+                                        "导入关注：已有斗鱼房间加入批量状态"
+                                    );
+                                }
+                                Err(err) => tracing::warn!(
+                                    target: "hivecast_lib::commands",
+                                    room_id = %room.id,
+                                    error = %err,
+                                    "导入关注：补写斗鱼批量标记失败"
+                                ),
+                            }
+                        }
                     }
                     Err(err) => failed.push(ImportFailure {
                         uid: identity.to_string(),
@@ -872,7 +902,7 @@ pub async fn rooms_import(
             } else {
                 None
             },
-            batch_follow: platform == "douyin" || platform == "huya",
+            batch_follow: matches!(platform, "douyin" | "huya" | "douyu"),
             internal_room_id: crate::db::internal_room_id_of(&info),
         };
         match state.db.insert_room(&draft, &info) {
@@ -4271,6 +4301,85 @@ mod tests {
     }
 
     #[test]
+    fn csv_export_validates_target_and_localizes_burn_messages_in_english() {
+        let folder = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&folder.path().join("hivecast.db")).unwrap();
+        db.exec_batch_for_test(
+            "INSERT INTO task_event (task_id, kind, stage, state, message, at)
+             VALUES ('burn:s1', 'burn', 'burn', 'failed', '磁盘空间不足', 100);",
+        )
+        .unwrap();
+
+        // 1. 相对路径拒绝
+        assert!(
+            write_task_events_csv(&db, "relative.csv".into(), None, None, None, None).is_err(),
+            "相对路径必须被拒绝"
+        );
+        // 2. 非 .csv 扩展名拒绝
+        let non_csv = folder.path().join("overwrite.txt");
+        assert!(
+            write_task_events_csv(
+                &db,
+                non_csv.to_str().unwrap().into(),
+                None,
+                None,
+                None,
+                None
+            )
+            .is_err(),
+            "非 .csv 扩展名必须被拒绝"
+        );
+        assert!(!non_csv.exists());
+
+        // 3. 符号链接目标拒绝（不覆写链接指向的真实文件）
+        #[cfg(unix)]
+        {
+            let victim = folder.path().join("victim.txt");
+            std::fs::write(&victim, "keep-me").unwrap();
+            let link = folder.path().join("sneaky.csv");
+            std::os::unix::fs::symlink(&victim, &link).unwrap();
+            assert!(
+                write_task_events_csv(&db, link.to_str().unwrap().into(), None, None, None, None)
+                    .is_err(),
+                "符号链接目标必须被拒绝"
+            );
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep-me");
+        }
+
+        // 4. 英文导出本地化烧录消息，同时保留中文导出原文
+        let en_csv = folder.path().join("events_en.csv");
+        let res = write_task_events_csv(
+            &db,
+            en_csv.to_str().unwrap().into(),
+            None,
+            None,
+            None,
+            Some("en-US".into()),
+        )
+        .unwrap();
+        assert_eq!(res.written, 1);
+        let en_content = std::fs::read_to_string(&en_csv).unwrap();
+        assert!(
+            en_content.contains("Insufficient disk space"),
+            "英文导出应本地化烧录错误消息，实际：{en_content}"
+        );
+        assert!(!en_content.contains("磁盘空间不足"));
+
+        let zh_csv = folder.path().join("events_zh.csv");
+        write_task_events_csv(
+            &db,
+            zh_csv.to_str().unwrap().into(),
+            None,
+            None,
+            None,
+            Some("zh-CN".into()),
+        )
+        .unwrap();
+        let zh_content = std::fs::read_to_string(&zh_csv).unwrap();
+        assert!(zh_content.contains("磁盘空间不足"));
+    }
+
+    #[test]
     fn csv_export_uses_readable_labels_and_blocks_formulas() {
         assert_eq!(csv_stage(None, "merging"), "合并");
         assert_eq!(csv_stage(None, "postprocessing"), "后处理");
@@ -4650,7 +4759,7 @@ pub async fn credential_save(
 ) -> Result<CredentialInfo, AppError> {
     tracing::debug!(target: "hivecast_lib::commands", platform = %platform, "保存平台登录凭据");
     let info = crate::account::save_cookie(&state.db, &platform, &cookie).await?;
-    state.broker.clear_groups();
+    state.broker.clear_platform_groups(&platform);
     state
         .recorder
         .recheck_all_quality(&app, state.broker.clone(), &platform, "credential_saved");
@@ -4664,7 +4773,7 @@ pub async fn credential_delete(
 ) -> Result<(), AppError> {
     tracing::info!(target: "hivecast_lib::commands", platform = %platform, "删除平台登录凭据");
     crate::account::delete(&state.db, &platform)?;
-    state.broker.clear_groups();
+    state.broker.clear_platform_groups(&platform);
     Ok(())
 }
 
@@ -4686,7 +4795,7 @@ pub async fn bilibili_qr_poll(
 ) -> Result<QrPoll, AppError> {
     let poll = crate::account::bilibili_qr_poll(&state.db, &qrcode_key).await?;
     if poll.state == "confirmed" {
-        state.broker.clear_groups();
+        state.broker.clear_platform_groups("bilibili");
         state
             .recorder
             .recheck_all_quality(&app, state.broker.clone(), "bilibili", "qr_confirmed");
@@ -4716,7 +4825,7 @@ pub async fn douyu_qr_poll(
 ) -> Result<QrPoll, AppError> {
     let poll = crate::douyu_auth::qr_poll(&state.db, &app, &qrcode_key).await?;
     if poll.state == "confirmed" {
-        state.broker.clear_groups();
+        state.broker.clear_platform_groups("douyu");
         state.recorder.recheck_all_quality(
             &app,
             state.broker.clone(),
@@ -4769,7 +4878,7 @@ pub async fn huya_qr_poll(
     // 与 B 站/斗鱼扫码确认保持一致：确认后清一次取流缓存并重检画质。
     // 只重检虎牙，避免扫虎牙码影响其他平台正在录制的进程。
     if poll.state == "confirmed" {
-        state.broker.clear_groups();
+        state.broker.clear_platform_groups("huya");
         state
             .recorder
             .recheck_all_quality(&app, state.broker.clone(), "huya", "huya_qr_confirmed");
@@ -5439,18 +5548,35 @@ fn write_task_events_csv(
     if target.as_os_str().is_empty() {
         return Err(AppError::User("导出路径为空".into()));
     }
+    if !target.is_absolute() {
+        return Err(AppError::User("导出路径必须是绝对路径".into()));
+    }
+    if std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(AppError::User("导出路径不能是符号链接".into()));
+    }
     if target.is_dir() {
         return Err(AppError::User(
             "导出路径是一个目录，请选择 .csv 文件".into(),
         ));
     }
-    if let Some(parent) = target.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            return Err(AppError::User(format!(
-                "导出目录不存在：{}",
-                parent.display()
-            )));
-        }
+    if !target
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+    {
+        return Err(AppError::User("导出文件必须使用 .csv 扩展名".into()));
+    }
+    let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Err(AppError::User("导出路径缺少父目录".into()));
+    };
+    if !parent.exists() {
+        return Err(AppError::User(format!(
+            "导出目录不存在：{}",
+            parent.display()
+        )));
+    }
+    if !parent.is_dir() {
+        return Err(AppError::User("导出目录不是有效文件夹".into()));
     }
     let result = db.task_event_search(
         query.as_deref().unwrap_or_default(),
@@ -5458,10 +5584,9 @@ fn write_task_events_csv(
         platform.as_deref(),
         50_000,
     )?;
-    let mut file = BufWriter::new(
-        std::fs::File::create(&target)
-            .map_err(|err| AppError::User(format!("无法创建导出文件：{err}")))?,
-    );
+    let tmp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|err| AppError::User(format!("无法创建导出文件：{err}")))?;
+    let mut file = BufWriter::new(tmp);
     // 带 BOM，Excel 直接打开不会把中文表头显示成乱码。
     file.write_all("\u{feff}".as_bytes())
         .map_err(|err| AppError::User(format!("写入导出文件失败：{err}")))?;
@@ -5470,6 +5595,8 @@ fn write_task_events_csv(
     for hit in &result.hits {
         let time = crate::clock::format_local_opt(hit.at, "%Y-%m-%d %H:%M:%S")
             .unwrap_or_else(|| hit.at.to_string());
+        let mut message = hit.message.clone();
+        crate::i18n::localize_burn_message_for(lang.as_deref(), &hit.kind, &mut message);
         writeln!(
             file,
             "{},{},{},{},{},{},{},{},{},{},{}",
@@ -5486,7 +5613,7 @@ fn write_task_events_csv(
             csv_cell(&csv_stage(lang.as_deref(), &hit.stage)),
             csv_cell(&csv_state(lang.as_deref(), &hit.state)),
             hit.percent,
-            csv_cell(hit.message.as_deref().unwrap_or_default()),
+            csv_cell(message.as_deref().unwrap_or_default()),
             csv_cell(&hit.task_id),
             csv_cell(hit.run_id.as_deref().unwrap_or_default()),
         )
@@ -5494,6 +5621,17 @@ fn write_task_events_csv(
     }
     file.flush()
         .map_err(|err| AppError::User(format!("写入导出文件失败：{err}")))?;
+    let tmp = file
+        .into_inner()
+        .map_err(|err| AppError::User(format!("写入导出文件失败：{}", err.error())))?;
+    tmp.as_file()
+        .sync_all()
+        .map_err(|err| AppError::User(format!("写入导出文件失败：{err}")))?;
+    if std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(AppError::User("导出路径不能是符号链接".into()));
+    }
+    tmp.persist(&target)
+        .map_err(|err| AppError::User(format!("无法保存导出文件：{}", err.error)))?;
     if result.total > result.hits.len() as i64 {
         tracing::warn!(
             path = %target.display(),

@@ -379,7 +379,7 @@ export default function AccountSection() {
     if (checkingAllRef.current || checkingSetRef.current.size > 0) return;
     const targets = PLATFORM_SPECS.filter((spec) => {
       const cred = credMap.get(spec.id);
-      return Boolean(cred && cred.status !== "expired" && cred.refreshable);
+      return Boolean(cred && cred.status !== "expired");
     });
     if (targets.length === 0) return;
 
@@ -688,7 +688,7 @@ export default function AccountSection() {
         <Button
           size="sm"
           variant="secondary"
-          disabled={checkingAll || Object.keys(checkingPlatforms).length > 0 || stats.refreshable === 0 || items === null}
+          disabled={checkingAll || Object.keys(checkingPlatforms).length > 0 || stats.connected === 0 || items === null}
           onClick={() => void checkAllRefreshable()}
         >
           <RefreshCw className={cx("h-3.5 w-3.5", checkingAll && "animate-spin")} />
@@ -951,23 +951,21 @@ export default function AccountSection() {
                           </Button>
                         ) : (
                           <>
-                            {item.refreshable ? (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                disabled={isChecking || checkingAll || isLoggingOut}
-                                onClick={() => void checkRefresh(spec.id)}
-                              >
-                                {isChecking ? (
-                                  <>
-                                    <RefreshCw className="h-3 w-3 animate-spin" />
-                                    <span>{t("account.refreshChecking")}</span>
-                                  </>
-                                ) : (
-                                  t("account.checkShort")
-                                )}
-                              </Button>
-                            ) : null}
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={isChecking || checkingAll || isLoggingOut}
+                              onClick={() => void checkRefresh(spec.id)}
+                            >
+                              {isChecking ? (
+                                <>
+                                  <RefreshCw className="h-3 w-3 animate-spin" />
+                                  <span>{t("account.refreshChecking")}</span>
+                                </>
+                              ) : (
+                                t("account.checkShort")
+                              )}
+                            </Button>
                             <Button
                               size="sm"
                               variant="ghost"

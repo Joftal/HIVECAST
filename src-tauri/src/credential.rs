@@ -105,10 +105,14 @@ pub fn get(platform: &str) -> Option<String> {
 
 /// 按请求 URL 的域名找对应平台的 Cookie。
 ///
-/// 只认平台自己的接口域名：流地址落在 CDN（bilivideo.com、douyucdn.cn 等）上，
-/// 不该把登录态发给第三方节点。
+/// 只认平台自己的 HTTPS 接口域名：流地址落在 CDN（bilivideo.com、douyucdn.cn 等）上，
+/// 不该把登录态发给第三方节点，也绝不通过明文 HTTP 发送登录态。
 pub fn cookie_for_url(url: &str) -> Option<String> {
-    let host = url::Url::parse(url).ok()?.host_str()?.to_lowercase();
+    let parsed = url::Url::parse(url).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_lowercase();
     let platform = platform_for_host(&host)?;
     // 已标记过期的 Cookie 不再发给平台接口：斗鱼在过期态会按匿名封顶画质，
     // 但把失效登录态继续带上可能触发风控。需要复验/续期的地方都直接读
@@ -421,6 +425,26 @@ mod tests {
         assert!(is_ok("unit-status"));
         remove("unit-status");
         assert!(!is_ok("unit-status"), "删掉 Cookie 后状态不再生效");
+    }
+
+    #[test]
+    fn cookie_for_url_rejects_cleartext_http() {
+        set("douyin", "sessionid=secret");
+        assert_eq!(
+            cookie_for_url("http://v.douyin.com/iAbCdEf/"),
+            None,
+            "明文 http 请求绝不能附带平台 Cookie"
+        );
+        assert_eq!(
+            cookie_for_url("http://live.douyin.com/938611933111"),
+            None,
+            "明文 http 主站请求也不得附带 Cookie"
+        );
+        assert_eq!(
+            cookie_for_url("https://live.douyin.com/938611933111").as_deref(),
+            Some("sessionid=secret")
+        );
+        remove("douyin");
     }
 
     #[test]

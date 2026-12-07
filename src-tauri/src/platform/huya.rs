@@ -476,11 +476,15 @@ fn pick_quality(stream: &Value, qn: u32, cap_qn: u32) -> Quality {
     let rank = |bitrate: u32| if bitrate == 0 { u32::MAX } else { bitrate };
 
     if let Some(target) = hevc_bitrate_for_qn(qn) {
-        let hevc = options.iter().filter(|(_, _, codec)| *codec != 0);
-        let chosen = hevc
+        // 仅在房间确有 2K/4K 级高码率 HEVC（>=14000 或源码率 0）时走 HEVC；
+        // 无高码率 HEVC 时回落 H.264 最高蓝光档，避免误选低码率 HEVC。
+        let high_hevc = options
+            .iter()
+            .filter(|(bitrate, _, codec)| *codec != 0 && (*bitrate == 0 || *bitrate >= 14_000));
+        let chosen = high_hevc
             .clone()
             .find(|(bitrate, _, _)| *bitrate == target)
-            .or_else(|| hevc.max_by_key(|(bitrate, _, _)| rank(*bitrate)));
+            .or_else(|| high_hevc.max_by_key(|(bitrate, _, _)| rank(*bitrate)));
         if let Some((bitrate, name, _)) = chosen {
             return Quality {
                 bitrate: *bitrate,
@@ -1105,6 +1109,31 @@ mod tests {
         assert_eq!(cdn_label("TX15"), "腾讯云 15");
         assert_eq!(cdn_label("AL13"), "阿里云 13");
         assert_eq!(cdn_label("default"), "default");
+    }
+
+    #[test]
+    fn pick_quality_40000_prefers_high_h264_over_low_hevc() {
+        let low_hevc_only = serde_json::json!({
+            "vMultiStreamInfo": [
+                { "sDisplayName": "蓝光10M", "iBitRate": 10000, "iCodecType": 0 },
+                { "sDisplayName": "蓝光4M-265", "iBitRate": 4000, "iCodecType": 2 }
+            ]
+        });
+        // 全局 4K 档（40000）按虎牙上限 cap_qn=30000 钳制后进入 HEVC 分支，
+        // 房间仅有低码率 4M HEVC 时必须回落 10M H.264，不能降级成 4M HEVC。
+        let picked = pick_quality(&low_hevc_only, 40_000, 30_000);
+        assert_eq!(picked.codec, Codec::H264);
+        assert_eq!(picked.bitrate, 10_000);
+
+        let with_hdr_hevc = serde_json::json!({
+            "vMultiStreamInfo": [
+                { "sDisplayName": "蓝光10M", "iBitRate": 10000, "iCodecType": 0 },
+                { "sDisplayName": "原画20M-265", "iBitRate": 20000, "iCodecType": 2 }
+            ]
+        });
+        let picked = pick_quality(&with_hdr_hevc, 40_000, 30_000);
+        assert_eq!(picked.codec, Codec::H265);
+        assert_eq!(picked.bitrate, 20_000);
     }
 
     #[test]

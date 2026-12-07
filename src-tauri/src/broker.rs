@@ -72,8 +72,18 @@ struct Inner {
     info_inflight: HashMap<String, std::sync::Weak<AsyncMutex<()>>>,
     gates: HashMap<String, Instant>,
     failures: HashMap<String, Failure>,
-    /// 凭据变更代次：clear_groups 递增，用来丢弃在途请求的旧结果
+    /// 凭据变更代次：clear_groups 全局递增，clear_platform_groups 仅递增对应平台，用来丢弃在途请求的旧结果
     epoch: u64,
+    platform_epochs: HashMap<String, u64>,
+}
+
+impl Inner {
+    fn epoch_for(&self, platform: &str) -> (u64, u64) {
+        (
+            self.epoch,
+            self.platform_epochs.get(platform).copied().unwrap_or(0),
+        )
+    }
 }
 
 #[derive(Default)]
@@ -153,7 +163,11 @@ impl StreamBroker {
         }
         self.wait_turn(&gate_key).await;
 
-        let epoch = self.inner.lock().expect("broker 状态被污染").epoch;
+        let epoch = self
+            .inner
+            .lock()
+            .expect("broker 状态被污染")
+            .epoch_for(&room.platform);
         let adapter = adapter_for(&room.platform)?;
         let started = Instant::now();
         let result = adapter.stream_plan(room, qn).await;
@@ -181,7 +195,7 @@ impl StreamBroker {
         let mut inner = self.inner.lock().expect("broker 状态被污染");
         match result {
             Ok(plan) => {
-                if inner.epoch != epoch
+                if inner.epoch_for(&room.platform) != epoch
                     || key.credential_generation != crate::credential::generation(&key.platform)
                 {
                     tracing::debug!(
@@ -210,7 +224,7 @@ impl StreamBroker {
                 Ok(plan)
             }
             Err(err) => {
-                if inner.epoch != epoch
+                if inner.epoch_for(&room.platform) != epoch
                     || key.credential_generation != crate::credential::generation(&key.platform)
                 {
                     tracing::debug!(
@@ -272,7 +286,11 @@ impl StreamBroker {
         }
         self.wait_turn(&gate_key).await;
 
-        let epoch = self.inner.lock().expect("broker 状态被污染").epoch;
+        let epoch = self
+            .inner
+            .lock()
+            .expect("broker 状态被污染")
+            .epoch_for(&room.platform);
         let adapter = adapter_for(&room.platform)?;
         let started = Instant::now();
         let result = adapter.room_info(room).await;
@@ -297,7 +315,7 @@ impl StreamBroker {
         let mut inner = self.inner.lock().expect("broker 状态被污染");
         match result {
             Ok(info) => {
-                if inner.epoch != epoch {
+                if inner.epoch_for(&room.platform) != epoch {
                     tracing::debug!(
                         platform = room.platform,
                         room = %room.room_key,
@@ -317,7 +335,7 @@ impl StreamBroker {
                 Ok(info)
             }
             Err(err) => {
-                if inner.epoch != epoch {
+                if inner.epoch_for(&room.platform) != epoch {
                     tracing::debug!(
                         platform = room.platform,
                         room = %room.room_key,
@@ -366,12 +384,27 @@ impl StreamBroker {
     /// 候选地址里带着按登录态算出的画质，缓存 60 秒；不清的话，用户刚登录
     /// 仍可能按游客档位开录，直到下一次监控刷新。失败的冷却保留，避免把
     /// 一次凭据变更当成放行限流的理由。
+    #[cfg(test)]
     pub fn clear_groups(&self) {
         let mut inner = self.inner.lock().expect("broker 状态被污染");
         inner.groups.clear();
         inner.infos.clear();
         inner.epoch = inner.epoch.wrapping_add(1);
         tracing::debug!("账号凭据变更，已清空取流与房间信息缓存");
+    }
+
+    /// 仅清空单个平台的取流与房间信息缓存，不影响其他三个平台的预热缓存。
+    pub fn clear_platform_groups(&self, platform: &str) {
+        let mut inner = self.inner.lock().expect("broker 状态被污染");
+        let prefix = format!("{platform}:");
+        inner.groups.retain(|key, _| key.platform != platform);
+        inner.infos.retain(|key, _| !key.starts_with(&prefix));
+        let entry = inner
+            .platform_epochs
+            .entry(platform.to_string())
+            .or_insert(0);
+        *entry = entry.wrapping_add(1);
+        tracing::debug!(platform, "平台凭据变更，已清空该平台取流与房间信息缓存");
     }
 
     fn cached_plan(&self, key: &StreamKey) -> Option<Arc<StreamPlan>> {
@@ -625,6 +658,91 @@ mod tests {
         // 地址与信息缓存清掉了，失败冷却还在：续录不能替监控放行限流（B3）。
         assert!(broker.cached_info(&room_gate(&room)).is_none());
         assert!(broker.backoff_error(&room_gate(&room)).is_some());
+    }
+
+    #[test]
+    fn clear_platform_groups_only_evicts_target_platform() {
+        let broker = StreamBroker::new();
+        let bili = RoomRef {
+            platform: "bilibili".into(),
+            room_key: "100".into(),
+            canonical_url: String::new(),
+            input: String::new(),
+        };
+        let douyin = RoomRef {
+            platform: "douyin".into(),
+            room_key: "200".into(),
+            canonical_url: String::new(),
+            input: String::new(),
+        };
+        let dummy_info = || {
+            Arc::new(RoomInfo {
+                host_name: "主播".into(),
+                room_name: "房间".into(),
+                avatar_url: None,
+                cover_url: None,
+                area_name: None,
+                is_live: true,
+                started_at: Some(1),
+                online: None,
+                stable_id: None,
+                extra: serde_json::Value::Null,
+            })
+        };
+        let dummy_plan = || {
+            Arc::new(StreamPlan {
+                groups: Vec::new(),
+                qualities: Vec::new(),
+            })
+        };
+        {
+            let mut inner = broker.inner.lock().unwrap();
+            inner.groups.insert(
+                StreamKey::new(&bili, 10_000),
+                Cached {
+                    at: Instant::now(),
+                    value: dummy_plan(),
+                },
+            );
+            inner.groups.insert(
+                StreamKey::new(&douyin, 10_000),
+                Cached {
+                    at: Instant::now(),
+                    value: dummy_plan(),
+                },
+            );
+            inner.infos.insert(
+                room_gate(&bili),
+                Cached {
+                    at: Instant::now(),
+                    value: dummy_info(),
+                },
+            );
+            inner.infos.insert(
+                room_gate(&douyin),
+                Cached {
+                    at: Instant::now(),
+                    value: dummy_info(),
+                },
+            );
+        }
+
+        broker.clear_platform_groups("douyin");
+        assert!(broker.cached_info(&room_gate(&douyin)).is_none());
+        assert!(broker
+            .cached_plan(&StreamKey::new(&douyin, 10_000))
+            .is_none());
+        assert!(
+            broker.cached_info(&room_gate(&bili)).is_some(),
+            "清理抖音缓存不得误伤 B 站房间信息缓存"
+        );
+        assert!(
+            broker.cached_plan(&StreamKey::new(&bili, 10_000)).is_some(),
+            "清理抖音缓存不得误伤 B 站取流缓存"
+        );
+        let inner = broker.inner.lock().unwrap();
+        assert_eq!(inner.epoch_for("douyin"), (0, 1));
+        assert_eq!(inner.epoch_for("bilibili"), (0, 0));
     }
 
     #[test]

@@ -705,6 +705,8 @@ fn mark_expired_locked(db: &Db, app: &AppHandle, row: &CredentialRow) -> bool {
     ) {
         Ok(true) => {
             crate::credential::set_status("douyu", "expired");
+            crate::account::clear_platform_stream_cache(app, "douyu");
+            crate::account::emit_account_refresh(app);
             notify_expired(app, &row.account_name);
             true
         }
@@ -830,7 +832,7 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
     }
 
     let _guard = REFRESH_LOCK.lock().await;
-    // 等锁期间用户可能重新扫码/删除；重新读一次凭据与 LTP0，避免拿旧票据换票。
+    // 等锁期间用户可能重新扫码/删除，或上一轮续期已完成；锁内重读凭据、LTP0 与续期状态。
     let Some(row) = db
         .credentials()
         .ok()
@@ -844,6 +846,16 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
     let ltp0 = secret.refresh_token.clone();
     if ltp0.trim().is_empty() {
         return RefreshOutcome::NotRefreshable;
+    }
+    let before = crate::account::load_refresh_status(db, "douyu");
+    if !refresh_due(
+        force,
+        row.status == "expired",
+        &before,
+        row.updated_at,
+        now_ts(),
+    ) {
+        return RefreshOutcome::Refreshed;
     }
 
     let (probe_result, chain_status, jar) = safe_auth(&ltp0, &secret.device_id).await;
@@ -963,7 +975,7 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
         }
         write_status(db, &refreshed_status("已自动续期", now, false));
     }
-    crate::account::clear_stream_cache(app);
+    crate::account::clear_platform_stream_cache(app, "douyu");
     crate::account::emit_account_refresh(app);
     tracing::info!("斗鱼 Cookie 自动续期完成");
     if was_expired {
@@ -972,7 +984,7 @@ async fn refresh_once(db: &Db, app: &AppHandle, force: bool) -> RefreshOutcome {
     RefreshOutcome::Refreshed
 }
 
-/// 设置页「立即检查」：强制走一遍续期链路并返回最新状态。
+/// 设置页「立即检查」：强制走一遍续期链路；手动 Cookie（无 LTP0）执行一次真实探活复验。
 pub async fn refresh_now(db: &Db, app: &AppHandle) -> Result<RefreshStatus, AppError> {
     let has_credential = db
         .credentials()
@@ -985,11 +997,18 @@ pub async fn refresh_now(db: &Db, app: &AppHandle) -> Result<RefreshStatus, AppE
     if outcome == RefreshOutcome::NoCredential {
         return Err(AppError::User("尚未登录斗鱼".into()));
     }
+    if outcome == RefreshOutcome::NotRefreshable {
+        revalidate_inner(db, app, true).await;
+    }
     Ok(crate::account::load_refresh_status(db, "douyu"))
 }
 
 /// 运行中定期复验斗鱼登录态：没有 LTP0 的手动 Cookie 也能被发现失效。
 pub async fn revalidate(db: &Db, app: &AppHandle) {
+    revalidate_inner(db, app, false).await;
+}
+
+async fn revalidate_inner(db: &Db, app: &AppHandle, force: bool) {
     let Some(row) = db
         .credentials()
         .ok()
@@ -998,18 +1017,19 @@ pub async fn revalidate(db: &Db, app: &AppHandle) {
         return;
     };
     let status = crate::account::load_refresh_status(db, "douyu");
-    if status.checked_at > 0 && now_ts() - status.checked_at < 300 {
+    if !force && status.checked_at > 0 && now_ts() - status.checked_at < 300 {
         return;
     }
     match probe(&row.cookie).await {
         Probe::Ok => {
-            if row.status == "expired" {
-                let recovered = {
-                    let _guard = crate::account::credential_write_guard();
-                    if !cookie_is_current(&row) {
-                        tracing::info!("斗鱼复验期间 Cookie 已更新，丢弃本次恢复结果");
-                        false
-                    } else {
+            let recovered = {
+                let _guard = crate::account::credential_write_guard();
+                if !cookie_is_current(&row) {
+                    tracing::info!("斗鱼复验期间 Cookie 已更新，丢弃本次恢复结果");
+                    false
+                } else {
+                    let recovered = row.status == "expired";
+                    if recovered {
                         let _ = db.update_credential_profile(
                             "douyu",
                             "ok",
@@ -1018,22 +1038,59 @@ pub async fn revalidate(db: &Db, app: &AppHandle) {
                             now_ts(),
                         );
                         crate::credential::set_status("douyu", "ok");
-                        crate::account::emit_account_refresh(app);
+                        crate::account::clear_platform_stream_cache(app, "douyu");
                         tracing::info!("斗鱼登录态复验通过");
-                        true
                     }
-                };
-                if recovered {
-                    // 过期期间开录会被按匿名封顶；恢复登录态后主动重检一次，
-                    // 否则要等断流才会回到账号可用的最高档。
-                    recheck_recording(app, "douyu_revalidated");
+                    if force || recovered {
+                        let has_ltp0 = db
+                            .credential_secret("douyu")
+                            .ok()
+                            .flatten()
+                            .is_some_and(|s| !s.refresh_token.trim().is_empty());
+                        let next_status = RefreshStatus {
+                            checked_at: now_ts(),
+                            outcome: "fresh".into(),
+                            message: Some(
+                                if has_ltp0 {
+                                    "斗鱼登录态有效"
+                                } else {
+                                    "斗鱼登录态有效（手动 Cookie 不支持自动续期）"
+                                }
+                                .into(),
+                            ),
+                            key_stale: false,
+                            last_refreshed_at: status.last_refreshed_at,
+                        };
+                        write_status(db, &next_status);
+                        crate::account::emit_account_refresh(app);
+                    }
+                    recovered
                 }
+            };
+            if recovered {
+                // 过期期间开录会被按匿名封顶；恢复登录态后主动重检一次，
+                // 否则要等断流才会回到账号可用的最高档。
+                recheck_recording(app, "douyu_revalidated");
             }
         }
         Probe::Invalid => {
             let _guard = crate::account::credential_write_guard();
+            if !cookie_is_current(&row) {
+                return;
+            }
             if mark_expired_locked(db, app, &row) {
                 tracing::warn!("斗鱼登录态已失效，已标记过期");
+            }
+            if force {
+                let next_status = RefreshStatus {
+                    checked_at: now_ts(),
+                    outcome: "failed".into(),
+                    message: Some("斗鱼登录态已失效，请重新登录".into()),
+                    key_stale: false,
+                    last_refreshed_at: status.last_refreshed_at,
+                };
+                write_status(db, &next_status);
+                crate::account::emit_account_refresh(app);
             }
         }
         Probe::Transient => {}

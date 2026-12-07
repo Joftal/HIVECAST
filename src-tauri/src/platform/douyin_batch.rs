@@ -181,12 +181,15 @@ pub(crate) fn parse_room(raw: &Value) -> Option<LiveStatus> {
     if room_id.is_empty() {
         return None;
     }
-    let status_code = raw
-        .get("status")
-        .and_then(Value::as_i64)
-        .or_else(|| raw.get("room_status").and_then(Value::as_i64))
-        .unwrap_or(0);
-    let is_live = status_code == 2;
+    // status=2 代表直播中（4=已结束）；无 status 时回退 room_status，
+    // 而 room_status 语义相反：0=在播，2=离线。不能混用同一个 == 2 判断。
+    let is_live = if let Some(status) = raw.get("status").and_then(Value::as_i64) {
+        status == 2
+    } else if let Some(room_status) = raw.get("room_status").and_then(Value::as_i64) {
+        room_status == 0
+    } else {
+        false
+    };
     let owner = raw.get("owner");
     let owner_name = owner
         .and_then(|owner| text(owner, &["nickname", "name"]))
@@ -214,9 +217,8 @@ pub(crate) fn parse_room(raw: &Value) -> Option<LiveStatus> {
         // 批量映射用内部 room_id，和监控里的 room_key 完全一致。
         uid: room_id.clone(),
         room_id: Some(room_id),
-        short_id: owner
-            .and_then(|owner| text(owner, &["short_id", "web_rid"]))
-            .filter(|value| !value.trim().is_empty()),
+        // 优先取 web_rid 并过滤 "0" 等无效占位值，避免 short_id="0" 遮蔽真实直播间号。
+        short_id: owner.and_then(|owner| non_zero_text(owner, &["web_rid", "short_id"])),
         uname: if owner_name.trim().is_empty() {
             "抖音主播".to_string()
         } else {
@@ -231,6 +233,23 @@ pub(crate) fn parse_room(raw: &Value) -> Option<LiveStatus> {
         started_at,
         online,
     })
+}
+
+pub(crate) fn non_zero_text(value: &Value, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        let Some(field) = value.get(key) else {
+            continue;
+        };
+        let text = match field {
+            Value::String(text) => text.trim().to_string(),
+            Value::Number(number) => number.to_string(),
+            _ => continue,
+        };
+        if !text.is_empty() && text != "0" {
+            return Some(text);
+        }
+    }
+    None
 }
 
 pub(crate) fn text(value: &Value, keys: &[&str]) -> Option<String> {
@@ -357,6 +376,55 @@ mod tests {
         let root = serde_json::json!({ "status_code": 10011, "status_msg": "blocked" });
         let err = parse_feed_payload(&root).expect_err("应报错");
         assert!(err.to_string().contains("blocked"));
+    }
+
+    #[test]
+    fn room_status_2_is_offline_and_web_rid_beats_zero_short_id() {
+        let offline_raw = serde_json::json!({
+            "id_str": "7708331906513767188",
+            "room_status": 2,
+            "title": "已下播",
+            "owner": {
+                "nickname": "主播A",
+                "short_id": 0,
+                "web_rid": "938611933222"
+            }
+        });
+        let live_raw = serde_json::json!({
+            "id_str": "7708331906513767189",
+            "room_status": 0,
+            "title": "在播",
+            "owner": {
+                "nickname": "主播B",
+                "short_id": "0",
+                "web_rid": "938611933333"
+            }
+        });
+        let root = envelope(serde_json::json!([
+            { "cell_room": { "rawdata": offline_raw.to_string() } },
+            { "cell_room": { "rawdata": live_raw.to_string() } }
+        ]));
+        let parsed = parse_feed_payload(&root).expect("解析");
+        assert_eq!(parsed.statuses.len(), 2);
+        let offline = parsed
+            .statuses
+            .iter()
+            .find(|s| s.uid == "7708331906513767188")
+            .unwrap();
+        assert!(!offline.is_live, "room_status=2 必须判离线");
+        assert_eq!(offline.short_id.as_deref(), Some("938611933222"));
+
+        let live = parsed
+            .statuses
+            .iter()
+            .find(|s| s.uid == "7708331906513767189")
+            .unwrap();
+        assert!(live.is_live, "room_status=0 必须判在播");
+        assert_eq!(
+            live.short_id.as_deref(),
+            Some("938611933333"),
+            "short_id=0 不能覆盖有效 web_rid"
+        );
     }
 
     #[test]
