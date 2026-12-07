@@ -210,6 +210,9 @@ fn exact(msg: &str) -> Option<&'static str> {
         "这段录像没有可烧录的源文件" => "No source file is available for burn-in.",
         "这段录像没有弹幕文件，无法烧录" => "No danmaku file is available for burn-in.",
         "只有失败或已取消的烧录才能重试" => "Only failed or cancelled burn-in tasks can be retried.",
+        "未找到 ffmpeg，请检查安装或稍后在设置中指定路径。" => {
+            "ffmpeg was not found. Install it or set its path in Settings later."
+        }
         "未找到 ffprobe，无法预检烧录源" => "FFprobe was not found. The source cannot be checked for burn-in.",
         "读取源文件媒体信息超时" => "Reading source media information timed out.",
         "后处理已取消" => "Post-processing was cancelled.",

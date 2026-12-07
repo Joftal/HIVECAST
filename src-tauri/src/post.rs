@@ -1418,11 +1418,12 @@ async fn finish_command(
         Ok(child) => child,
         Err(err) => {
             let _ = tokio::fs::remove_file(temp).await;
-            return PostOutcome::source_only(
-                src,
-                STATE_FAILED,
-                Some(format!("启动 ffmpeg 失败：{err}")),
-            );
+            let message = if err.kind() == std::io::ErrorKind::NotFound {
+                "未找到 ffmpeg，请检查安装或稍后在设置中指定路径。".to_string()
+            } else {
+                format!("启动 ffmpeg 失败：{err}")
+            };
+            return PostOutcome::source_only(src, STATE_FAILED, Some(message));
         }
     };
     crate::process::track_child(&child);

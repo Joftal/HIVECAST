@@ -12,7 +12,9 @@ import RoomRecordingsPage from "./features/media/RoomRecordingsPage";
 import SettingsView, { type PageKey } from "./features/settings/SettingsView";
 import type { WatchSeed } from "./features/watch/WatchPage";
 import WatchSkeleton from "./features/watch/WatchSkeleton";
-import { setLanguage, setLanguagePreference, type Language } from "./i18n";
+import { detectSystemLanguage, setLanguage, setLanguagePreference, type Language } from "./i18n";
+import { formatAppNotice, isAppNoticeAllowed } from "./lib/appNoticeFormat";
+import { qualityText } from "./lib/platformText";
 import appMark from "./assets/app-mark.png";
 import CloseDialog from "./features/close/CloseDialog";
 import {
@@ -99,6 +101,10 @@ export default function App() {
     },
     [tab],
   );
+  const openSettingsRef = useRef(openSettings);
+  openSettingsRef.current = openSettings;
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const markSettingsDirty = useCallback((dirty: boolean, changedCount: number) => {
     setSettingsDirty(dirty);
@@ -131,7 +137,8 @@ export default function App() {
         if (!before) return;
         setSettingsDirty(false);
         setTab(next);
-        setSettingsUndo({ before, count: settingsChangedCount });
+        const undoCount = Object.keys(before).length;
+        if (undoCount > 0) setSettingsUndo({ before, count: undoCount });
         return;
       }
       if (next === "settings") setSettingsUndo(null);
@@ -187,23 +194,26 @@ export default function App() {
         setTheme(mode);
         setAppearance(applyTheme(mode));
       }
-      setLanguagePreference(result.language === "system" ? "system" : (result.language as Language));
+      const restoredLanguage =
+        result.language === "system" ? detectSystemLanguage() : (result.language as Language);
+      setLanguagePreference(result.language === "system" ? "system" : restoredLanguage);
       refreshFfmpeg();
-      notify.success(t("settings.undoDone"));
+      notify.success(i18n.t("settings.undoDone", { lng: restoredLanguage }));
     } catch (err) {
       notify.error(err);
     }
-  }, [settingsUndo, theme, notify, t, refreshFfmpeg]);
+  }, [settingsUndo, theme, notify, refreshFfmpeg]);
 
 
   // ffmpeg 缺失是持久环境问题：用一条不自动消失的顶层 warning toast 代替页面内的横条。
+  // 语言切换时原地刷新同一 id 的 Toast 文案，且动作按钮走 ref 避免过时 tab 闭包。
   useEffect(() => {
     if (!ffmpegMissing) {
       notify.dismiss("ffmpeg-missing");
       ffmpegToastShown.current = false;
       return;
     }
-    if (ffmpegToastShown.current) return;
+    if (ffmpegToastShown.current) notify.dismiss("ffmpeg-missing");
     ffmpegToastShown.current = true;
     notify.toast({
       id: "ffmpeg-missing",
@@ -211,11 +221,11 @@ export default function App() {
       title: t("app.ffmpegMissing"),
       action: {
         label: t("app.ffmpegFix"),
-        onClick: () => openSettings("storage"),
+        onClick: () => openSettingsRef.current("storage"),
       },
       duration: Infinity,
     });
-  }, [ffmpegMissing, notify, t, openSettings]);
+  }, [ffmpegMissing, notify, t, lang]);
 
   // 启动时读一次性设置：语言、主题与通知开关。读失败就保持默认，不打扰用户。
   useEffect(() => {
@@ -371,40 +381,15 @@ export default function App() {
         const off = await onAppNotice((notice) => {
           if (notice.suppress) return;
           const current = notifyRef.current;
-          if (!current) return;
-          const allowed =
-            notice.kind === "credential_expired"
-              ? current.notifyAuth
-              : notice.kind === "started" || notice.kind === "ended"
-                ? current.notifyEnabled
-                : current.notifyError;
-          if (!allowed) return;
-          const key =
-            notice.kind === "disk_full"
-              ? "diskFull"
-              : notice.kind === "disk_lost"
-                ? "diskLost"
-                : notice.kind === "view_failed"
-                  ? "viewFailed"
-                  : notice.kind === "credential_expired"
-                    ? "credentialExpired"
-                    : notice.kind === "quality_fallback"
-                      ? "qualityFallback"
-                      : notice.kind === "quality_upgraded"
-                        ? "qualityUpgraded"
-                        : notice.kind;
-          const title = t(`notice.${key}.title`);
-          const body = t(`notice.${key}.body`, { host: notice.hostName, detail: notice.detail ?? "" });
+          if (!current || !isAppNoticeAllowed(notice.kind, current)) return;
+          const { title, body, toastType } = formatAppNotice(
+            notice,
+            (key, params) => (params ? tRef.current(key, params) : tRef.current(key)),
+            (value) => qualityText(value),
+          );
           if (granted) sendNotification({ title, body });
           notify.toast({
-            type:
-              notice.kind === "started" || notice.kind === "ended"
-                ? "success"
-                : notice.kind === "quality_fallback" || notice.kind === "quality_upgraded"
-                  ? "info"
-                  : notice.kind === "credential_expired"
-                    ? "warning"
-                    : "error",
+            type: toastType,
             title,
             description: body,
           });
@@ -420,7 +405,7 @@ export default function App() {
       disposed = true;
       unlisten?.();
     };
-  }, [notify, t]);
+  }, [notify]);
 
   const dark = appearance === "dark";
   // macOS 用 Overlay 标题栏，红绿灯浮在自绘顶栏左侧，需要给它让位。

@@ -249,6 +249,9 @@ async fn merge_parts(parts: &[PathBuf], output: &Path) -> Result<u64, String> {
             return Err("应用正在退出，已取消分片合并".into())
         }
         Err(err) if err.kind() == std::io::ErrorKind::TimedOut => return Err("合并超时".into()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err("未找到 ffmpeg，请检查安装或稍后在设置中指定路径。".into())
+        }
         Err(err) => return Err(format!("启动 ffmpeg 失败：{err}")),
     };
     if !run.status.success() {

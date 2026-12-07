@@ -1,5 +1,6 @@
 import { pollWhileVisible } from "../../lib/windowPolling";
 import { onWindowVisibility } from "../../lib/ipc";
+import { layerHandlesKey } from "../../lib/keyboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { TFunction } from "i18next";
@@ -295,10 +296,10 @@ function StageRail({ run }: { run: RunView }) {
     <div className="flex items-center gap-1.5">
       {run.stages.map((stage, index) => {
         const node = {
-          done: "border-live/40 bg-live text-white",
-          active: "border-accent bg-accent text-white",
-          failed: "border-rec bg-rec text-white",
-          partial: "border-warn/40 bg-warn text-white",
+          done: "border-live/40 bg-live text-accent-ink",
+          active: "border-accent bg-accent text-accent-ink",
+          failed: "border-rec bg-rec text-accent-ink",
+          partial: "border-warn/40 bg-warn text-accent-ink",
           cancelled: "border-line bg-raised text-faint",
           skipped: "border-line bg-surface text-faint",
           pending: "border-line bg-surface text-faint",
@@ -711,6 +712,7 @@ function DetailDrawer({
       : { label: t("tasks.detailStarting"), value: run.id.slice("starting:".length) };
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      if (layerHandlesKey(event)) return;
       if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", handler);
@@ -1214,6 +1216,7 @@ export default function TasksPage({
   const notify = useNotify();
   const [center, setCenter] = useState<TaskCenter>(EMPTY_CENTER);
   const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const [platformFilter, setPlatformFilter] = useState<string | null>(null);
   const [roomFilter, setRoomFilter] = useState<string | null>(null);
@@ -1266,10 +1269,12 @@ export default function TasksPage({
       if (!mountedRef.current || seq <= appliedLoadSeq.current) return { ok: false, stale: true };
       appliedLoadSeq.current = seq;
       setCenter(next);
+      setLoadFailed(false);
       loadErrorShown.current = false;
       return { ok: true, stale: false };
     } catch (err) {
       if (!mountedRef.current || seq <= appliedLoadSeq.current) return { ok: false, stale: true };
+      if (appliedLoadSeq.current === 0) setLoadFailed(true);
       if (seq > settledLoadSeq.current && !loadErrorShown.current) {
         loadErrorShown.current = true;
         notify.error(err);
@@ -1668,6 +1673,18 @@ export default function TasksPage({
           <div className="flex flex-1 items-center justify-center" aria-live="polite">
             <span className="sr-only">{t("tasks.loading")}</span>
           </div>
+        ) : loadFailed ? (
+          <PageEmpty
+            className="flex-1"
+            title={t("tasks.loadFailedTitle")}
+            description={t("tasks.loadFailedBody")}
+            icon={<EmptyArt kind="tasks" />}
+            action={
+              <Button size="sm" variant="secondary" onClick={() => void load()}>
+                {t("common.retry")}
+              </Button>
+            }
+          />
         ) : center.summary.rooms === 0 && allRuns.length === 0 && center.incidents.length === 0 ? (
           <PageEmpty
             className="flex-1"

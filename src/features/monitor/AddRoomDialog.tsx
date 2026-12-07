@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
 import { Button, Switch } from "../../components/ui/Controls";
@@ -25,20 +25,25 @@ export default function AddRoomDialog({ open, onOpenChange, onAdded }: Props) {
   const [monitor, setMonitor] = useState(true);
   const [autoRecord, setAutoRecord] = useState(true);
   const [adding, setAdding] = useState(false);
+  const reqSeqRef = useRef(0);
 
   useEffect(() => {
+    reqSeqRef.current += 1;
     if (open) return;
     setInput("");
     setMonitor(true);
     setAutoRecord(true);
+    setAdding(false);
   }, [open]);
 
   async function add() {
     const value = input.trim();
     if (!value || adding) return;
+    const seq = ++reqSeqRef.current;
     setAdding(true);
     try {
       const result = await roomAdd(value, monitor, autoRecord);
+      if (seq !== reqSeqRef.current) return;
       setInput("");
       setMonitor(true);
       setAutoRecord(true);
@@ -51,9 +56,10 @@ export default function AddRoomDialog({ open, onOpenChange, onAdded }: Props) {
       }
       await onAdded?.(result);
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       notify.error(err);
     } finally {
-      setAdding(false);
+      if (seq === reqSeqRef.current) setAdding(false);
     }
   }
 

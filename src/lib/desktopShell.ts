@@ -1,4 +1,5 @@
 import { isTauri } from "./ipc";
+import { shouldAllowNativeContextMenu } from "./contextMenuGuard";
 
 /** 桌面壳：收掉 WebView2 的浏览器默认行为。
  *  右键菜单、F12 / Ctrl+Shift+I/J/C、Ctrl+R/P/U 都不该出现在桌面应用里。 */
@@ -9,6 +10,9 @@ export function installDesktopShellGuards(): void {
   window.addEventListener(
     "contextmenu",
     (event) => {
+      const selected =
+        typeof window.getSelection === "function" ? (window.getSelection()?.toString() ?? "") : "";
+      if (shouldAllowNativeContextMenu(event.target, selected)) return;
       event.preventDefault();
     },
     { capture: true },

@@ -59,7 +59,7 @@
   .trigger[data-variant="bare"]:hover { border-color: transparent; background: var(--surface-muted); color: var(--foreground); box-shadow: none; }
 }
 .trigger[data-variant="bare"][data-state="open"] { border-color: transparent; background: var(--surface-muted); color: var(--foreground); box-shadow: none; }
-.trigger[data-variant="bare"][data-active] { color: var(--accent-text); }
+.trigger[data-variant="bare"][data-active] { color: var(--accent-strong); }
 .trigger[data-variant="bare"][data-active] .chevron { color: currentColor; }
 
 /* HIVECAST: 行尾「⋯」图标触发器；label/chevron 不渲染，命中区 28×28。 */

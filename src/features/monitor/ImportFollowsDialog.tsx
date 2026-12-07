@@ -141,11 +141,16 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
 
     void (async () => {
       if (source === "bilibili") {
+        const byUid = new Map<string, FollowingUser>();
+        const absorb = (items: FollowingUser[]) => {
+          for (const item of items) byUid.set(item.uid, item);
+          return Array.from(byUid.values());
+        };
         let all: FollowingUser[] = [];
         try {
           const first = await bilibiliFollowings(1);
           if (cancelled) return;
-          all = [...first.items];
+          all = absorb(first.items);
           const count = first.total || all.length;
           const pageSize = first.pageSize || 50;
           const pages = Math.max(1, Math.ceil(count / pageSize));
@@ -157,7 +162,7 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
             if (cancelled) return;
             const next = await bilibiliFollowings(page);
             if (cancelled) return;
-            all = [...all, ...next.items];
+            all = absorb(next.items);
             setUsers(all);
             setPageProgress({ done: page, total: pages });
           }
@@ -285,11 +290,11 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
     return keys;
   }, [rooms, source, douyinMeta]);
 
-  // 先手动添加、后导入关注的抖音 / 虎牙房间：已经建房但 batch_follow 还是 0。
+  // 先手动添加、后导入关注的抖音 / 虎牙 / 斗鱼房间：已经建房但 batch_follow 还是 0。
   // 允许再次勾选，导入时后端只补批量标记，不会重复建房。
   const batchUpgradableKeys = useMemo(() => {
     const keys = new Set<string>();
-    if (source !== "douyin" && source !== "huya") return keys;
+    if (source !== "douyin" && source !== "huya" && source !== "douyu") return keys;
     for (const view of rooms) {
       if (view.room.platform !== source || view.room.batchFollow) continue;
       keys.add(view.room.roomKey);
@@ -304,7 +309,7 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
     (!!status?.roomId && existing.has(status.roomId)) ||
     (!!status?.shortId && existing.has(status.shortId));
   const isBatchUpgradable = (user: FollowingUser, status?: LiveStatus) =>
-    (source === "douyin" || source === "huya") &&
+    (source === "douyin" || source === "huya" || source === "douyu") &&
     (batchUpgradableKeys.has(user.uid) ||
       (!!status?.roomId && batchUpgradableKeys.has(status.roomId)) ||
       (!!status?.shortId && batchUpgradableKeys.has(status.shortId)));
@@ -356,7 +361,7 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
       if (meta?.inPool && !meta.promotedRoomId) pool += 1;
     }
     return { all: users.length, live, room, existing: added, new: fresh, pool };
-  }, [users, statuses, existing, douyinMeta]);
+  }, [users, statuses, existing, douyinMeta, batchUpgradableKeys]);
 
   const visibleSelectable = filtered.filter((user) => canImport(user, statuses.get(user.uid)));
   const allVisibleSelected =
@@ -426,6 +431,8 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
     }
 
     setImporting(true);
+    setResult(null);
+    setPoolResult(null);
     try {
       let imported: ImportRoomsResult | null = null;
       let pooled: DouyinPoolAddResult | null = null;
@@ -561,7 +568,13 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && importing) return;
+        onOpenChange(next);
+      }}
+    >
       <DialogContent
         title={
           source === "douyin"

@@ -742,7 +742,11 @@ impl ViewManager {
                     %err,
                     "启动观看转封装失败"
                 );
-                AppError::Ffmpeg(format!("启动转封装失败：{err}"))
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    AppError::FfmpegMissing
+                } else {
+                    AppError::Ffmpeg(format!("启动转封装失败：{err}"))
+                }
             })?;
             crate::process::track_child(&child);
             self.server.register(&session_id, dir.clone());

@@ -20,6 +20,11 @@ import { drawDanmakuText } from "../src/features/watch/danmakuStyle.ts";
 import { ReplayEmotes } from "../src/features/watch/replayEmote.ts";
 import { DEFAULT_PREFS, resolveLoadedGlobalPrefs } from "../src/lib/danmakuPrefsCore.ts";
 import { videoCodecSupported } from "../src/lib/codecSupport.ts";
+import { shouldHandleUndoHotkey } from "../src/components/arc/undo-toast/undoToastGuard.ts";
+import { countDeferredSettingChanges } from "../src/features/settings/settingsDiff.ts";
+import { formatAppNotice, isAppNoticeAllowed } from "../src/lib/appNoticeFormat.ts";
+import { shouldAllowNativeContextMenu } from "../src/lib/contextMenuGuard.ts";
+import { parseTags } from "../src/features/monitor/roomRuleInput.ts";
 import { translationKeys } from "./translation-keys.mjs";
 
 test("conditional translation calls check both alternatives", () => {
@@ -291,4 +296,164 @@ test("videoCodecSupported treats unknown codecs as compatible and probes known c
   assert.equal(videoCodecSupported("h264"), true);
   assert.equal(videoCodecSupported("h265"), true);
   assert.equal(videoCodecSupported("av1"), false);
+});
+
+test("UndoToast hotkey ignores Shift/Alt modifiers, editable inputs, and active modal layers", (t) => {
+  let layers = [];
+  const original = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: { querySelectorAll: () => layers },
+  });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "document", original);
+    else delete globalThis.document;
+  });
+
+  const bodyTarget = { tagName: "DIV", isContentEditable: false };
+  const inputTarget = { tagName: "INPUT", isContentEditable: false };
+  const editableTarget = { tagName: "DIV", isContentEditable: true };
+
+  assert.equal(
+    shouldHandleUndoHotkey({ key: "z", metaKey: true, defaultPrevented: false, target: bodyTarget }),
+    true,
+  );
+  assert.equal(
+    shouldHandleUndoHotkey({ key: "Z", ctrlKey: true, defaultPrevented: false, target: bodyTarget }),
+    true,
+  );
+  assert.equal(
+    shouldHandleUndoHotkey({ key: "z", metaKey: true, shiftKey: true, defaultPrevented: false, target: bodyTarget }),
+    false,
+  );
+  assert.equal(
+    shouldHandleUndoHotkey({ key: "z", ctrlKey: true, altKey: true, defaultPrevented: false, target: bodyTarget }),
+    false,
+  );
+  assert.equal(
+    shouldHandleUndoHotkey({ key: "z", metaKey: true, defaultPrevented: false, target: inputTarget }),
+    false,
+  );
+  assert.equal(
+    shouldHandleUndoHotkey({ key: "z", metaKey: true, defaultPrevented: false, target: editableTarget }),
+    false,
+  );
+
+  layers = [{ contains: () => false }];
+  assert.equal(
+    shouldHandleUndoHotkey({ key: "z", metaKey: true, defaultPrevented: false, target: bodyTarget }),
+    false,
+  );
+});
+
+test("immediate system preferences never count as deferred settings changes", () => {
+  const base = {
+    language: "zh-CN",
+    theme: "system",
+    closeAction: "ask",
+    preventSleep: false,
+    monitorIntervalSec: 30,
+  };
+  assert.equal(
+    countDeferredSettingChanges(base, { ...base, closeAction: "tray", preventSleep: true }),
+    0,
+  );
+  assert.equal(
+    countDeferredSettingChanges(base, { ...base, closeAction: "quit", language: "en-US" }),
+    1,
+  );
+  assert.equal(
+    countDeferredSettingChanges(base, { ...base, theme: "dark", monitorIntervalSec: 15 }),
+    2,
+  );
+});
+
+test("app notices localize credential expiry per platform and route quality events to notifyEnabled", async () => {
+  for (const [lang, expectedDouyin, expectedBili] of [
+    ["zh-CN", "抖音", "B 站"],
+    ["en-US", "Douyin", "Bilibili"],
+  ]) {
+    const translation = JSON.parse(readFileSync(new URL(`../src/i18n/${lang}.json`, import.meta.url)));
+    const i18n = createInstance();
+    await i18n.init({ lng: lang, resources: { [lang]: { translation } } });
+    const tr = (key, params) => i18n.t(key, params);
+
+    const douyin = formatAppNotice(
+      { kind: "credential_expired", hostName: "测试账号", detail: "douyin" },
+      tr,
+    );
+    assert.ok(douyin.body.includes(expectedDouyin), douyin.body);
+    assert.ok(!douyin.body.includes(expectedBili), douyin.body);
+    assert.ok(!douyin.body.includes("扫码") && !douyin.body.includes("QR"), douyin.body);
+    assert.equal(douyin.toastType, "warning");
+
+    const huya = formatAppNotice(
+      { kind: "credential_expired", hostName: "虎牙号", detail: "huya" },
+      tr,
+    );
+    assert.ok(huya.body.includes(lang === "zh-CN" ? "虎牙" : "Huya"), huya.body);
+
+    const fallback = formatAppNotice(
+      { kind: "quality_fallback", hostName: "主播A", detail: "原画" },
+      tr,
+      (q) => (lang === "en-US" && q === "原画" ? "Original" : q),
+    );
+    assert.ok(fallback.body.includes(lang === "en-US" ? "Original" : "原画"), fallback.body);
+    assert.equal(fallback.toastType, "info");
+  }
+
+  assert.equal(
+    isAppNoticeAllowed("quality_fallback", { notifyEnabled: false, notifyError: true, notifyAuth: true }),
+    false,
+  );
+  assert.equal(
+    isAppNoticeAllowed("quality_upgraded", { notifyEnabled: true, notifyError: false, notifyAuth: false }),
+    true,
+  );
+  assert.equal(
+    isAppNoticeAllowed("credential_expired", { notifyEnabled: false, notifyError: false, notifyAuth: true }),
+    true,
+  );
+});
+
+test("describeError localizes structured ffmpeg and system error codes cleanly", () => {
+  assert.equal(
+    describeError({ code: "ffmpeg_missing", message: "ffmpeg not found in PATH" }, { lng: "zh-CN" }),
+    "未找到 ffmpeg，请检查安装或稍后在设置中指定路径。",
+  );
+  assert.equal(
+    describeError(
+      { code: "ffmpeg_failed", message: "ffmpeg failed: 启动 ffmpeg 失败：program not found" },
+      { lng: "zh-CN" },
+    ),
+    "未找到 ffmpeg，请检查安装或稍后在设置中指定路径。",
+  );
+  assert.equal(
+    describeError({ code: "ffmpeg_failed", message: "ffmpeg failed: exit 1" }, { lng: "zh-CN" }),
+    "FFmpeg 执行失败：exit 1",
+  );
+  assert.equal(
+    describeError({ code: "ffmpeg_missing", message: "ffmpeg not found in PATH" }, { lng: "en-US" }),
+    "ffmpeg was not found. Install it or set its path in Settings later.",
+  );
+  assert.equal(
+    describeError({ code: "io", message: "io error: denied" }, { lng: "zh-CN" }),
+    "文件读写失败：denied",
+  );
+  assert.equal(describeError({ code: "io", message: "example" }, { lng: "zh-CN" }), "example");
+});
+
+test("desktop context menu allows editable inputs and non-empty text selection", () => {
+  assert.equal(shouldAllowNativeContextMenu({ tagName: "INPUT", type: "text" }, ""), true);
+  assert.equal(shouldAllowNativeContextMenu({ tagName: "INPUT", type: "url" }, ""), true);
+  assert.equal(shouldAllowNativeContextMenu({ tagName: "TEXTAREA" }, ""), true);
+  assert.equal(shouldAllowNativeContextMenu({ tagName: "DIV", isContentEditable: true }, ""), true);
+  assert.equal(shouldAllowNativeContextMenu({ tagName: "DIV" }, "selected text"), true);
+  assert.equal(shouldAllowNativeContextMenu({ tagName: "INPUT", type: "checkbox" }, ""), false);
+  assert.equal(shouldAllowNativeContextMenu({ tagName: "BUTTON" }, ""), false);
+  assert.equal(shouldAllowNativeContextMenu({ tagName: "DIV" }, "   "), false);
+});
+
+test("parseTags trims and deduplicates tags case-insensitively while keeping order", () => {
+  assert.deepEqual(parseTags("测试, 测试， foo, Foo, bar,  "), ["测试", "foo", "bar"]);
 });

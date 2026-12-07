@@ -31,7 +31,7 @@ export function SelectMenu({ value, options, onChange, placeholder, icon, ariaLa
 
   return (
     <DropdownMenu
-      label={current?.label ?? placeholder ?? ""}
+      label={current?.label ?? placeholder ?? value}
       items={items}
       icon={icon}
       morphLabel={false}

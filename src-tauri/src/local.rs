@@ -637,9 +637,13 @@ fn spawn_window(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
 
-    let child = command
-        .spawn()
-        .map_err(|err| AppError::Ffmpeg(format!("启动本地回放失败：{err}")))?;
+    let child = command.spawn().map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            AppError::FfmpegMissing
+        } else {
+            AppError::Ffmpeg(format!("启动本地回放失败：{err}"))
+        }
+    })?;
     crate::process::track_child(&child);
     Ok(child)
 }

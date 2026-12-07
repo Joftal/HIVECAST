@@ -70,6 +70,7 @@
       "blockAudioNotAac": "源音频不是 AAC，请改用 AAC 192k/128k 或移除音频。",
       "blockLowDisk": "磁盘剩余空间不足。",
     "blockGeneric": "烧录预检未通过，请打开烧录弹窗查看原因。",
+      "blockUnknown": "当前无法开始烧录（原因代码：{{code}}）。",
       "preflightFailed": "烧录预检失败"
   },
   "media": {
@@ -313,6 +314,8 @@
     "stageSkipped": "已跳过",
     "stageUnknown": "未知阶段",
     "stateQueued": "排队中",
+    "loadFailedTitle": "任务列表加载失败",
+    "loadFailedBody": "读取任务状态时出错，可以重试一次。",
     "statePending": "等待中",
     "stateSkipped": "已跳过",
     "stateUnknown": "未知",
@@ -633,6 +636,8 @@
     "notifyAuth": "登录失效",
     "notifyAuthHint": "Cookie 过期需要重新登录时提醒",
     "savedAll": "所有更改已保存",
+    "loadFailedTitle": "设置加载失败",
+    "loadFailedBody": "读取应用设置时出错，可以重试一次。",
     "saveChanges": "保存",
     "undo": "撤销",
     "pendingChanges": "未保存的设置修改",
@@ -868,6 +873,7 @@
     "noMatchBody": "调整关键词、平台或标签筛选再试试。",
     "filterTag": "标签",
     "allTags": "全部标签",
+    "allPlatforms": "全部平台",
     "roomInfo": "直播间信息",
     "currentRecording": "当前录制",
     "recordingFile": "文件",
@@ -1173,11 +1179,16 @@
     },
     "credentialExpired": {
       "title": "登录态失效",
-      "body": "{{host}} 的 B 站登录已过期，请在设置里重新扫码"
+      "body": "{{host}} 的 {{platform}} 登录已过期，请在设置里重新登录"
     }
   },
   "error": {
     "ffmpegMissing": "未找到 ffmpeg，请检查安装或稍后在设置中指定路径。",
+    "ffmpegFailed": "FFmpeg 执行失败：{{detail}}",
+    "io": "文件读写失败：{{detail}}",
+    "pathInvalid": "路径不可访问：{{detail}}",
+    "db": "数据库读写失败：{{detail}}",
+    "internal": "内部错误：{{detail}}",
     "generic": "操作失败：{{message}}"
   },
   "platformName": {

@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { Button, Switch } from "../../components/ui/Controls";
 import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
 import type { ActiveTask } from "../../lib/ipc";
+import { qualityText } from "../../lib/platformText";
 
 type Props = {
   tasks: ActiveTask[];
@@ -52,7 +53,7 @@ export default function CloseDialog({
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[12px] text-ink">{task.title}</span>
                   {task.detail ? (
-                    <span className="mt-0.5 block truncate text-[10.5px] text-faint">{task.detail}</span>
+                    <span className="mt-0.5 block truncate text-[10.5px] text-faint">{qualityText(task.detail)}</span>
                   ) : null}
                 </span>
               </li>

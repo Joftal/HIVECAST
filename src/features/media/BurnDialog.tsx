@@ -264,9 +264,14 @@ export default function BurnDialog({
               <p className="rounded-[7px] border border-rec/30 bg-rec/10 px-3 py-2 text-[11px] text-rec">
                 {t("burn.withDetail", { message: t("burn.preflightFailed"), detail: failed })}
               </p>
-            ) : blockedKey ? (
+            ) : blocked ? (
               <p className="rounded-[7px] border border-rec/30 bg-rec/10 px-3 py-2 text-[11px] text-rec">
-                {preflight?.blockedDetail ? t("burn.withDetail", {message: t(blockedKey), detail: preflight.blockedDetail}) : t(blockedKey)}
+                {(() => {
+                  const base = blockedKey ? t(blockedKey) : t("burn.blockUnknown", { code: blocked });
+                  return preflight?.blockedDetail
+                    ? t("burn.withDetail", { message: base, detail: preflight.blockedDetail })
+                    : base;
+                })()}
               </p>
             ) : loading ? (
               <p className="text-[11px] text-faint">{t("common.loading")}</p>

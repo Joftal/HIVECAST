@@ -111,11 +111,12 @@ export function TagInput({ label, value, defaultValue = [], onValueChange, place
   }
   function remove(tag: string) { update(tags.filter(item => item !== tag)); setPicked(null); say(`Removed ${tag}`); inputRef.current?.focus(); }
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const { key, currentTarget: input } = event;
     const atStart = input.selectionStart === 0 && input.selectionEnd === 0;
     const index = active === null ? tags.length : tags.indexOf(active);
     let handled = true;
-    if (key === "Enter" || key === ",") add();
+    if (key === "Enter" || key === "," || key === "，") add();
     else if ((key === "Backspace" || key === "Delete") && active !== null) remove(active);
     else if (key === "Backspace" && atStart && tags.length) pick(tags[tags.length - 1]!);
     else if (key === "ArrowLeft" && (atStart || active !== null) && index > 0) pick(tags[index - 1]!);

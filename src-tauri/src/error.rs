@@ -58,14 +58,68 @@ impl AppError {
 
     /// 展示给用户/写进通知的文案。日志仍用 Display 的中文原文。
     pub fn localized_message(&self) -> String {
-        match self {
-            AppError::User(message) => crate::i18n::translate(message),
-            AppError::Platform { message, .. } => crate::i18n::translate(message),
-            AppError::Internal(message) => crate::i18n::translate(message),
-            AppError::Ffmpeg(message) => {
-                format!("ffmpeg failed: {}", crate::i18n::translate(message))
+        self.localized_message_for(crate::i18n::is_english())
+    }
+
+    pub fn localized_message_for(&self, english: bool) -> String {
+        let tr = |msg: &str| {
+            if english {
+                crate::i18n::translate_to_english(msg)
+            } else {
+                msg.to_string()
             }
-            other => other.to_string(),
+        };
+        match self {
+            AppError::FfmpegMissing => if english {
+                "ffmpeg was not found. Install it or set its path in Settings later."
+            } else {
+                "未找到 ffmpeg，请检查安装或稍后在设置中指定路径。"
+            }
+            .to_string(),
+            AppError::Ffmpeg(message) => {
+                let translated = tr(message);
+                if english {
+                    format!("FFmpeg failed: {translated}")
+                } else {
+                    translated
+                }
+            }
+            AppError::Io(err) => {
+                if english {
+                    format!("File I/O error: {err}")
+                } else {
+                    format!("文件读写失败：{err}")
+                }
+            }
+            AppError::Path(message) => {
+                let translated = tr(message);
+                if english {
+                    format!("Path is not accessible: {translated}")
+                } else {
+                    format!("路径不可访问：{translated}")
+                }
+            }
+            AppError::Db(message) => {
+                let translated = tr(message);
+                if english {
+                    format!("Database error: {translated}")
+                } else {
+                    format!("数据库读写失败：{translated}")
+                }
+            }
+            AppError::User(message) => tr(message),
+            AppError::Platform { message, .. } => tr(message),
+            AppError::Internal(message) => tr(message),
+            AppError::Published { path, message } => {
+                let translated = tr(message);
+                if english {
+                    format!(
+                        "Burned video was saved to {path}. Retry or restart to register it: {translated}"
+                    )
+                } else {
+                    format!("烧录成品已保存到 {path}，重试或重启可补登记：{translated}")
+                }
+            }
         }
     }
 }
@@ -86,5 +140,48 @@ impl serde::Serialize for AppError {
         st.serialize_field("code", self.code())?;
         st.serialize_field("message", &self.localized_message())?;
         st.end()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppError;
+
+    #[test]
+    fn localized_errors_hide_raw_english_prefixes_in_zh_cn() {
+        assert_eq!(
+            AppError::FfmpegMissing.localized_message_for(false),
+            "未找到 ffmpeg，请检查安装或稍后在设置中指定路径。"
+        );
+        let ffmpeg_msg =
+            AppError::Ffmpeg("启动 ffmpeg 失败：权限不足".into()).localized_message_for(false);
+        assert!(!ffmpeg_msg.contains("ffmpeg failed:"));
+        assert!(ffmpeg_msg.contains("启动 ffmpeg 失败"));
+
+        let io_msg = AppError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        ))
+        .localized_message_for(false);
+        assert!(io_msg.starts_with("文件读写失败："));
+        assert!(!io_msg.contains("io error:"));
+
+        let path_msg = AppError::Path("/tmp/test".into()).localized_message_for(false);
+        assert!(path_msg.starts_with("路径不可访问："));
+
+        let db_msg = AppError::Db("locked".into()).localized_message_for(false);
+        assert!(db_msg.starts_with("数据库读写失败："));
+
+        assert_eq!(
+            AppError::FfmpegMissing.localized_message_for(true),
+            "ffmpeg was not found. Install it or set its path in Settings later."
+        );
+        assert!(AppError::Ffmpeg("ffmpeg 执行失败".into())
+            .localized_message_for(true)
+            .starts_with("FFmpeg failed: "));
+        assert_eq!(
+            crate::i18n::translate_to_english("未找到 ffmpeg，请检查安装或稍后在设置中指定路径。"),
+            "ffmpeg was not found. Install it or set its path in Settings later."
+        );
     }
 }

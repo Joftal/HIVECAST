@@ -6,6 +6,7 @@ import InfoTip from "../../components/ui/InfoTip";
 import { roomSetRules } from "../../lib/ipc";
 import type { RoomRecord } from "../../lib/bindings/RoomRecord";
 import { useNotify } from "../../lib/notify";
+import { parseTags } from "./roomRuleInput";
 
 const inputClass =
   "focus-ring h-8 w-full rounded-ctl border border-line bg-surface px-2 text-[12px] text-ink transition-colors placeholder:text-faint hover:border-line-strong";
@@ -47,9 +48,10 @@ export default function RoomRules({ room, busy }: { room: RoomRecord; busy: bool
     if (saving || busy) return;
     setSaving(true);
     try {
+      const normalizedTags = parseTags(tags).join(", ");
       await roomSetRules(room.id, {
         note: note.trim(),
-        tags: tags.trim(),
+        tags: normalizedTags,
         titleInclude: titleInclude.trim() || null,
         titleExclude: titleExclude.trim() || null,
         splitMaxDurationSec: toOptionalNumber(splitDuration),
@@ -57,6 +59,7 @@ export default function RoomRules({ room, busy }: { room: RoomRecord; busy: bool
         notifyLive: fromChoice(notifyLive),
         notifyError: fromChoice(notifyError),
       });
+      setTags(normalizedTags);
       notify.success(t("monitor.rulesSaved"));
     } catch (err) {
       notify.error(err);

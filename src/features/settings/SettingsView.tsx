@@ -46,6 +46,7 @@ import {
 } from "../../lib/burnOptions";
 
 import { unsignedSetting } from "./numberInput";
+import { countDeferredSettingChanges } from "./settingsDiff";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -364,8 +365,11 @@ export default function SettingsView({
   const { t } = useTranslation();
   const [page, setPage] = useState<PageKey>(initialPage ?? "account");
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [initial, setInitial] = useState("");
   const [saving, setSaving] = useState(false);
+  const [pickerBusy, setPickerBusy] = useState(false);
+  const pickerBusyRef = useRef(false);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const notify = useNotify();
   const [query, setQuery] = useState("");
@@ -374,17 +378,16 @@ export default function SettingsView({
   const [logStatus, setLogStatus] = useState<LogStatus | null>(null);
   const [ffmpeg, setFfmpeg] = useState<FfmpegStatus | null>(null);
   const [trash, setTrash] = useState<TrashInfo | null>(null);
-  // 分割体积在 UI 上允许 MB/GB 切换，落库统一存 MB。
+  // 分割体积在 UI 上允许 MB/GB 切换，落库统一存 MB；草稿态保留用户正在输入的小数（如 1.05）。
   const [sizeUnit, setSizeUnit] = useState<"MB" | "GB">("MB");
+  const [sizeDraft, setSizeDraft] = useState<string | null>(null);
 
   const changedCount = useMemo(() => {
     if (!settings || !initial) return 0;
     try {
       const base = JSON.parse(initial) as Record<string, unknown>;
       const current = settings as unknown as Record<string, unknown>;
-      return Object.keys(current).filter(
-        (key) => JSON.stringify(current[key]) !== JSON.stringify(base[key]),
-      ).length;
+      return countDeferredSettingChanges(base, current);
     } catch {
       return 0;
     }
@@ -418,11 +421,14 @@ export default function SettingsView({
 
   const load = useCallback(async () => {
     if (!isTauri()) return;
+    setLoadFailed(false);
     try {
       const loaded = await settingsGet();
       setSettings(loaded);
       setInitial(JSON.stringify(loaded));
+      setSizeDraft(null);
     } catch (err) {
+      setLoadFailed(true);
       notify.error(err);
     }
   }, [notify]);
@@ -528,7 +534,10 @@ export default function SettingsView({
         const changed = settingsChanges(previous, settings);
         delete changed.closeAction;
         delete changed.preventSleep;
-        const result = Object.keys(changed).length ? await settingsUpdate(changed) : await settingsPreferences({});
+        if (Object.keys(changed).length === 0) {
+          return null;
+        }
+        const result = await settingsUpdate(changed);
         setSettings((current) => current && { ...result, ...settingsChanges(settings, current) });
         setInitial((current) => JSON.stringify({
           ...result, ...(current ? settingsChanges(previous, JSON.parse(current) as Settings) : {}),
@@ -562,6 +571,7 @@ export default function SettingsView({
     if (!initial) return;
     try {
       setSettings(JSON.parse(initial) as Settings);
+      setSizeDraft(null);
     } catch {
       // initial 只由 JSON.stringify 写入，解析失败时保持现状即可。
     }
@@ -643,7 +653,9 @@ export default function SettingsView({
   ]);
 
   const chooseFolder = async (target: "mediaRoot" | "logDir" = "mediaRoot") => {
-    if (!settings) return;
+    if (!settings || pickerBusyRef.current) return;
+    pickerBusyRef.current = true;
+    setPickerBusy(true);
     try {
       const { open: openDialog } = await import("@tauri-apps/plugin-dialog");
       const dir = await openDialog({
@@ -657,12 +669,17 @@ export default function SettingsView({
       if (typeof dir === "string" && dir.length > 0) patch({ [target]: dir });
     } catch (err) {
       notify.error(err);
+    } finally {
+      pickerBusyRef.current = false;
+      setPickerBusy(false);
     }
   };
 
   // ffmpeg 是可执行文件，不是目录：Windows 只显示 .exe，macOS/Linux 不设过滤。
   const chooseFfmpeg = async () => {
-    if (!settings) return;
+    if (!settings || pickerBusyRef.current) return;
+    pickerBusyRef.current = true;
+    setPickerBusy(true);
     try {
       const { open: openDialog } = await import("@tauri-apps/plugin-dialog");
       const file = await openDialog({
@@ -675,6 +692,9 @@ export default function SettingsView({
       if (typeof file === "string" && file.length > 0) patch({ ffmpegPath: file });
     } catch (err) {
       notify.error(err);
+    } finally {
+      pickerBusyRef.current = false;
+      setPickerBusy(false);
     }
   };
 
@@ -699,6 +719,17 @@ export default function SettingsView({
 
   const renderBody = () => {
     if (!settings) {
+      if (loadFailed) {
+        return (
+          <div className="flex flex-col items-center gap-3 rounded-panel border border-line bg-surface px-6 py-12 text-center">
+            <p className="text-[13px] font-medium text-ink">{t("settings.loadFailedTitle")}</p>
+            <p className="text-[11.5px] text-faint">{t("settings.loadFailedBody")}</p>
+            <Button size="sm" variant="secondary" onClick={() => void load()}>
+              {t("common.retry")}
+            </Button>
+          </div>
+        );
+      }
       return (
         <div className="space-y-5" role="status" aria-live="polite">
           <span className="sr-only">{t("common.loading")}</span>
@@ -998,13 +1029,25 @@ export default function SettingsView({
                     type="number"
                     min={0}
                     max={sizeUnit === "GB" ? 1024 : 1048576}
+                    step={sizeUnit === "GB" ? "any" : "1"}
                     value={
-                      sizeUnit === "GB"
-                        ? Math.round((settings.splitMaxSizeMb / 1024) * 100) / 100
-                        : settings.splitMaxSizeMb
+                      sizeDraft !== null
+                        ? sizeDraft
+                        : String(
+                            sizeUnit === "GB"
+                              ? Math.round((settings.splitMaxSizeMb / 1024) * 100) / 100
+                              : settings.splitMaxSizeMb,
+                          )
                     }
                     onChange={(event) => {
-                      const value = Number(event.target.value) || 0;
+                      const raw = event.target.value;
+                      setSizeDraft(raw);
+                      if (raw.trim() === "") {
+                        patch({ splitMaxSizeMb: 0 });
+                        return;
+                      }
+                      const value = Number(raw);
+                      if (!Number.isFinite(value) || value < 0) return;
                       patch({
                         splitMaxSizeMb: Math.max(
                           0,
@@ -1012,6 +1055,7 @@ export default function SettingsView({
                         ),
                       });
                     }}
+                    onBlur={() => setSizeDraft(null)}
                     className={FIELD + " font-mono tabular-nums"}
                   />
                 </div>
@@ -1019,7 +1063,10 @@ export default function SettingsView({
                   <SelectMenu
                     size="md"
                     value={sizeUnit}
-                    onChange={(next) => setSizeUnit(next as "MB" | "GB")}
+                    onChange={(next) => {
+                      setSizeUnit(next as "MB" | "GB");
+                      setSizeDraft(null);
+                    }}
                     options={[
                       { value: "MB", label: t("settings.unitMB") },
                       { value: "GB", label: t("settings.unitGB") },
@@ -1359,7 +1406,7 @@ export default function SettingsView({
                   className={FIELD + " font-mono text-[11px]"}
                   spellCheck={false}
                 />
-                <Button size="sm" variant="secondary" onClick={() => void chooseFolder("mediaRoot")}>
+                <Button size="sm" variant="secondary" disabled={pickerBusy} onClick={() => void chooseFolder("mediaRoot")}>
                   {t("settings.choose")}
                 </Button>
               </div>
@@ -1495,7 +1542,7 @@ export default function SettingsView({
                   className={FIELD + " font-mono text-[11px]"}
                   spellCheck={false}
                 />
-                <Button size="sm" variant="secondary" onClick={() => void chooseFolder("logDir")}>
+                <Button size="sm" variant="secondary" disabled={pickerBusy} onClick={() => void chooseFolder("logDir")}>
                   {t("settings.choose")}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => void openLogs()} title={t("settings.logOpen")}>
@@ -1580,7 +1627,7 @@ export default function SettingsView({
                   className={FIELD + " font-mono text-[11px]"}
                   spellCheck={false}
                 />
-                <Button size="sm" variant="secondary" onClick={() => void chooseFfmpeg()}>
+                <Button size="sm" variant="secondary" disabled={pickerBusy} onClick={() => void chooseFfmpeg()}>
                   {t("settings.ffmpegChoose")}
                 </Button>
                 <Button
@@ -1856,7 +1903,7 @@ export default function SettingsView({
             animate={{ opacity: 1, y: 0 }}
             exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 8 }}
             transition={reduceMotion ? { duration: 0 } : { type: "spring", stiffness: 480, damping: 38 }}
-            className="pointer-events-none absolute inset-x-0 bottom-5 z-[60] flex justify-center px-5"
+            className="pointer-events-none absolute inset-x-0 bottom-5 z-40 flex justify-center px-5"
           >
             <div className="pointer-events-auto max-w-[calc(100vw-40px)]">
               <ButtonGroup

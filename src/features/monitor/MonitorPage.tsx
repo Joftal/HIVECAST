@@ -9,8 +9,9 @@ import { Checkbox } from "../../components/arc/checkbox/checkbox";
 import { FloatingButtonGroup } from "../../components/arc/floating-button-group/floating-button-group";
 import { useNotify } from "../../lib/notify";
 import { DropdownMenu } from "../../components/arc/dropdown-menu/dropdown-menu";
+import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
 import { HoldToConfirm } from "../../components/arc/hold-to-confirm/hold-to-confirm";
-import { SelectMenu } from "../../components/ui/SelectMenu";
+import { SelectMenu, type SelectOption } from "../../components/ui/SelectMenu";
 import PageEmpty from "../../components/ui/PageEmpty";
 import EmptyArt from "../../components/ui/EmptyArt";
 import InfoTip from "../../components/ui/InfoTip";
@@ -567,8 +568,15 @@ export default function MonitorPage({
   const [removed, setRemoved] = useState<RemovedRoom[]>([]);
   const [removedOpen, setRemovedOpen] = useState(false);
   const [removedBusy, setRemovedBusy] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<"watch" | "record" | null>(null);
+  const [busyMap, setBusyMap] = useState<Record<string, "watch" | "record" | "busy">>({});
+  const busyRef = useRef<Record<string, "watch" | "record" | "busy">>({});
+  const setRoomBusy = useCallback((id: string, action: "watch" | "record" | "busy" | null) => {
+    const next = { ...busyRef.current };
+    if (action) next[id] = action;
+    else delete next[id];
+    busyRef.current = next;
+    setBusyMap(next);
+  }, []);
   const notify = useNotify();
   // rooms://changed 可能连续触发；后台加载失败只提示一次。
   const loadErrorShown = useRef(false);
@@ -876,8 +884,8 @@ export default function MonitorPage({
 
   const run = useCallback(
     async (id: string, action: () => Promise<unknown>, kind: "record" | null = null) => {
-      setBusyId(id);
-      setBusyAction(kind);
+      if (busyRef.current[id]) return false;
+      setRoomBusy(id, kind ?? "busy");
       try {
         await action();
         await load();
@@ -887,26 +895,27 @@ export default function MonitorPage({
         notify.error(err);
         return false;
       } finally {
-        setBusyId(null);
-        setBusyAction(null);
+        setRoomBusy(id, null);
       }
     },
-    [load, loadDrawerSummary, notify],
+    [load, loadDrawerSummary, notify, setRoomBusy],
   );
 
-  const openWatch = async (roomId: string) => {
-    setBusyId(roomId);
-    setBusyAction("watch");
-    try {
-      await viewOpen(roomId);
-      onOpenWatch?.();
-    } catch (err) {
-      notify.error(err);
-    } finally {
-      setBusyId(null);
-      setBusyAction(null);
-    }
-  };
+  const openWatch = useCallback(
+    async (roomId: string) => {
+      if (busyRef.current[roomId]) return;
+      setRoomBusy(roomId, "watch");
+      try {
+        await viewOpen(roomId);
+        onOpenWatch?.();
+      } catch (err) {
+        notify.error(err);
+      } finally {
+        setRoomBusy(roomId, null);
+      }
+    },
+    [notify, onOpenWatch, setRoomBusy],
+  );
 
   const revealSession = async (sessionId: string) => {
     try {
@@ -1030,19 +1039,38 @@ export default function MonitorPage({
     return [auto, ...options];
   };
 
-  const lineOptions = [{ value: "", label: t("monitor.lineAuto") }].concat(
-    (lines ?? []).map((line) => ({
-      value: line.name,
-      label: lineText(line.name),
-      hint: qualityText(line.quality),
-    })),
-  );
+  const lineOptionsFor = (savedLine: string | null): SelectOption[] => {
+    const opts: SelectOption[] = [{ value: "", label: t("monitor.lineAuto") }].concat(
+      (lines ?? []).map((line) => ({
+        value: line.name,
+        label: lineText(line.name),
+        hint: qualityText(line.quality),
+      })),
+    );
+    if (savedLine && !opts.some((option) => option.value === savedLine)) {
+      opts.push({ value: savedLine, label: lineText(savedLine) });
+    }
+    return opts;
+  };
 
   const platformOptions = PLATFORMS.map((key) => ({
     key,
     label: t("platformName." + key),
     count: counts[key] ?? 0,
   })).filter((item) => item.count > 0);
+
+  // 删除房间或清空标签后若当前筛选维度已无房间，自动回退「全部」，避免列表卡在空白筛选态。
+  useEffect(() => {
+    if (platform !== "all" && (counts[platform] ?? 0) === 0) {
+      setPlatform("all");
+    }
+  }, [platform, counts]);
+
+  useEffect(() => {
+    if (tag !== "all" && !tagOptions.some((item) => item.value === tag)) {
+      setTag("all");
+    }
+  }, [tag, tagOptions]);
 
   const platformLabel = platform === "all" ? t("monitor.filterPlatform") : t("platformName." + platform);
   const tagLabel = tag === "all" ? t("monitor.filterTag") : tag;
@@ -1070,7 +1098,7 @@ export default function MonitorPage({
     if (!selectedId) return;
     const onKey = (event: KeyboardEvent) => {
       if (layerHandlesKey(event)) return;
-      if (busyId === selectedId || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (busyRef.current[selectedId] || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
       const view = views.find((item) => item.room.id === selectedId);
@@ -1088,7 +1116,7 @@ export default function MonitorPage({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedId, busyId, views, openWatch, refreshRoom]);
+  }, [selectedId, views, openWatch, refreshRoom]);
 
   const togglePick = (view: RoomView) => {
     const room = view.room;
@@ -1115,13 +1143,14 @@ export default function MonitorPage({
   // 在线人数刷新/别的行开录都不会让整张表重建 DOM。
   const renderRowCached = (view: RoomView) => {
     const room = view.room;
-    const busy = busyId === room.id;
+    const roomBusy = busyMap[room.id] ?? null;
+    const busy = roomBusy !== null;
     const sig = JSON.stringify({
       view,
       selected: selectedId === room.id,
       picked: picked.has(room.id),
       busy,
-      action: busy ? busyAction : null,
+      action: roomBusy === "watch" || roomBusy === "record" ? roomBusy : null,
       removeDone,
       locale,
       files: Boolean(onOpenRoomFiles),
@@ -1139,9 +1168,10 @@ export default function MonitorPage({
     const isRecording = Boolean(view.recording);
     const isSelected = selectedId === room.id;
     const isPicked = picked.has(room.id);
-    const busy = busyId === room.id;
-    const watchBusy = busy && busyAction === "watch";
-    const recordBusy = busy && busyAction === "record";
+    const roomBusy = busyMap[room.id] ?? null;
+    const busy = roomBusy !== null;
+    const watchBusy = roomBusy === "watch";
+    const recordBusy = roomBusy === "record";
     const last = lastByRoom.get(room.id);
     const startedAt = view.recording ? view.recording.startedAt : last?.startedAt;
     // 录制中优先用活动会话的实际画质：升级/降档只更新 session，
@@ -1354,7 +1384,8 @@ export default function MonitorPage({
   };
   const renderPanel = (view: RoomView) => {
     const room = view.room;
-    const busy = busyId === room.id;
+    const roomBusy = busyMap[room.id] ?? null;
+    const busy = roomBusy !== null;
     const last = lastByRoom.get(room.id);
     const recording = view.recording;
     const isRecording = Boolean(recording);
@@ -1418,7 +1449,7 @@ export default function MonitorPage({
             <button
               type="button"
               onClick={() => void openWatch(room.id)}
-              disabled={!room.isLive}
+              disabled={busy || !room.isLive}
               aria-label={room.isLive ? t("monitor.watch") : t("monitor.watchOffline")}
               title={room.isLive ? t("monitor.watch") : t("monitor.watchOffline")}
               className={cx(
@@ -1510,7 +1541,7 @@ export default function MonitorPage({
                 className="w-full"
                 disabled={busy || !room.isLive}
                 title={room.isLive ? t("monitor.watch") : t("monitor.watchOffline")}
-                loading={busy && busyAction === "watch"}
+                loading={roomBusy === "watch"}
                 onClick={() => void openWatch(room.id)}
               >
                 {room.isLive ? t("monitor.watch") : t("monitor.watchOfflineShort")}
@@ -1520,7 +1551,7 @@ export default function MonitorPage({
                 variant={isRecording ? "recording" : "secondary"}
                 className="w-full"
                 disabled={busy || (!room.isLive && !isRecording)}
-                loading={busy && busyAction === "record"}
+                loading={roomBusy === "record"}
                 onClick={() => toggleRecording(view)}
               >
                 {isRecording ? t("monitor.stopRecord") : t("monitor.startRecord")}
@@ -1810,12 +1841,12 @@ export default function MonitorPage({
                 <SelectMenu
                   value={room.recordLine ?? ""}
                   size="md"
-                  disabled={lineBusy || busy}
+                  disabled={busy}
                   onChange={(next) => void run(room.id, () => roomSetLine(room.id, next || null))}
                   onOpenChange={(open) => {
                     if (open) void loadOptions(room.id, room.recordQn, true);
                   }}
-                  options={lineOptions}
+                  options={lineOptionsFor(room.recordLine)}
                   className="min-w-0 flex-1 justify-between"
                 />
                 <button
@@ -1882,11 +1913,14 @@ export default function MonitorPage({
           onChange={setPlatform}
           placeholder={platformLabel}
           disabled={platformOptions.length === 0}
-          options={platformOptions.map((item) => ({
-            value: item.key,
-            label: item.label,
-            hint: String(item.count),
-          }))}
+          options={[
+            { value: "all", label: t("monitor.allPlatforms"), hint: String(counts.all ?? 0) },
+            ...platformOptions.map((item) => ({
+              value: item.key,
+              label: item.label,
+              hint: String(item.count),
+            })),
+          ]}
         />
         <SelectMenu
           variant="chip"
@@ -2014,64 +2048,58 @@ export default function MonitorPage({
         ) : null}
       </div>
 
-      {removedOpen
-        ? createPortal(
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
-              <div className="absolute inset-0 bg-black/35 backdrop-blur-[2px]" onClick={() => setRemovedOpen(false)} />
-              <section className="relative flex max-h-[78vh] w-[min(560px,94vw)] flex-col overflow-hidden rounded-panel border border-line bg-surface shadow-2xl">
-                <header className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
-                  <div>
-                    <h2 className="text-[14px] font-semibold text-ink">{t("monitor.removedTitle")}</h2>
-                    <p className="mt-1 text-[11.5px] leading-5 text-muted">{t("monitor.removedBody")}</p>
+      <Dialog open={removedOpen} onOpenChange={setRemovedOpen}>
+        <DialogContent
+          title={t("monitor.removedTitle")}
+          description={t("monitor.removedBody")}
+          size="md"
+        >
+          <div className="max-h-[55vh] overflow-auto">
+            {removed.map((item) => (
+              <div
+                key={item.room.id}
+                className="flex items-center gap-3 rounded-ctl px-3 py-2.5 hover:bg-raised"
+              >
+                <Avatar room={item.room} size={36} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[12.5px] font-medium text-ink">
+                    {item.room.hostName || item.room.title || item.room.roomKey}
                   </div>
-                  <Button size="sm" variant="ghost" onClick={() => setRemovedOpen(false)}>
-                    {t("monitor.close")}
-                  </Button>
-                </header>
-                <div className="min-h-0 flex-1 overflow-auto p-2">
-                  {removed.map((item) => (
-                    <div
-                      key={item.room.id}
-                      className="flex items-center gap-3 rounded-ctl px-3 py-2.5 hover:bg-raised"
-                    >
-                      <Avatar room={item.room} size={36} />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[12.5px] font-medium text-ink">
-                          {item.room.hostName || item.room.title || item.room.roomKey}
-                        </div>
-                        <div className="mt-0.5 truncate font-mono text-[10.5px] tabular-nums text-faint">
-                          {t("monitor.sessionsBytes", { n: item.sessionCount, size: size(item.totalBytes) })}
-                          {item.room.removedAt
-                            ? " · " + t("monitor.removedAt", { time: formatWhen(item.room.removedAt) })
-                            : ""}
-                        </div>
-                      </div>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          setRemovedOpen(false);
-                          onOpenRoomFiles?.(item.room);
-                        }}
-                      >
-                        {t("monitor.viewFiles")}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={removedBusy === item.room.id}
-                        onClick={() => void restoreRoom(item)}
-                      >
-                        {t("monitor.restore")}
-                      </Button>
-                    </div>
-                  ))}
+                  <div className="mt-0.5 truncate font-mono text-[10.5px] tabular-nums text-faint">
+                    {t("monitor.sessionsBytes", { n: item.sessionCount, size: size(item.totalBytes) })}
+                    {item.room.removedAt
+                      ? " · " + t("monitor.removedAt", { time: formatWhen(item.room.removedAt) })
+                      : ""}
+                  </div>
                 </div>
-              </section>
-            </div>,
-            document.body,
-          )
-        : null}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setRemovedOpen(false);
+                    onOpenRoomFiles?.(item.room);
+                  }}
+                >
+                  {t("monitor.viewFiles")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={removedBusy === item.room.id}
+                  onClick={() => void restoreRoom(item)}
+                >
+                  {t("monitor.restore")}
+                </Button>
+              </div>
+            ))}
+          </div>
+          <div className="mt-4 flex justify-end">
+            <Button size="sm" variant="ghost" onClick={() => setRemovedOpen(false)}>
+              {t("monitor.close")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {picked.size > 0 ? (
         <div className="absolute bottom-6 left-1/2 z-40 -translate-x-1/2">

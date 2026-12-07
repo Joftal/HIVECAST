@@ -547,8 +547,8 @@ export default function AccountSection() {
         );
         if (poll.state === "confirmed") {
           window.clearInterval(timer);
-          // 已在后端完成消费，标记避免卸载时发多余的 cancel IPC。
-          cancelledKeysRef.current.add(activeKey);
+          // 已在后端完成消费，按 platform:key 标记避免关闭弹窗时发多余的 cancel IPC。
+          cancelledKeysRef.current.add(`${activePlatform}:${activeKey}`);
           notify.success(poll.message);
           closeAuthModal();
           await load();

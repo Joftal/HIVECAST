@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type FocusEvent, type PointerEvent } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { CircleCheck, Undo2 } from "lucide-react";
+import { shouldHandleUndoHotkey } from "./undoToastGuard";
 import styles from "./undo-toast.module.css";
 
 export interface UndoToastProps {
@@ -45,6 +46,8 @@ export function UndoToast({
   dismissRef.current = onDismiss;
 
   useEffect(() => {
+    setHovered(false);
+    setFocused(false);
     if (!open) return;
     left.current = duration;
     setRemaining(1);
@@ -83,9 +86,7 @@ export function UndoToast({
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest("input, textarea, [contenteditable='true']")) return;
+      if (!shouldHandleUndoHotkey(event)) return;
       event.preventDefault();
       undoRef.current();
     };

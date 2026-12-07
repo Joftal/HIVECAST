@@ -317,6 +317,8 @@ export default function RoomRecordingsPage({
   const [sort, setSort] = useState<SortKey>("recent");
 
   const [busy, setBusy] = useState<string | null>(null);
+  const [burnPreflighting, setBurnPreflighting] = useState(false);
+  const burnPreflightRef = useRef(false);
   // 后处理进度按 sessionId 存：自动收尾、手动转封装、重试互不覆盖。
   const [postJobs, setPostJobs] = useState<Record<string, PostProgress>>({});
   const [confirmSourceDelete, setConfirmSourceDelete] = useState(false);
@@ -1019,17 +1021,23 @@ export default function RoomRecordingsPage({
 
   /** 再次烧录时如果正在看旧烧录版，需要停旧 HLS 并按当前位置打开新产物。 */
   const reloadBurnAfterBurn = async (item: MediaItem, positionMs: number) => {
+    if (!mountedRef.current) return false;
     const seq = ++playSeqRef.current;
     desiredPlayRef.current = { id: item.id, variant: "burn" };
     try {
       // local.open 对同一 session + 同一窗口会复用旧转封装，必须先停。
       await stopPlayback(item.id);
+      if (!mountedRef.current) return false;
       const playback = await requestPlayback(item.id, Math.round(positionMs), "burn");
       if (!acceptPlayback(item, "burn", seq)) return true;
-      setPlaying({ item, playback, variant: "burn" });
+      setPlaying((prev) => ({
+        item: prev && prev.item.id === item.id ? { ...prev.item, ...item } : item,
+        playback,
+        variant: "burn",
+      }));
       return true;
     } catch (err) {
-      notify.error(err, t("media.playFailed"));
+      if (mountedRef.current) notify.error(err, t("media.playFailed"));
       return false;
     }
   };
@@ -1060,11 +1068,17 @@ export default function RoomRecordingsPage({
 
   const openBurn = (item: MediaItem) => {
     if (burnSettings && !burnSettings.burnConfirm) {
+      if (busy !== null || burnPreflightRef.current) return;
+      burnPreflightRef.current = true;
+      setBurnPreflighting(true);
       const options = burnOptionsFromSettings(burnSettings);
       // 跳过确认弹窗也必须先预检；否则纯音频/缺 libass/磁盘不足会直接写
       // burn_state=failed，在媒体库留下永远重试不成功的失败卡。
       void sessionBurnPreflight(item.id, options)
         .then((preflight) => {
+          burnPreflightRef.current = false;
+          if (!mountedRef.current) return;
+          setBurnPreflighting(false);
           if (preflight.blockedCode) {
             const key = burnBlockKey(preflight.blockedCode) ?? "burn.blockGeneric";
             notify.error(t(key));
@@ -1072,7 +1086,12 @@ export default function RoomRecordingsPage({
           }
           void postOne("burn", item, options);
         })
-        .catch((err) => notify.error(err));
+        .catch((err) => {
+          burnPreflightRef.current = false;
+          if (!mountedRef.current) return;
+          setBurnPreflighting(false);
+          notify.error(err);
+        });
       return;
     }
     setBurnItem(item);
@@ -1134,24 +1153,29 @@ export default function RoomRecordingsPage({
 
   /** 烧录成功只更新独立派生字段，不改变主文件/后处理状态。 */
   const applyBurnSuccess = async (item: MediaItem, result: PostResult) => {
-    const updated: MediaItem = {
-      ...item,
+    if (!mountedRef.current) return;
+    const burnPatch = {
       burnPath: result.path,
-      burnState: "done",
+      burnState: "done" as const,
       burnError: null,
       hasBurn: true,
     };
     const current = playingRef.current;
     const resumeAt = playPositionRef.current;
-    setItems((prev) => prev.map((entry) => (entry.id === item.id ? updated : entry)));
-    setPlaying((prev) => (prev && prev.item.id === item.id ? { ...prev, item: updated } : prev));
+    setItems((prev) => prev.map((entry) => (entry.id === item.id ? { ...entry, ...burnPatch } : entry)));
+    setPlaying((prev) =>
+      prev && prev.item.id === item.id ? { ...prev, item: { ...prev.item, ...burnPatch } } : prev,
+    );
     // 只有正在看旧烧录版时才需要重新打开新产物；主文件/源封装保持当前画面。
-    if (current && current.item.id === item.id && current.variant === "burn") {
-      if (!(await reloadBurnAfterBurn(updated, resumeAt))) {
+    if (mountedRef.current && current && current.item.id === item.id && current.variant === "burn") {
+      const merged: MediaItem = { ...current.item, ...burnPatch };
+      if (!(await reloadBurnAfterBurn(merged, resumeAt)) && mountedRef.current) {
         await closePlay();
       }
     }
-    notify.success(t("media.burnCreated", { size: formatSize(result.size) }));
+    if (mountedRef.current) {
+      notify.success(t("media.burnCreated", { size: formatSize(result.size) }));
+    }
   };
 
   // 抽屉里的单条后处理：只作用于当前正在回放的这条。
@@ -1316,7 +1340,7 @@ export default function RoomRecordingsPage({
     { key: 30, label: t("media.range30") },
   ];
 
-  const statusLine = busy ? t("common.loading") : null;
+  const statusLine = busy || burnPreflighting ? t("common.loading") : null;
 
   return (
     <PageShell>
@@ -2075,7 +2099,7 @@ export default function RoomRecordingsPage({
                           {t("media.exportAss")}
                         </DetailAction>
                         <DetailAction
-                          disabled={busy !== null || playing.item.danmakuCount === 0}
+                          disabled={busy !== null || burnPreflighting || playing.item.danmakuCount === 0}
                           onClick={() => openBurn(playing.item)}
                         >
                           {t(

@@ -1249,7 +1249,11 @@ impl Recorder {
                     .map_err(|err| {
                         let _ = std::fs::remove_file(&path);
                         tracing::warn!(room_id = %room.id, %err, "启动录制 ffmpeg 失败");
-                        AppError::Ffmpeg(format!("启动 ffmpeg 失败：{err}"))
+                        if err.kind() == std::io::ErrorKind::NotFound {
+                            AppError::FfmpegMissing
+                        } else {
+                            AppError::Ffmpeg(format!("启动 ffmpeg 失败：{err}"))
+                        }
                     })?;
                 (path, child)
             };

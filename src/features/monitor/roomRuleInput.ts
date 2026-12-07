@@ -2,10 +2,17 @@ import type { RoomRecord } from "../../lib/bindings/RoomRecord";
 import type { RoomRulesInput } from "../../lib/ipc";
 
 export function parseTags(tags: string): string[] {
-  return tags
-    .split(/[,，]/)
-    .map((tag) => tag.trim())
-    .filter(Boolean);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags.split(/[,，]/)) {
+    const tag = raw.trim();
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(tag);
+  }
+  return out;
 }
 
 /** 把房间当前规则拼成保存载荷；内联备注/标签只覆盖自己的字段，其余保持原值。 */

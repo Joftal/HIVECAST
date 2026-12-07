@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
 import {
   AlertTriangle,
   ArrowUpCircle,
@@ -75,6 +76,8 @@ function extractShortFfmpegVersion(raw?: string | null): string | null {
 
 export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const notify = useNotify();
 
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(cachedUpdateResult);
@@ -96,19 +99,20 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
         cachedUpdateResult = res;
         setUpdateResult(res);
         if (manual) {
+          const tr = tRef.current;
           if (res.source === "offline") {
-            notify.warning(t("settings.aboutUpdateOffline"));
+            notify.warning(tr("settings.aboutUpdateOffline"));
           } else if (!res.latestVersion) {
-            notify.warning(t("settings.aboutNoRelease"));
+            notify.warning(tr("settings.aboutNoRelease"));
           } else if (res.hasUpdate && res.latestVersion) {
             notify.info(
-              t("settings.aboutUpdateAvailable", {
+              tr("settings.aboutUpdateAvailable", {
                 version: res.latestVersion,
                 current: res.currentVersion,
               }),
             );
           } else {
-            notify.success(t("settings.aboutUpToDate"));
+            notify.success(tr("settings.aboutUpToDate"));
           }
         }
       } catch (err) {
@@ -119,7 +123,7 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
         setChecking(false);
       }
     },
-    [notify, t],
+    [notify],
   );
 
   useEffect(() => {
@@ -844,45 +848,37 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
       </footer>
 
       {/* Open Source Credits Modal */}
-      {creditsOpen ? (
-        <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
-          onClick={() => setCreditsOpen(false)}
+      <Dialog open={creditsOpen} onOpenChange={setCreditsOpen}>
+        <DialogContent
+          title={t("settings.aboutCreditsTitle")}
+          description={t("settings.aboutCreditsDesc")}
+          size="md"
         >
-          <div
-            className="w-full max-w-[460px] rounded-xl border border-line bg-surface p-5 shadow-[var(--shadow-pop)]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="text-[14px] font-semibold text-ink">
-              {t("settings.aboutCreditsTitle")}
-            </div>
-            <p className="mt-1 text-[12px] text-muted">{t("settings.aboutCreditsDesc")}</p>
-            <div className="mt-3 max-h-[280px] divide-y divide-line overflow-y-auto rounded-lg border border-line bg-canvas">
-              {CREDITS_LIST.map((lib) => (
-                <div key={lib.name} className="flex items-center justify-between px-3 py-2 text-[12px]">
-                  <button
-                    type="button"
-                    onClick={() => void openExternal(lib.url)}
-                    className="font-medium text-ink hover:text-accent-text hover:underline"
-                  >
-                    {lib.name}
-                  </button>
-                  <span className="font-mono text-[11px] text-faint">{lib.license}</span>
-                </div>
-              ))}
-            </div>
-            <div className="mt-4 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setCreditsOpen(false)}
-                className="focus-ring h-8 rounded-[7px] border border-line-strong bg-surface px-3.5 text-[12px] font-medium text-ink hover:bg-raised"
-              >
-                {t("settings.aboutCreditsClose")}
-              </button>
-            </div>
+          <div className="max-h-[280px] divide-y divide-line overflow-y-auto rounded-lg border border-line bg-canvas">
+            {CREDITS_LIST.map((lib) => (
+              <div key={lib.name} className="flex items-center justify-between px-3 py-2 text-[12px]">
+                <button
+                  type="button"
+                  onClick={() => void openExternal(lib.url)}
+                  className="font-medium text-ink hover:text-accent-text hover:underline"
+                >
+                  {lib.name}
+                </button>
+                <span className="font-mono text-[11px] text-faint">{lib.license}</span>
+              </div>
+            ))}
           </div>
-        </div>
-      ) : null}
+          <div className="mt-4 flex justify-end">
+            <button
+              type="button"
+              onClick={() => setCreditsOpen(false)}
+              className="focus-ring h-8 rounded-[7px] border border-line-strong bg-surface px-3.5 text-[12px] font-medium text-ink hover:bg-raised"
+            >
+              {t("settings.aboutCreditsClose")}
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

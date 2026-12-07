@@ -2,6 +2,7 @@ import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { invoke } from "../lib/invoke";
 import { isTauri } from "../lib/ipc";
+import { registerErrorTranslator } from "../lib/describeError";
 import zhCN from "./zh-CN.json";
 import enUS from "./en-US.json";
 
@@ -34,6 +35,8 @@ void i18n.use(initReactI18next).init({
   interpolation: { escapeValue: false },
   returnNull: false,
 });
+
+registerErrorTranslator((key, params) => (params ? i18n.t(key, params) : i18n.t(key)));
 
 export function setLanguage(lang: Language) {
   localStorage.setItem(STORAGE_KEY, lang);

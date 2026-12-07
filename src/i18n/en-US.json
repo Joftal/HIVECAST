@@ -70,6 +70,7 @@
       "blockAudioNotAac": "Source audio is not AAC; choose AAC 192k/128k or no audio.",
       "blockLowDisk": "Not enough free disk space.",
     "blockGeneric": "Burn preflight failed. Open the burn dialog for details.",
+      "blockUnknown": "Cannot start burn-in right now (code: {{code}}).",
       "preflightFailed": "Burn preflight failed"
   },
   "media": {
@@ -313,6 +314,8 @@
     "stageSkipped": "Skipped",
     "stageUnknown": "Unknown stage",
     "stateQueued": "Queued",
+    "loadFailedTitle": "Could not load tasks",
+    "loadFailedBody": "Reading task status failed. Try again.",
     "statePending": "Pending",
     "stateSkipped": "Skipped",
     "stateUnknown": "Unknown",
@@ -633,6 +636,8 @@
     "notifyAuth": "Sign-in expired",
     "notifyAuthHint": "Notify when a cookie expires and needs signing in again",
     "savedAll": "All changes saved",
+    "loadFailedTitle": "Could not load settings",
+    "loadFailedBody": "Reading app settings failed. Try again.",
     "saveChanges": "Save",
     "undo": "Undo",
     "pendingChanges": "Unsaved settings changes",
@@ -868,6 +873,7 @@
     "noMatchBody": "Try another keyword, platform, or tag filter.",
     "filterTag": "Tag",
     "allTags": "All tags",
+    "allPlatforms": "All platforms",
     "roomInfo": "Room info",
     "currentRecording": "Current recording",
     "recordingFile": "File",
@@ -1173,11 +1179,16 @@
     },
     "credentialExpired": {
       "title": "Session expired",
-      "body": "The Bilibili login for {{host}} expired. Scan the QR code again in Settings"
+      "body": "The {{platform}} login for {{host}} expired. Sign in again in Settings"
     }
   },
   "error": {
     "ffmpegMissing": "ffmpeg was not found. Install it or set its path in Settings later.",
+    "ffmpegFailed": "FFmpeg failed: {{detail}}",
+    "io": "File I/O error: {{detail}}",
+    "pathInvalid": "Path is not accessible: {{detail}}",
+    "db": "Database error: {{detail}}",
+    "internal": "Internal error: {{detail}}",
     "generic": "Action failed: {{message}}"
   },
   "platformName": {
