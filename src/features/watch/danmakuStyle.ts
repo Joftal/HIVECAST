@@ -68,19 +68,21 @@ export function drawDanmakuText(
   x: number,
   y: number,
   outline: DanmakuOutline,
+  dpr = 1,
 ): void {
+  const shadowScale = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
   if (outline === "heavy") {
     ctx.save();
     ctx.shadowColor = "#000000";
-    ctx.shadowBlur = 1;
+    ctx.shadowBlur = 1 * shadowScale;
     for (const [dx, dy] of [
       [1, 0],
       [0, 1],
       [0, -1],
       [-1, 0],
     ] as const) {
-      ctx.shadowOffsetX = dx;
-      ctx.shadowOffsetY = dy;
+      ctx.shadowOffsetX = dx * shadowScale;
+      ctx.shadowOffsetY = dy * shadowScale;
       ctx.fillText(text, x, y);
     }
     ctx.restore();
@@ -93,8 +95,8 @@ export function drawDanmakuText(
   ctx.lineWidth = outline === "outline" ? 2.5 : 1.5;
   if (outline === "shadow45") {
     ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
-    ctx.shadowOffsetX = 1.5;
-    ctx.shadowOffsetY = 1.5;
+    ctx.shadowOffsetX = 1.5 * shadowScale;
+    ctx.shadowOffsetY = 1.5 * shadowScale;
     ctx.shadowBlur = 0;
   } else {
     ctx.shadowColor = "transparent";

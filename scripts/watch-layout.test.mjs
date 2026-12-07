@@ -40,3 +40,18 @@ test("open completions preserve earlier opens, closes and reordered replacement 
   assert.deepEqual(applyRoomOpen(rooms, "D", "C", 2), ["B", "D"]);
   assert.deepEqual(applyRoomOpen(rooms, "B", undefined, -1), rooms);
 });
+
+test("parseLayout rejects non-integer counts/indices, duplicate rooms, and null ghost slots", () => {
+  const two = buildTree(2);
+  assert.equal(parseLayout(JSON.stringify({ version: 1, count: 1.5, tree: buildTree(1), rooms: ["A"] })), null);
+  assert.equal(
+    parseLayout(JSON.stringify({ version: 1, count: 1, tree: { kind: "leaf", index: 0.5 }, rooms: ["A"] })),
+    null,
+  );
+  assert.equal(parseLayout(JSON.stringify({ version: 1, count: 2, tree: two, rooms: ["A", "A"] })), null);
+  assert.equal(parseLayout(JSON.stringify({ version: 1, count: 2, tree: two, rooms: ["A", null] })), null);
+  assert.equal(parseLayout(JSON.stringify({ version: 1, count: 2, tree: two, rooms: ["A", ""] })), null);
+  assert.equal(parseLayout(JSON.stringify({ version: 1, count: 2, tree: two, rooms: ["A"] })), null);
+  const empty = parseLayout(JSON.stringify({ version: 1, count: 0, tree: buildTree(1), rooms: [] }));
+  assert.deepEqual(empty?.rooms, []);
+});

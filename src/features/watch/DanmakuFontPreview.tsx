@@ -39,13 +39,30 @@ export default function DanmakuFontPreview() {
       const descent = metrics.fontBoundingBoxDescent ?? metrics.actualBoundingBoxDescent;
       const baselineY = rect.height / 2 + (ascent - descent) / 2;
       ctx.fillStyle = "#ffffff";
-      drawDanmakuText(ctx, text, 10, baselineY, outline);
+      drawDanmakuText(ctx, text, 10, baselineY, outline, dpr);
     };
+
+    let dprQuery: MediaQueryList | null = null;
+    const onDprChange = () => {
+      render();
+      bindDpr();
+    };
+    const bindDpr = () => {
+      dprQuery?.removeEventListener?.("change", onDprChange);
+      if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+        dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+        dprQuery.addEventListener?.("change", onDprChange);
+      }
+    };
+    bindDpr();
 
     render();
     const observer = new ResizeObserver(render);
     observer.observe(canvas);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      dprQuery?.removeEventListener?.("change", onDprChange);
+    };
   }, [fontFamily, bold, outline, t]);
 
   return (

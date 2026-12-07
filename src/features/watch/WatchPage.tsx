@@ -76,9 +76,17 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
   useEffect(() => () => useDanmakuPrefs.getState().resetOverride(), []);
   const [rooms, setRooms] = useState<RoomView[]>([]);
   const [slots, setSlots] = useState<ViewSlotInfo[]>([]);
-  const [volumes, setVolumes] = useState<Record<number, number>>({});
+  // 音量与弹幕开关按 roomId 索引（而非可复用的后端 slot 0..3），避免关房后新开房串房继承旧状态。
+  const [volumes, setVolumes] = useState<Record<string, number>>({});
   const [loudHint, setLoudHint] = useState(true);
-  const [danmaku, setDanmaku] = useState<Record<number, boolean>>({});
+  const [danmaku, setDanmaku] = useState<Record<string, boolean>>({});
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const notify = useNotify();
   const loadErrorShown = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -276,13 +284,29 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seed]);
 
-  const sounding = sessions.filter((session) => (volumes[session.slot] ?? 0) > 0).length;
+  const sounding = sessions.filter((session) => (volumes[session.roomId] ?? 0) > 0).length;
   useEffect(() => {
     if (sounding < 3) setLoudHint(true);
   }, [sounding]);
 
-  const setVolume = (slot: number, volume: number) => setVolumes((prev) => ({ ...prev, [slot]: volume }));
-  const toggleDanmaku = (slot: number) => setDanmaku((prev) => ({ ...prev, [slot]: !(prev[slot] ?? true) }));
+  const setVolume = (roomId: string, volume: number) =>
+    setVolumes((prev) => ({ ...prev, [roomId]: volume }));
+  const toggleDanmaku = (roomId: string) =>
+    setDanmaku((prev) => ({ ...prev, [roomId]: !(prev[roomId] ?? true) }));
+  const clearRoomPrefs = useCallback((roomId: string) => {
+    setVolumes((prev) => {
+      if (!(roomId in prev)) return prev;
+      const next = { ...prev };
+      delete next[roomId];
+      return next;
+    });
+    setDanmaku((prev) => {
+      if (!(roomId in prev)) return prev;
+      const next = { ...prev };
+      delete next[roomId];
+      return next;
+    });
+  }, []);
 
   // 多路同时发声只提醒一次；音量由各播放器自己调，不再提供全局静音。
   useEffect(() => {
@@ -414,6 +438,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
         const session = (await viewSlots()).find((item) => item.roomId === roomId);
         if (session) await viewClose(session.slot);
         setOrder((latest) => latest.filter((id) => id !== roomId));
+        clearRoomPrefs(roomId);
         await load();
       });
     } catch (err) {
@@ -437,29 +462,67 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
     }
   }
 
-  async function retrySlot(slot: number) {
+  async function retrySlot(slot: number): Promise<boolean> {
     try {
       await viewRetry(slot);
+      return true;
     } catch (err) {
       notify.error(err);
+      return false;
     }
   }
 
-  /** 占位格重试：房间已开播时把这一格拉起来，不改动版式与其它格。 */
+  /** 占位格重试：纳入 runViewTransition 串行队列，避免与移除/切页并发泄漏隐藏后端槽位。 */
   async function openPlaceholder(roomId: string) {
     setBusy(true);
     try {
-      await viewOpen(roomId);
-      await load();
+      await runViewTransition(async () => {
+        if (!mountedRef.current || !orderRef.current.includes(roomId)) return;
+        await viewOpen(roomId);
+        if (!mountedRef.current || !orderRef.current.includes(roomId)) {
+          const opened = (await viewSlots()).find((item) => item.roomId === roomId);
+          if (opened) await viewClose(opened.slot).catch(() => undefined);
+          return;
+        }
+        await load();
+      });
     } catch (err) {
-      notify.error(err);
+      if (mountedRef.current) notify.error(err);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
+    }
+  }
+
+  /** 占位格移除：立即移除格子并在事务内清理任何刚被并发打开的后端槽位。 */
+  async function removePlaceholder(roomId: string) {
+    setOrder((prev) => prev.filter((id) => id !== roomId));
+    clearRoomPrefs(roomId);
+    try {
+      await runViewTransition(async () => {
+        const opened = (await viewSlots()).find((item) => item.roomId === roomId);
+        if (opened) {
+          await viewClose(opened.slot);
+          if (mountedRef.current) await load();
+        }
+      });
+    } catch (err) {
+      if (mountedRef.current) notify.error(err);
     }
   }
 
   const swapCells = (from: number, to: number) => {
     setOrder((prev) => {
+      if (
+        from === to ||
+        !Number.isInteger(from) ||
+        !Number.isInteger(to) ||
+        from < 0 ||
+        to < 0 ||
+        from >= prev.length ||
+        to >= prev.length
+      ) {
+        return prev;
+      }
       const next = [...prev];
       const a = next[from];
       next[from] = next[to];
@@ -799,7 +862,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                           <Button
                             size="sm"
                             variant="ghost"
-                            onClick={() => setOrder((prev) => prev.filter((id) => id !== roomId))}
+                            onClick={() => void removePlaceholder(roomId)}
                           >
                             {t("watch.remove")}
                           </Button>
@@ -815,14 +878,14 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                     room={view?.room}
                     count={count}
                     compact={compact}
-                    volume={volumes[session.slot] ?? 0}
-                    danmaku={danmaku[session.slot] ?? true}
-                    onVolume={(value) => setVolume(session.slot, value)}
-                    onToggleDanmaku={() => toggleDanmaku(session.slot)}
+                    volume={volumes[session.roomId] ?? 0}
+                    danmaku={danmaku[session.roomId] ?? true}
+                    onVolume={(value) => setVolume(session.roomId, value)}
+                    onToggleDanmaku={() => toggleDanmaku(session.roomId)}
                     onQuality={(qn) => void changeQuality(session.slot, qn)}
                     onLine={(line) => void changeLine(session.slot, line)}
                     onClose={() => void closeSlot(session.slot)}
-                    onRetry={() => void retrySlot(session.slot)}
+                    onRetry={() => retrySlot(session.slot)}
                     onDragStart={(event) => startDrag({ kind: "cell", index }, event)}
                   />
                 );
@@ -1012,7 +1075,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
           "flex w-12 shrink-0 flex-col border-l border-line bg-surface",
           fullscreen &&
             "absolute inset-y-0 right-0 z-30 bg-surface transition-transform duration-150",
-          fullscreen && !hoverRail && !panelOpen && !layoutOpen && "translate-x-full",
+          fullscreen && !hoverRail && !panelOpen && !layoutOpen && "pointer-events-none translate-x-full",
         )}
       >
         <button
@@ -1161,7 +1224,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
           aria-hidden
           onPointerEnter={() => hoverRailChrome(true)}
           onPointerLeave={() => hoverRailChrome(false)}
-          className={cx("absolute inset-y-0 right-0 z-40 w-12", hoverRail && "pointer-events-none")}
+          className={cx("absolute bottom-16 right-0 top-12 z-40 w-2", hoverRail && "pointer-events-none")}
         />
       ) : null}
 
@@ -1189,7 +1252,7 @@ type CellProps = {
   onQuality: (qn: number) => void;
   onLine: (line: string | null) => void;
   onClose: () => void;
-  onRetry: () => void;
+  onRetry: () => Promise<boolean>;
   onDragStart: (event: ReactPointerEvent) => void;
 };
 
@@ -1210,6 +1273,8 @@ function SlotCell({
 }: CellProps) {
   const { t } = useTranslation();
   const [fatal, setFatal] = useState<string | null>(null);
+  // 点击重试清掉 fatal 后等待后端切掉旧失效 URL，避免瞬间重挂旧 URL 再次 404。
+  const [retryingUrl, setRetryingUrl] = useState<string | null>(null);
   const [stats, setStats] = useState<PlayerStats | null>(null);
   const droppedText = stats ? formatDroppedFrames(stats) : null;
   const [fill, setFill] = useState(false);
@@ -1317,7 +1382,22 @@ function SlotCell({
 
   useEffect(() => {
     setFatal(null);
+    setRetryingUrl((pending) => (pending !== null && session.url !== pending ? null : pending));
   }, [session.url]);
+
+  useEffect(() => {
+    if (session.status === "error") setRetryingUrl(null);
+  }, [session.status]);
+
+  const triggerRetry = () => {
+    const staleUrl = session.url;
+    setFatal(null);
+    if (staleUrl) setRetryingUrl(staleUrl);
+    void onRetry().then((ok) => {
+      if (!ok) setRetryingUrl(null);
+    });
+  };
+  const waitingForRetry = retryingUrl !== null && session.url === retryingUrl;
 
   return (
     <section
@@ -1386,7 +1466,7 @@ function SlotCell({
       </header>
 
       <div className="relative min-h-0 flex-1 bg-black">
-        {session.url && !fatal ? (
+        {session.url && !fatal && !waitingForRetry ? (
           <Player
             key={session.url}
             url={session.url}
@@ -1397,7 +1477,7 @@ function SlotCell({
             onStatsChange={setStats}
             fit={fill ? "cover" : "contain"}
             onToggleFit={() => setFill((value) => !value)}
-            onReload={onRetry}
+            onReload={triggerRetry}
             onMenuOpen={() => void loadOptions()}
             quality={{
               value: session.requestedQn,
@@ -1432,10 +1512,7 @@ function SlotCell({
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() => {
-                    setFatal(null);
-                    onRetry();
-                  }}
+                  onClick={triggerRetry}
                 >
                   {t("watch.retry")}
                 </Button>

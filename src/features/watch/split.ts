@@ -221,7 +221,7 @@ export type SavedLayout = { count: number; tree: SplitNode; rooms: (string | nul
 function isTreeShape(node: unknown): node is SplitNode {
   if (!node || typeof node !== "object") return false;
   const value = node as { kind?: unknown; index?: unknown; dir?: unknown; ratio?: unknown; a?: unknown; b?: unknown };
-  if (value.kind === "leaf") return typeof value.index === "number";
+  if (value.kind === "leaf") return typeof value.index === "number" && Number.isInteger(value.index);
   if (value.kind !== "split") return false;
   if (value.dir !== "row" && value.dir !== "col") return false;
   if (typeof value.ratio !== "number" || !Number.isFinite(value.ratio)) return false;
@@ -234,7 +234,7 @@ export function parseLayout(raw: string | null): SavedLayout | null {
   try {
     const data = JSON.parse(raw) as Partial<SavedLayout> & { version?: number };
     if (data.version !== 1) return null;
-    if (typeof data.count !== "number") return null;
+    if (typeof data.count !== "number" || !Number.isInteger(data.count)) return null;
     // 用户把格子全关掉也要记住「空布局」，否则下次回来会复活上一次的房间。
     if (data.count === 0) return { count: 0, tree: buildTree(1), rooms: [] };
     if (!data.tree) return null;
@@ -245,11 +245,14 @@ export function parseLayout(raw: string | null): SavedLayout | null {
     if (leaves.length !== count) return null;
     if (new Set(leaves).size !== leaves.length) return null;
     if (leaves.some((index) => index < 0 || index >= count)) return null;
-    const rooms = Array.isArray(data.rooms) ? data.rooms.slice(0, count) : [];
+    if (!Array.isArray(data.rooms) || data.rooms.length < count) return null;
+    const rooms = data.rooms.slice(0, count);
+    if (rooms.some((room) => typeof room !== "string" || room.trim().length === 0)) return null;
+    if (new Set(rooms).size !== count) return null;
     return {
       count,
       tree: sanitizeTree(data.tree),
-      rooms: rooms.map((room) => (typeof room === "string" ? room : null)),
+      rooms: rooms as string[],
     };
   } catch {
     return null;

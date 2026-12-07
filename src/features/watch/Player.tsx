@@ -15,6 +15,13 @@ import {
   ReloadIcon,
   VolumeIcon,
 } from "./PlayerIcons";
+import {
+  computeInitialStartPosition,
+  isManifestStageError,
+  MANIFEST_BOOT_TIMEOUT_MS,
+  manifestRetryDelayMs,
+} from "./hlsRecovery";
+import { shouldIgnorePlayerHotkey } from "./playerHotkeys";
 import { formatDroppedFrames, type PlayerStats } from "./playerStats";
 import "./player-controls.css";
 
@@ -41,7 +48,7 @@ type Props = {
   /** 恢复之前暂停的录像时，定位到原位置后等待用户点播放。 */
   startPaused?: boolean;
   /** 请求跳到整段的某个位置；落在窗口外由外层重开一个窗口。 */
-  onSeek?: (positionMs: number) => void;
+  onSeek?: (positionMs: number, options?: { startPaused?: boolean }) => void;
   /** 播放位置（相对整段开头）变化，录像回放用它驱动弹幕轨。 */
   onPositionChange?: (positionMs: number) => void;
   /** 播放/暂停状态变化，录像回放用它冻结弹幕动画。 */
@@ -242,6 +249,8 @@ export default function Player({
   const hlsRef = useRef<Hls | null>(null);
   // 卡死时的自救次数：先整体重载播放器，仍不行才交给用户点重试。
   const reloadsRef = useRef(0);
+  // 点播卡死触发重载时记住当前播放秒数，避免重载后倒退回窗口起点。
+  const resumeAtSecRef = useRef<number | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   // 回调放在 ref 里：外层每次渲染都会传新函数，不能让它触发 hls 重建。
   const fatalRef = useRef(onFatal);
@@ -297,11 +306,13 @@ export default function Player({
   useEffect(() => () => window.clearTimeout(chromeTimer.current), []);
 
   useEffect(() => {
-    const syncFullscreen = () => setFullscreenActive(Boolean(document.fullscreenElement));
+    const syncFullscreen = () =>
+      setFullscreenActive(Boolean(shellRef.current && document.fullscreenElement === shellRef.current));
     document.addEventListener("fullscreenchange", syncFullscreen);
     syncFullscreen();
     return () => document.removeEventListener("fullscreenchange", syncFullscreen);
   }, []);
+  const portalContainer = fullscreenActive ? shellRef.current : null;
   const chromeShown = chromeVisible || volOpen || prefsOpen || qualityOpen;
   const startAtRef = useRef(startAtSec ?? 0);
   startAtRef.current = startAtSec ?? 0;
@@ -386,6 +397,7 @@ export default function Player({
   // 换流（切画质/换房间/换窗口）时重置自救预算和进度显示。
   useEffect(() => {
     reloadsRef.current = 0;
+    resumeAtSecRef.current = null;
     setScrubMs(null);
     setPositionMs(startMs + startAtRef.current * 1000);
   }, [url, startMs, startAtSec]);
@@ -397,7 +409,9 @@ export default function Player({
     // 新 <video> 不继承旧元素的 volume；先解除上一个起播 promise 的占位，
     // 让音量同步 effect 能把用户设置重新应用上去。
     startingRef.current = false;
-    seekFloorRef.current = vod ? startAtRef.current : 0;
+    const initialStartSec = computeInitialStartPosition(vod, startAtRef.current, resumeAtSecRef.current);
+    resumeAtSecRef.current = null;
+    seekFloorRef.current = vod ? initialStartSec : 0;
     setMediaDuration(0);
     setPlaying(false);
     playingChangeRef.current?.(false);
@@ -412,34 +426,81 @@ export default function Player({
         backBufferLength: 30,
         liveSyncDurationCount: 3,
         maxBufferLength: 12,
-        // 点播窗口从窗口内的指定位置起播；直播保持 -1（贴直播边缘）。
-        startPosition: startAtRef.current > 0 ? startAtRef.current : -1,
+        // 点播显式给非负秒数（含 0），避免渐进 EVENT 清单无 ENDLIST 时 -1 跳去直播边缘；直播保持 -1。
+        startPosition: initialStartSec,
       });
       let recovered = 0;
+      let manifestRetries = 0;
+      let manifestLoaded = false;
       let stableTicks = 0;
+      let destroyed = false;
+      let fatalFired = false;
+      let retryTimer: number | undefined;
+      let bootTimeout: number | undefined;
+      let wd = 0;
+      const reportFatal = (detail: string) => {
+        if (destroyed || fatalFired) return;
+        fatalFired = true;
+        window.clearInterval(wd);
+        window.clearTimeout(retryTimer);
+        window.clearTimeout(bootTimeout);
+        fatalRef.current?.(detail);
+      };
       hlsRef.current = hls;
       hls.attachMedia(video);
       hls.loadSource(url);
+      bootTimeout = window.setTimeout(() => {
+        if (!manifestLoaded) reportFatal("manifestLoadTimeOut");
+      }, MANIFEST_BOOT_TIMEOUT_MS);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        manifestLoaded = true;
+        manifestRetries = 0;
+        window.clearTimeout(bootTimeout);
+        window.clearTimeout(retryTimer);
         startPlayback(video);
       });
       hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal) return;
+        if (!data.fatal || destroyed || fatalFired) return;
         stableTicks = 0;
-        // 媒体/网络类的致命错误先就地恢复，别一有抖动就把整格判死。
-        if (recovered < 3) {
-          recovered += 1;
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-          else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
-          else fatalRef.current?.(data.details);
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          if (recovered < 3) {
+            recovered += 1;
+            hls.recoverMediaError();
+            return;
+          }
+          reportFatal(data.details);
           return;
         }
-        fatalRef.current?.(data.details);
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          // 首个清单尚未加载成功时 hls.startLoad() 是空操作，必须退避重调 loadSource(url)。
+          if (isManifestStageError(manifestLoaded, data.details)) {
+            manifestRetries += 1;
+            const delay = manifestRetryDelayMs(manifestRetries);
+            if (delay !== null) {
+              window.clearTimeout(retryTimer);
+              retryTimer = window.setTimeout(() => {
+                if (!destroyed && !fatalFired) hls.loadSource(url);
+              }, delay);
+              return;
+            }
+            reportFatal(data.details);
+            return;
+          }
+          if (recovered < 3) {
+            recovered += 1;
+            hls.startLoad();
+            return;
+          }
+          reportFatal(data.details);
+          return;
+        }
+        reportFatal(data.details);
       });
       // 卡死看门狗：直播流偶尔会停在分片边界，进度不动就拉回直播边缘，连续卡就报错让用户重试。
       let lastTime = -1;
       let stalls = 0;
-      const wd = window.setInterval(() => {
+      wd = window.setInterval(() => {
+        if (destroyed || fatalFired) return;
         if (video.paused || video.seeking || video.readyState < 2) return;
         if (video.currentTime !== lastTime) {
           lastTime = video.currentTime;
@@ -457,14 +518,21 @@ export default function Player({
         } else if (stalls >= 6) {
           if (reloadsRef.current < 2) {
             reloadsRef.current += 1;
+            if (vod && Number.isFinite(video.currentTime) && video.currentTime > 0) {
+              resumeAtSecRef.current = video.currentTime;
+            }
+            window.clearInterval(wd);
             setReloadKey((value) => value + 1);
           } else {
-            fatalRef.current?.("stalled");
+            reportFatal("stalled");
           }
         }
       }, 2000);
       return () => {
+        destroyed = true;
         window.clearInterval(wd);
+        window.clearTimeout(retryTimer);
+        window.clearTimeout(bootTimeout);
         hls.destroy();
         hlsRef.current = null;
       };
@@ -474,9 +542,30 @@ export default function Player({
     // 目标位置进入 seekable 再 seek 起播；否则 currentTime 被夹回窗口头，
     // seekFloorRef 会把进度条和弹幕冻结几十秒。
     let stopWaiting: (() => void) | undefined;
-    const onLoaded = () => {
+    let destroyed = false;
+    let fatalFired = false;
+    let metadataLoaded = false;
+    let wd = 0;
+    const reportFatal = (detail: string) => {
+      if (destroyed || fatalFired) return;
+      fatalFired = true;
+      window.clearInterval(wd);
+      window.clearTimeout(bootTimeout);
       stopWaiting?.();
-      const target = vod ? startAtRef.current : 0;
+      fatalRef.current?.(detail);
+    };
+    const bootTimeout = window.setTimeout(() => {
+      if (!metadataLoaded) reportFatal("manifestLoadTimeOut");
+    }, MANIFEST_BOOT_TIMEOUT_MS);
+    const onNativeError = () => {
+      const code = video.error?.code;
+      reportFatal(code ? `mediaError:${code}` : "mediaError");
+    };
+    const onLoaded = () => {
+      metadataLoaded = true;
+      window.clearTimeout(bootTimeout);
+      stopWaiting?.();
+      const target = vod ? initialStartSec : 0;
       if (target <= 0) {
         startPlayback(video);
         return;
@@ -524,11 +613,43 @@ export default function Player({
       video.addEventListener("loadedmetadata", tryStart);
       tryStart();
     };
+    let lastNativeTime = -1;
+    let nativeStalls = 0;
+    let nativeStableTicks = 0;
+    wd = window.setInterval(() => {
+      if (destroyed || fatalFired) return;
+      if (video.paused || video.seeking || video.readyState < 2) return;
+      if (video.currentTime !== lastNativeTime) {
+        lastNativeTime = video.currentTime;
+        if (++nativeStableTicks >= 5) reloadsRef.current = 0;
+        nativeStalls = 0;
+        return;
+      }
+      nativeStableTicks = 0;
+      nativeStalls += 1;
+      if (nativeStalls >= 6) {
+        if (reloadsRef.current < 2) {
+          reloadsRef.current += 1;
+          if (vod && Number.isFinite(video.currentTime) && video.currentTime > 0) {
+            resumeAtSecRef.current = video.currentTime;
+          }
+          window.clearInterval(wd);
+          setReloadKey((value) => value + 1);
+        } else {
+          reportFatal("stalled");
+        }
+      }
+    }, 2000);
     video.addEventListener("loadedmetadata", onLoaded, { once: true });
+    video.addEventListener("error", onNativeError);
     video.src = url;
     return () => {
+      destroyed = true;
+      window.clearInterval(wd);
+      window.clearTimeout(bootTimeout);
       stopWaiting?.();
       video.removeEventListener("loadedmetadata", onLoaded);
+      video.removeEventListener("error", onNativeError);
       video.removeAttribute("src");
       video.load();
     };
@@ -660,7 +781,10 @@ export default function Player({
     scrubbingRef.current = false;
     const target = scrubMs;
     setScrubMs(null);
-    if (target !== null && onSeek && !withinWindow(target)) onSeek(target);
+    if (target !== null && onSeek && !withinWindow(target)) {
+      const pausedNow = videoRef.current ? videoRef.current.paused : !playing;
+      onSeek(target, { startPaused: pausedNow });
+    }
   };
 
   const toggle = () => {
@@ -693,27 +817,16 @@ export default function Player({
       setPositionMs(target);
       onPositionChange?.(target);
     } else {
-      onSeek(target);
+      const pausedNow = video ? video.paused : !playing;
+      onSeek(target, { startPaused: pausedNow });
     }
   };
 
   useEffect(() => {
     if (!hotkeys) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-      const target = event.target as HTMLElement | null;
-      if (target) {
-        const tag = target.tagName;
-        if (
-          tag === "INPUT" ||
-          tag === "TEXTAREA" ||
-          tag === "SELECT" ||
-          tag === "BUTTON" ||
-          target.isContentEditable
-        ) {
-          return;
-        }
-      }
+      const ownerDialog = shellRef.current?.closest('[role="dialog"]') ?? null;
+      if (shouldIgnorePlayerHotkey(event, ownerDialog)) return;
       // 键盘操作也算一次交互：把控制条亮出来，否则空格暂停后用户看不到反馈。
       wakeChrome();
       switch (event.key) {
@@ -911,15 +1024,19 @@ export default function Player({
           onPositionChange?.(next);
         }}
         onEnded={(event) => {
+          if (vod && onSeek && durationMs !== undefined) {
+            // 用名义窗口终点与实际媒体时长的较大值续窗：GOP 多出 1–2 秒时
+            // 跳过已播尾帧，略短于 180s 时仍越过后端 contains() 边界进入下一窗口。
+            const actual = Number.isFinite(event.currentTarget.duration)
+              ? startMs + event.currentTarget.duration * 1000
+              : windowEndMs;
+            const next = Math.min(durationMs, Math.max(windowEndMs, actual));
+            if (next < durationMs) {
+              onSeek(next, { startPaused: false });
+              return;
+            }
+          }
           onPlayingChange?.(false);
-          if (!vod || !onSeek || durationMs === undefined) return;
-          // 用名义窗口终点与实际媒体时长的较大值续窗：GOP 多出 1–2 秒时
-          // 跳过已播尾帧，略短于 180s 时仍越过后端 contains() 边界进入下一窗口。
-          const actual = Number.isFinite(event.currentTarget.duration)
-            ? startMs + event.currentTarget.duration * 1000
-            : windowEndMs;
-          const next = Math.min(durationMs, Math.max(windowEndMs, actual));
-          if (next < durationMs) onSeek(next);
         }}
         onClick={() => {
           // 设置浮层/画质菜单打开时，点画面只负责收起，不要顺带暂停或播放。
@@ -996,7 +1113,7 @@ export default function Player({
             exit={{ opacity: 0, y: 3, scale: 0.985, transition: { duration: 0.16 } }}
             transition={reducedMotion ? { duration: 0 } : { type: "spring", stiffness: 520, damping: 44 }}
           >
-            <DanmakuSettingsPanel />
+            <DanmakuSettingsPanel portalContainer={portalContainer} />
           </motion.div>
         ) : null}
       </AnimatePresence>
@@ -1110,6 +1227,7 @@ export default function Player({
                 label={qualityLabel}
                 ariaLabel={t("watch.quality")}
                 items={qualityItems}
+                portalContainer={portalContainer}
                 morphLabel={false}
                 className="mx-0.5 w-[108px]"
                 onOpenChange={(open) => {

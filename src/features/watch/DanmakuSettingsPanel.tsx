@@ -92,9 +92,15 @@ type Props = {
   scope?: "session" | "global";
   /** 嵌在设置页里时不要伪装成 modal dialog。 */
   embedded?: boolean;
+  /** 全屏容器：传给内部 SelectMenu Portal，避免被浏览器 Top Layer 盖住。 */
+  portalContainer?: HTMLElement | null;
 };
 
-export default function DanmakuSettingsPanel({ scope = "session", embedded = false }: Props) {
+export default function DanmakuSettingsPanel({
+  scope = "session",
+  embedded = false,
+  portalContainer = null,
+}: Props) {
   const { t } = useTranslation();
   const prefs = useDanmakuPrefs();
   const [advanced, setAdvanced] = useState(false);
@@ -149,6 +155,7 @@ export default function DanmakuSettingsPanel({ scope = "session", embedded = fal
                   apply({ fontFamily: value as DanmakuFontFamily })
                 }
                 menuVariant="video"
+                portalContainer={portalContainer}
                 className="w-[112px]"
               />
               <div className={cx("dm-settings__checkbox-row dm-settings__bold", prefs.bold && "is-checked")}>

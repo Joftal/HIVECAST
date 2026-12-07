@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import Player from "../watch/Player";
 import DanmakuCanvas from "../watch/DanmakuCanvas";
+import WindowControls from "../../components/WindowControls";
 import { Button, cx } from "../../components/ui/Controls";
 import { SelectMenu } from "../../components/ui/SelectMenu";
 import PageEmpty from "../../components/ui/PageEmpty";
@@ -298,6 +299,10 @@ export default function RoomRecordingsPage({
   // 已从服务端消费的片段数。点「+N」补组会往 items 里塞额外片段，
   // 不能用 items.length 当分页 offset，否则会跳过或重复后面的片段。
   const [loadedRows, setLoadedRows] = useState(0);
+  const loadedRowsRef = useRef(0);
+  loadedRowsRef.current = loadedRows;
+  // 记录通过「+N」手动展开的分组，后台静默刷新时一并补回，避免展开状态被冲掉。
+  const expandedGroupIdsRef = useRef(new Set<string>());
   // 首帧就是加载态：若从 false 起步，effect 生效前会先闪一帧「暂无录像」。
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -355,6 +360,8 @@ export default function RoomRecordingsPage({
   const [playPosition, setPlayPosition] = useState(0);
   /** 播放器 onPlay/onPause 回传，回放暂停时冻结 Canvas 动画。 */
   const [videoPlaying, setVideoPlaying] = useState(false);
+  const videoPlayingRef = useRef(false);
+  videoPlayingRef.current = videoPlaying;
   const [seekRevision, setSeekRevision] = useState(0);
   const playPositionRef = useRef(0);
   playPositionRef.current = playPosition;
@@ -487,15 +494,18 @@ export default function RoomRecordingsPage({
   }, [query]);
 
   const loadFiles = useCallback(
-    async (offset: number) => {
+    async (offset: number, options?: { silent?: boolean; keepDepth?: boolean }) => {
       if (!hostId) return false;
       if (!isTauri()) {
         setLoading(false);
         return true;
       }
       const seq = ++loadSeq.current;
+      const silent = Boolean(options?.silent);
+      const keepDepth = offset === 0 && Boolean(options?.keepDepth);
+      const limit = keepDepth ? Math.max(PAGE_SIZE, loadedRowsRef.current) : PAGE_SIZE;
       if (offset > 0) setLoadingMore(true);
-      else setLoading(true);
+      else if (!silent) setLoading(true);
       try {
         const page = await mediaList({
           query: keyword || null,
@@ -503,14 +513,33 @@ export default function RoomRecordingsPage({
           days: range || null,
           onlyDanmaku,
           sort,
-          limit: PAGE_SIZE,
+          limit,
           offset,
         });
         if (seq !== loadSeq.current) return false;
-        const withThumbs = page.items.map((item) => ({
+        let withThumbs = page.items.map((item) => ({
           ...item,
           thumbnailUrl: item.thumbnailUrl ?? thumbsRef.current[item.id] ?? null,
         }));
+        if (keepDepth && !keyword && !range && !onlyDanmaku && expandedGroupIdsRef.current.size > 0) {
+          const groupIds = Array.from(expandedGroupIdsRef.current);
+          const extraGroups = await Promise.all(
+            groupIds.map((groupId) => mediaGroupClips(groupId).catch(() => [])),
+          );
+          if (seq !== loadSeq.current) return false;
+          const byId = new Map(withThumbs.map((item) => [item.id, item]));
+          for (const clips of extraGroups) {
+            for (const clip of clips) {
+              if (!byId.has(clip.id)) {
+                byId.set(clip.id, {
+                  ...clip,
+                  thumbnailUrl: clip.thumbnailUrl ?? thumbsRef.current[clip.id] ?? null,
+                });
+              }
+            }
+          }
+          withThumbs = Array.from(byId.values());
+        }
         setItems((prev) => {
           if (offset === 0) return withThumbs;
           // 「+N」可能已经提前补进了这一页的片段，按 id 去重，避免卡片重复。
@@ -528,11 +557,11 @@ export default function RoomRecordingsPage({
         if (offset === 0) setLibraryRevision((revision) => revision + 1);
         return true;
       } catch (err) {
-        notify.error(err);
+        if (!silent) notify.error(err);
         return false;
       } finally {
         if (seq === loadSeq.current) {
-          setLoading(false);
+          if (!silent) setLoading(false);
           setLoadingMore(false);
         }
       }
@@ -571,6 +600,7 @@ export default function RoomRecordingsPage({
       try {
         const clips = await mediaGroupClips(group.id);
         if (seq !== loadSeq.current) return;
+        expandedGroupIdsRef.current.add(group.id);
         const withThumbs = clips.map((clip) => ({
           ...clip,
           thumbnailUrl: clip.thumbnailUrl ?? thumbsRef.current[clip.id] ?? null,
@@ -590,6 +620,8 @@ export default function RoomRecordingsPage({
   );
 
   useEffect(() => {
+    expandedGroupIdsRef.current.clear();
+    loadedRowsRef.current = 0;
     if (!hostId) {
       setLoading(false);
       return;
@@ -597,14 +629,19 @@ export default function RoomRecordingsPage({
     void loadFiles(0);
   }, [loadFiles, hostId]);
 
-  // 启动后的崩溃恢复合并在后台跑完时会改文件路径/大小，重新拉一遍列表（I2）。
+  // 启动后的崩溃恢复合并在后台跑完时会改文件路径/大小，静默刷新保留当前分页与展开态。
   useEffect(() => {
     if (!isTauri()) return;
     let disposed = false;
     let dispose: (() => void) | undefined;
+    let timer: number | undefined;
     void onMediaChanged(() => {
       if (disposed) return;
-      void loadFiles(0);
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        if (!disposed) void loadFiles(0, { silent: true, keepDepth: true });
+      }, 250);
     })
       .then((off) => {
         // 订阅应答可能晚于卸载：此时清理函数还没拿到 off，必须在这里补解绑。
@@ -614,6 +651,7 @@ export default function RoomRecordingsPage({
       .catch(() => undefined);
     return () => {
       disposed = true;
+      if (timer !== undefined) window.clearTimeout(timer);
       dispose?.();
     };
   }, [hostId, loadFiles]);
@@ -656,11 +694,11 @@ export default function RoomRecordingsPage({
           return next;
         });
       }
-      // 事件比 DB 提交早：等落库后再刷新，避免读到旧的 post_state。
+      // 事件比 DB 提交早：等落库后再静默刷新，保留分页深度与展开状态。
       if (one.state === "done" || one.state === "failed" || one.state === "cancelled") {
         const timer = window.setTimeout(() => {
           timers.delete(timer);
-          void loadFiles(0);
+          void loadFiles(0, { silent: true, keepDepth: true });
         }, 500);
         timers.add(timer);
       }
@@ -777,6 +815,7 @@ export default function RoomRecordingsPage({
     playing && playing.item.hasSource && playing.item.sourcePath !== playing.item.path,
   );
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const isWin = isTauri() && /Windows/.test(navigator.userAgent);
   const revealLabel = t(isMac ? "media.revealFinder" : "media.revealFolder");
 
   const stopPlayback = async (id: string) => {
@@ -915,6 +954,7 @@ export default function RoomRecordingsPage({
     const previousVariant = playing.variant;
     const prevDesired = desiredPlayRef.current;
     const positionMs = playPositionRef.current;
+    const startPaused = !videoPlayingRef.current;
     setPlayBusy(item.id);
     setConfirmSourceDelete(false);
     const seq = ++playSeqRef.current;
@@ -922,7 +962,7 @@ export default function RoomRecordingsPage({
     try {
       const playback = await requestPlayback(item.id, Math.round(positionMs), variant);
       if (!acceptPlayback(item, variant, seq)) return;
-      setPlaying({ item, playback, variant });
+      setPlaying({ item, playback, variant, startPaused });
       await mediaStopVariant(item.id, previousVariant).catch(() => undefined);
     } catch (err) {
       if (seq === playSeqRef.current) desiredPlayRef.current = prevDesired;
@@ -956,17 +996,22 @@ export default function RoomRecordingsPage({
     }
   };
 
-  // 拖到当前窗口外：后端换一个窗口重开，播放器从新窗口的偏移起播。
-  const seekTo = async (item: MediaItem, positionMs: number) => {
+  // 拖到当前窗口外：后端换一个窗口重开，播放器从新窗口的偏移起播，保留暂停态。
+  const seekTo = async (
+    item: MediaItem,
+    positionMs: number,
+    options?: { startPaused?: boolean },
+  ) => {
     if (theaterWriteRef.current) return;
     try {
       const variant = playing?.variant ?? "main";
+      const startPaused = options?.startPaused ?? !videoPlayingRef.current;
       const seq = ++playSeqRef.current;
       desiredPlayRef.current = { id: item.id, variant };
       // IPC 的 positionMs 是 i64；播放器上报的是毫秒浮点数，直接传会被拒绝。
       const playback = await requestPlayback(item.id, Math.round(positionMs), variant);
       if (!acceptPlayback(item, variant, seq)) return;
-      setPlaying({ item, playback, variant });
+      setPlaying({ item, playback, variant, startPaused });
     } catch (err) {
       notify.error(err, t("media.playFailed"));
     }
@@ -1010,7 +1055,7 @@ export default function RoomRecordingsPage({
   }, [hostId, burnDialogOpen]);
 
   const refreshView = async () => {
-    if (await loadFiles(0)) notify.success(t("media.refreshed"));
+    if (await loadFiles(0, { silent: true, keepDepth: true })) notify.success(t("media.refreshed"));
   };
 
   const openBurn = (item: MediaItem) => {
@@ -1128,10 +1173,10 @@ export default function RoomRecordingsPage({
         const result = await sessionExportDanmaku(item.id);
         notify.success(t("media.exportOne", { path: result.path }));
       }
-      await loadFiles(0);
+      await loadFiles(0, { silent: true, keepDepth: true });
     } catch (err) {
       notify.error(err, t("media.postFailed"));
-      await loadFiles(0);
+      await loadFiles(0, { silent: true, keepDepth: true });
     } finally {
       setBusy(null);
     }
@@ -1144,10 +1189,10 @@ export default function RoomRecordingsPage({
     try {
       const result = await withPlaybackReleased(item, () => postRetry(item.id));
       notify.success(t("media.retryDone", { size: formatSize(result.size) }));
-      await loadFiles(0);
+      await loadFiles(0, { silent: true, keepDepth: true });
     } catch (err) {
       notify.error(err, t("media.postFailed"));
-      await loadFiles(0);
+      await loadFiles(0, { silent: true, keepDepth: true });
     } finally {
       setBusy(null);
     }
@@ -1160,10 +1205,10 @@ export default function RoomRecordingsPage({
     try {
       const result = await sessionBurnRetry(item.id);
       await applyBurnSuccess(item, result);
-      await loadFiles(0);
+      await loadFiles(0, { silent: true, keepDepth: true });
     } catch (err) {
       notify.error(err, t("media.burnFailed"));
-      await loadFiles(0);
+      await loadFiles(0, { silent: true, keepDepth: true });
     } finally {
       setBusy(null);
     }
@@ -1190,7 +1235,7 @@ export default function RoomRecordingsPage({
       await withPlaybackReleased(item, () => mediaDeleteSource(item.id), true);
       setConfirmSourceDelete(false);
       notify.success(t("media.sourceDeleteDone"));
-      await loadFiles(0);
+      await loadFiles(0, { silent: true, keepDepth: true });
     } catch (err) {
       notify.error(err);
     } finally {
@@ -1213,12 +1258,13 @@ export default function RoomRecordingsPage({
         await closePlay();
       }
       await mediaDeleteGroup(groupId, deleteFile);
+      expandedGroupIdsRef.current.delete(groupId);
       notify.success(t("media.deletedBatch", { n: clips.length || item.clipCount || 1 }));
-      await loadFiles(0);
+      await loadFiles(0, { silent: true, keepDepth: true });
     } catch (err) {
       notify.error(err);
       // 整场删除是逐段进行的：某一段失败时前面可能已经删掉，重拉一次避免列表残留。
-      await loadFiles(0);
+      await loadFiles(0, { silent: true, keepDepth: true });
     } finally {
       setBusy(null);
     }
@@ -1252,7 +1298,8 @@ export default function RoomRecordingsPage({
       } else {
         notify.success(completed);
       }
-      await loadFiles(0);
+      expandedGroupIdsRef.current.delete(group.id);
+      await loadFiles(0, { silent: true, keepDepth: true });
     } catch (err) {
       notify.error(err, t("media.mergeFailed"));
     } finally {
@@ -1634,10 +1681,11 @@ export default function RoomRecordingsPage({
               aria-modal="true"
               aria-label={t("media.theater")}
               tabIndex={-1}
-              className="fixed inset-0 z-50 flex animate-fade-in flex-col bg-[#07080a] text-white outline-none"
+              className="fixed inset-0 z-[45] flex animate-fade-in flex-col bg-[#07080a] text-white outline-none"
             >
               <header
-                style={isMac ? { paddingLeft: 78 } : undefined}
+                data-tauri-drag-region
+                style={{ paddingLeft: isMac ? 78 : undefined, paddingRight: isWin ? 0 : undefined }}
                 className="flex h-14 shrink-0 items-center gap-2 border-b border-white/10 bg-[#0b0d10] px-2.5"
               >
                 <button
@@ -1652,11 +1700,11 @@ export default function RoomRecordingsPage({
 
                 <span aria-hidden className="mx-0.5 h-5 w-px shrink-0 bg-white/10" />
 
-                <div className="min-w-0 flex-1">
-                  <h1 className="truncate text-[13px] font-medium leading-5 text-white/90">
+                <div data-tauri-drag-region className="min-w-0 flex-1">
+                  <h1 data-tauri-drag-region className="truncate text-[13px] font-medium leading-5 text-white/90">
                     {playing.item.title || playing.item.hostName || playing.item.id}
                   </h1>
-                  <div className="mt-0.5 flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-[10.5px] leading-4 text-white/40">
+                  <div data-tauri-drag-region className="mt-0.5 flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-[10.5px] leading-4 text-white/40">
                     <span className="shrink-0 text-white/55">{t("media.theater")}</span>
                     <span aria-hidden>·</span>
                     <span className="shrink-0">
@@ -1744,6 +1792,7 @@ export default function RoomRecordingsPage({
                     <IconClose />
                   </button>
                 </div>
+                {isWin ? <WindowControls tone="dark" /> : null}
               </header>
 
               <div className="flex min-h-0 flex-1">
@@ -1763,7 +1812,7 @@ export default function RoomRecordingsPage({
                       windowMs={playing.playback.windowMs}
                       startAtSec={playing.playback.offsetMs / 1000}
                       startPaused={playing.startPaused}
-                      onSeek={(positionMs) => void seekTo(playing.item, positionMs)}
+                      onSeek={(positionMs, options) => void seekTo(playing.item, positionMs, options)}
                       onPositionChange={setPlayPosition}
                       onPlayingChange={setVideoPlaying}
                       onSeeked={() => setSeekRevision((value) => value + 1)}

@@ -701,46 +701,10 @@ impl ViewManager {
             .arg("-rw_timeout")
             .arg("10000000");
 
-        let mut headers = String::new();
-        for (name, value) in &candidate.headers {
-            headers.push_str(name);
-            headers.push_str(": ");
-            headers.push_str(value);
-            headers.push_str("\r\n");
+        for arg in view_ffmpeg_args(&candidate) {
+            command.arg(arg);
         }
-        if !headers.is_empty() {
-            command.arg("-headers").arg(headers);
-        }
-
         command
-            .arg("-i")
-            .arg(candidate.url.as_deref().unwrap_or_default())
-            .arg("-map")
-            .arg("0:v:0")
-            .arg("-map")
-            .arg("0:a:0?")
-            .arg("-c")
-            .arg("copy")
-            // B 站 HLS/TS 线路的音频是 AAC-ADTS；直接 copy 进 fMP4 会报
-            // "Malformed AAC bitstream detected"，一个分片都写不出来。
-            // 对 FLV 的 AAC 源该 bsf 是空操作，统一加上即可。
-            .arg("-bsf:a")
-            .arg("aac_adtstoasc")
-            .arg("-f")
-            .arg("hls")
-            .arg("-hls_time")
-            .arg("1")
-            .arg("-hls_list_size")
-            .arg("6")
-            .arg("-hls_flags")
-            .arg("delete_segments+append_list+omit_endlist+temp_file")
-            .arg("-hls_segment_type")
-            .arg("fmp4")
-            .arg("-hls_fmp4_init_filename")
-            .arg("init.mp4")
-            .arg("-hls_segment_filename")
-            .arg("seg_%05d.m4s")
-            .arg("index.m3u8")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(ffmpeg_log(&dir));
@@ -996,6 +960,61 @@ fn best_in_group(group: &StreamGroup) -> Option<StreamCandidate> {
     best.cloned()
 }
 
+fn view_ffmpeg_args(candidate: &StreamCandidate) -> Vec<String> {
+    let mut args = Vec::with_capacity(28);
+    let mut headers = String::new();
+    for (name, value) in &candidate.headers {
+        headers.push_str(name);
+        headers.push_str(": ");
+        headers.push_str(value);
+        headers.push_str("\r\n");
+    }
+    if !headers.is_empty() {
+        args.push("-headers".into());
+        args.push(headers);
+    }
+
+    args.extend([
+        "-i".into(),
+        candidate.url.clone().unwrap_or_default(),
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "0:a:0?".into(),
+        "-c".into(),
+        "copy".into(),
+    ]);
+    // macOS WKWebView MSE 仅认 hvc1 盒标签，FFmpeg 封装 HEVC fMP4 默认写 hev1；
+    // 显式指定 -tag:v hvc1 让 Safari/WKWebView 与 Chromium MSE 均能直接解码。
+    if candidate.codec == Some(Codec::H265) {
+        args.push("-tag:v".into());
+        args.push("hvc1".into());
+    }
+    // B 站 HLS/TS 线路的音频是 AAC-ADTS；直接 copy 进 fMP4 会报
+    // "Malformed AAC bitstream detected"，一个分片都写不出来。
+    // 对 FLV 的 AAC 源该 bsf 是空操作，统一加上即可。
+    args.extend([
+        "-bsf:a".into(),
+        "aac_adtstoasc".into(),
+        "-f".into(),
+        "hls".into(),
+        "-hls_time".into(),
+        "1".into(),
+        "-hls_list_size".into(),
+        "6".into(),
+        "-hls_flags".into(),
+        "delete_segments+append_list+omit_endlist+temp_file".into(),
+        "-hls_segment_type".into(),
+        "fmp4".into(),
+        "-hls_fmp4_init_filename".into(),
+        "init.mp4".into(),
+        "-hls_segment_filename".into(),
+        "seg_%05d.m4s".into(),
+        "index.m3u8".into(),
+    ]);
+    args
+}
+
 fn candidate_rank(candidate: &StreamCandidate) -> (u8, u8, u64) {
     let codec = u8::from(candidate.codec == Some(Codec::H264));
     let format = match candidate.format {
@@ -1117,6 +1136,19 @@ mod tests {
         let (picked, group) = pick_view_candidate(&groups, Some("B")).expect("应该挑到候选");
         assert_eq!(group.name, "B");
         assert_eq!(picked.url.as_deref(), Some("https://b/1.flv"));
+    }
+
+    #[test]
+    fn hevc_view_fmp4_sets_hvc1_tag_and_h264_does_not() {
+        let hevc_args = view_ffmpeg_args(&candidate(StreamFormat::Flv, Codec::H265, 10000));
+        let tag_pos = hevc_args
+            .iter()
+            .position(|arg| arg == "-tag:v")
+            .expect("HEVC 直播 fMP4 必须携带 -tag:v hvc1");
+        assert_eq!(hevc_args.get(tag_pos + 1).map(String::as_str), Some("hvc1"));
+
+        let h264_args = view_ffmpeg_args(&candidate(StreamFormat::Flv, Codec::H264, 10000));
+        assert!(!h264_args.iter().any(|arg| arg == "-tag:v"));
     }
 
     #[test]

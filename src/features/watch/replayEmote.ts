@@ -1,4 +1,3 @@
-import { danmakuEmoteFrames } from "../../lib/ipc";
 import type { EmoteFrames } from "../../lib/bindings/EmoteFrames";
 
 export type ReplayEmote = {
@@ -9,16 +8,43 @@ export type ReplayEmote = {
   };
 };
 
+const FAILURE_COOLDOWN_MS = 10_000;
+
+export type ReplayEmoteLoader = (url: string) => Promise<EmoteFrames>;
+export type ReplayImageDecoder = (src: string) => Promise<HTMLImageElement>;
+
+async function defaultDecodeImage(src: string): Promise<HTMLImageElement> {
+  const image = new Image();
+  image.src = src;
+  await image.decode();
+  return image;
+}
+
 // 当前画布共享同一 URL 的解码结果；在飞片段单独持有引用，淘汰缓存不会中断播放。
 export class ReplayEmotes {
   private entries = new Map<string, ReplayEmote>();
+  private failedUntil = new Map<string, number>();
   private pending = 0;
   private queue: Array<[string, ReplayEmote]> = [];
   private loading = new Set<string>();
   private pixels = 0;
   private disposed = false;
+  private readonly onReady: () => void;
+  private readonly fetchFrames: ReplayEmoteLoader;
+  private readonly decodeImage: ReplayImageDecoder;
+  private readonly now: () => number;
 
-  constructor(private readonly onReady: () => void) {}
+  constructor(
+    onReady: () => void,
+    fetchFrames: ReplayEmoteLoader,
+    decodeImage: ReplayImageDecoder = defaultDecodeImage,
+    now: () => number = () => Date.now(),
+  ) {
+    this.onReady = onReady;
+    this.fetchFrames = fetchFrames;
+    this.decodeImage = decodeImage;
+    this.now = now;
+  }
 
   get(url: string): ReplayEmote | undefined {
     const existing = this.entries.get(url);
@@ -27,6 +53,11 @@ export class ReplayEmotes {
       this.entries.delete(url);
       this.entries.set(url, existing);
       return existing;
+    }
+    const cooldownUntil = this.failedUntil.get(url);
+    if (cooldownUntil !== undefined) {
+      if (this.now() < cooldownUntil) return undefined;
+      this.failedUntil.delete(url);
     }
     if (this.queue.length >= 64 || this.disposed) return;
     const entry: ReplayEmote = {};
@@ -48,17 +79,22 @@ export class ReplayEmotes {
 
   private async load(url: string, entry: ReplayEmote) {
     try {
-      const { image: src, ...metadata } = await danmakuEmoteFrames(url);
+      const { image: src, ...metadata } = await this.fetchFrames(url);
       if (this.disposed) return;
-      const image = new Image();
-      image.src = src;
-      await image.decode();
+      const image = await this.decodeImage(src);
       if (this.disposed) return;
       entry.sheet = { image, metadata, totalMs: metadata.durations.reduce((sum, ms) => sum + ms, 0) };
       this.pixels += image.naturalWidth * image.naturalHeight;
+      this.failedUntil.delete(url);
       this.onReady();
     } catch {
-      // 无法下载/识别或资源超过解码预算时使用静态图片、再回退文字。
+      // 瞬时网络/解码失败退出缓存，允许冷却后重试，不再永久负缓存。
+      if (this.entries.get(url) === entry) {
+        this.entries.delete(url);
+      }
+      if (!this.disposed) {
+        this.failedUntil.set(url, this.now() + FAILURE_COOLDOWN_MS);
+      }
     } finally {
       this.pending--;
       this.loading.delete(url);
@@ -75,6 +111,7 @@ export class ReplayEmotes {
   dispose() {
     this.disposed = true;
     this.entries.clear();
+    this.failedUntil.clear();
     this.queue.length = 0;
     this.loading.clear();
   }

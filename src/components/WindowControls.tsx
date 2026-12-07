@@ -2,20 +2,37 @@ import { useTranslation } from "react-i18next";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useMaximized } from "../lib/useMaximized";
 
+type Props = {
+  /** default 跟随主题表面；dark 用于深色剧院顶栏。 */
+  tone?: "default" | "dark";
+};
+
 /** Windows 无边框窗口的自绘标题栏按钮：最小化 / 最大化 / 还原 / 关闭。
     macOS 继续用系统红绿灯（Overlay 标题栏），不渲染这一组。 */
-export default function WindowControls() {
+export default function WindowControls({ tone = "default" }: Props) {
   const { t } = useTranslation();
   const maximized = useMaximized();
 
   const win = getCurrentWindow();
   const base =
-    "focus-ring flex h-full w-[46px] items-center justify-center text-muted transition-colors duration-150";
-  const normal = `${base} hover:bg-raised hover:text-ink`;
-  const close = `${base} hover:bg-rec hover:text-white`;
+    "focus-ring flex h-full w-[46px] items-center justify-center transition-colors duration-150";
+  const normal =
+    tone === "dark"
+      ? `${base} text-white/70 hover:bg-white/10 hover:text-white`
+      : `${base} text-muted hover:bg-raised hover:text-ink`;
+  const close =
+    tone === "dark"
+      ? `${base} text-white/70 hover:bg-rec hover:text-white`
+      : `${base} text-muted hover:bg-rec hover:text-white`;
 
   return (
-    <div className="ml-2 flex h-full items-stretch self-stretch border-l border-line">
+    <div
+      className={
+        tone === "dark"
+          ? "ml-2 flex h-full items-stretch self-stretch border-l border-white/10"
+          : "ml-2 flex h-full items-stretch self-stretch border-l border-line"
+      }
+    >
       <button
         type="button"
         aria-label={t("app.windowMinimize")}
