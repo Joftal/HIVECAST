@@ -277,7 +277,9 @@ export default function App() {
 
   const quitClose = () => {
     setCloseBusy(true);
-    void closeQuitNow().finally(() => setCloseBusy(false));
+    void closeQuitNow()
+      .catch((err) => notify.error(err))
+      .finally(() => setCloseBusy(false));
   };
 
   // 离开设置就把未保存状态清掉；下次从顶栏进入是干净的一页。

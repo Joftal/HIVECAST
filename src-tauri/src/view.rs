@@ -253,6 +253,11 @@ impl ViewManager {
         slot: u8,
         room: &RoomRecord,
     ) -> Result<ViewSlotInfo, AppError> {
+        if slot >= MAX_SLOTS {
+            return Err(AppError::User(format!(
+                "观看槽位超出范围（最多同时看 {MAX_SLOTS} 路）"
+            )));
+        }
         let _gate = self.admit_open().await?;
         // 同一房间已经在别的槽位：先摘掉旧的，避免一个房间起两条管道。
         if let Some((other, handle)) = self.find_by_room(&room.id) {
@@ -427,20 +432,32 @@ impl ViewManager {
     }
 
     /// 房间被删除时，把占用它的槽位一起关掉。
+    /// 持 `closed` 锁核对 `handle.room.id == room_id` 后再摘除，避免并发替换关错新房间。
     pub async fn close_room(self: &Arc<Self>, app: &AppHandle, room_id: &str) {
-        let targets: Vec<u8> = {
-            let slots = self.slots.lock().expect("观看槽位被污染");
-            slots
+        let _gate = self.closed.lock().await;
+        let matched: Vec<(u8, Arc<Slot>)> = {
+            let mut slots = self.slots.lock().expect("观看槽位被污染");
+            let keys: Vec<u8> = slots
                 .iter()
                 .filter(|(_, handle)| handle.room.id == room_id)
                 .map(|(slot, _)| *slot)
+                .collect();
+            keys.into_iter()
+                .filter_map(|slot| slots.remove(&slot).map(|handle| (slot, handle)))
                 .collect()
         };
-        if !targets.is_empty() {
-            tracing::info!(room_id, slots = targets.len(), "房间已删除，关闭其观看槽位");
+        if matched.is_empty() {
+            return;
         }
-        for slot in targets {
-            let _ = self.close(app, slot).await;
+        tracing::info!(room_id, slots = matched.len(), "房间已删除，关闭其观看槽位");
+        let completions: Vec<_> = matched
+            .into_iter()
+            .map(|(slot, handle)| self.detach(app, slot, &handle))
+            .collect();
+        self.emit(app);
+        drop(_gate);
+        for completion in completions {
+            let _ = completion.await;
         }
     }
 

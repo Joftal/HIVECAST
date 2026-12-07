@@ -79,6 +79,34 @@ pub fn active_tasks(state: &AppState) -> Vec<ActiveTask> {
         });
     }
     tasks.extend(state.jobs.list());
+    // 收尾等待 media_group_lock（尚未登记 jobs）或 post_job 刚释放但 finalizing 尚未退出时，
+    // 仍必须拦住退出，不能出现空列表窗口导致静默强退。
+    if !tasks.iter().any(|task| task.kind == "finalize") {
+        for room_id in state.recorder.finalizing_rooms() {
+            let title = state
+                .db
+                .get_room(&room_id)
+                .ok()
+                .flatten()
+                .map(|room| room.title)
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_else(|| room_id.clone());
+            tasks.push(ActiveTask {
+                id: format!("record:finalizing:{room_id}"),
+                kind: "finalize".into(),
+                title,
+                detail: Some(crate::i18n::text("录制收尾中", "Finalizing recording").into()),
+            });
+        }
+    }
+    if tasks.is_empty() && state.recorder.has_watcher_work() {
+        tasks.push(ActiveTask {
+            id: "record:watcher".into(),
+            kind: "finalize".into(),
+            title: crate::i18n::text("录制收尾中", "Finalizing recording").into(),
+            detail: None,
+        });
+    }
     if tasks.is_empty() && state.media_commands.try_write().is_err() {
         tasks.push(ActiveTask {
             id: "media:command".into(),
@@ -143,8 +171,11 @@ pub fn should_quit_on_close<R: Runtime>(app: &AppHandle<R>, tray_ready: bool) ->
         hide_main(app);
         return false;
     }
+    if commit_idle_quit(&state, || true) {
+        return true;
+    }
     let tasks = active_tasks(&state);
-    if tasks.is_empty() {
+    if tasks.is_empty() && commit_idle_quit(&state, || true) {
         return true;
     }
     warn_before_quit(app, &tasks);
@@ -156,18 +187,20 @@ pub fn on_quit_requested<R: Runtime>(app: &AppHandle<R>) {
     if QUITTING.load(Ordering::SeqCst) {
         return;
     }
-    let tasks = {
-        let state = app.state::<AppState>();
-        active_tasks(&state)
-    };
-    if tasks.is_empty() {
+    let state = app.state::<AppState>();
+    if commit_idle_quit(&state, || true) {
+        quit_now(app);
+        return;
+    }
+    let tasks = active_tasks(&state);
+    if tasks.is_empty() && commit_idle_quit(&state, || true) {
         quit_now(app);
         return;
     }
     warn_before_quit(app, &tasks);
 }
 
-fn warn_before_quit<R: Runtime>(app: &AppHandle<R>, tasks: &[ActiveTask]) {
+pub(crate) fn warn_before_quit<R: Runtime>(app: &AppHandle<R>, tasks: &[ActiveTask]) {
     if QUITTING.load(Ordering::SeqCst) {
         return;
     }

@@ -51,27 +51,44 @@ extern "C-unwind" fn should_terminate(
     if super::force_quit() {
         return NSApplicationTerminateReply::TerminateNow;
     }
-    let tasks = super::active_tasks(&handle.state::<crate::state::AppState>());
-    if native_reply(tasks.len()) == NSApplicationTerminateReply::TerminateCancel {
-        super::warn_before_quit(handle, &tasks);
+    if super::QUITTING.load(Ordering::SeqCst) || super::EXIT_STARTED.load(Ordering::SeqCst) {
+        return NSApplicationTerminateReply::TerminateLater;
+    }
+    let state = handle.state::<crate::state::AppState>();
+    let committed =
+        super::commit_idle_quit(&state, || !super::EXIT_STARTED.swap(true, Ordering::SeqCst));
+    if !committed {
+        let tasks = super::active_tasks(&state);
+        if tasks.is_empty()
+            && super::commit_idle_quit(&state, || !super::EXIT_STARTED.swap(true, Ordering::SeqCst))
+        {
+            return finish_macos_terminate(handle);
+        }
+        if !super::QUITTING.load(Ordering::SeqCst) {
+            super::warn_before_quit(handle, &tasks);
+        }
         return NSApplicationTerminateReply::TerminateCancel;
     }
-    if !super::EXIT_STARTED.swap(true, Ordering::SeqCst) {
-        super::QUITTING.store(true, Ordering::SeqCst);
-        crate::window_state::flush_now(handle);
-        tauri::async_runtime::spawn(async move {
-            crate::drain_app_tasks(handle).await;
-            super::FORCE_QUIT.store(true, Ordering::SeqCst);
-            if let Err(err) = handle.run_on_main_thread(|| {
-                let main = MainThreadMarker::new().expect("AppKit 主线程");
-                NSApplication::sharedApplication(main).replyToApplicationShouldTerminate(true);
-            }) {
-                tracing::error!(%err, "回复系统退出请求失败");
-                handle.exit(0);
-            }
-        });
-    }
-    native_reply(tasks.len())
+    finish_macos_terminate(handle)
+}
+
+fn finish_macos_terminate(handle: &'static tauri::AppHandle) -> NSApplicationTerminateReply {
+    use std::sync::atomic::Ordering;
+
+    super::QUITTING.store(true, Ordering::SeqCst);
+    crate::window_state::flush_now(handle);
+    tauri::async_runtime::spawn(async move {
+        crate::drain_app_tasks(handle).await;
+        super::FORCE_QUIT.store(true, Ordering::SeqCst);
+        if let Err(err) = handle.run_on_main_thread(|| {
+            let main = MainThreadMarker::new().expect("AppKit 主线程");
+            NSApplication::sharedApplication(main).replyToApplicationShouldTerminate(true);
+        }) {
+            tracing::error!(%err, "回复系统退出请求失败");
+            handle.exit(0);
+        }
+    });
+    native_reply(0)
 }
 
 fn native_reply(tasks: usize) -> NSApplicationTerminateReply {

@@ -624,6 +624,20 @@ impl PostConfig {
     }
 }
 
+/// 转封装与自定义命令超时完全解耦：默认 600 秒，大文件按每 10 MiB 增加 1 秒动态放宽，上限 24 小时。
+pub(crate) fn convert_timeout_secs(file_bytes: u64) -> u32 {
+    const BYTES_PER_SEC_BUDGET: u64 = 10 * 1024 * 1024;
+    let scaled = file_bytes / BYTES_PER_SEC_BUDGET;
+    scaled
+        .max(u64::from(DEFAULT_TIMEOUT_SEC))
+        .min(u64::from(settings::POST_CUSTOM_TIMEOUT_MAX)) as u32
+}
+
+fn convert_timeout_for(src: &Path) -> Duration {
+    let bytes = std::fs::metadata(src).map(|meta| meta.len()).unwrap_or(0);
+    Duration::from_secs(u64::from(convert_timeout_secs(bytes)))
+}
+
 /// 后处理结果。source_path 保留源封装路径，补登记时源文件可能已移走。
 #[derive(Debug, Clone)]
 pub struct PostOutcome {
@@ -725,6 +739,7 @@ async fn run_convert(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
             temp: &temp,
             workdir: None,
             binary: None,
+            timeout: convert_timeout_for(src),
         },
         args,
         "转封装",
@@ -765,6 +780,7 @@ async fn run_custom(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
             temp: &temp,
             workdir: None,
             binary: None,
+            timeout: cfg.timeout(),
         },
         args,
         "自定义后处理",
@@ -1296,14 +1312,13 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
     };
     let temp = temp_path(src, "mp4");
     let duration = info.duration_ms;
-    let mut burn_cfg = cfg.clone();
-    burn_cfg.custom_timeout_sec = burn_timeout_secs_for(
+    let burn_timeout = Duration::from_secs(u64::from(burn_timeout_secs_for(
         duration,
         &burn.preset,
         &burn.resolution,
         info.width,
         info.height,
-    );
+    )));
     let filter = burn_video_filter(output_w, output_h, &ass_name);
     let mut args = vec![
         OsString::from("-hide_banner"),
@@ -1346,12 +1361,13 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
     ]);
     let outcome = finish_command(
         src,
-        &burn_cfg,
+        cfg,
         FinishPlan {
             target: &target,
             temp: &temp,
             workdir: src.parent(),
             binary: Some(&burn_ffmpeg),
+            timeout: burn_timeout,
         },
         args,
         "弹幕烧录",
@@ -1369,6 +1385,8 @@ struct FinishPlan<'a> {
     workdir: Option<&'a Path>,
     /// 烧录专用的 libass ffmpeg；普通后处理走全局解析。
     binary: Option<&'a Path>,
+    /// 本次执行的独立超时上限：转封装/烧录与自定义命令超时互不干扰。
+    timeout: Duration,
 }
 
 async fn finish_command(
@@ -1415,7 +1433,7 @@ async fn finish_command(
         .map(|stderr| spawn_progress_reader(stderr, duration, true, ctx.clone(), tail.clone()));
 
     let started = Instant::now();
-    let timeout = cfg.timeout();
+    let timeout = plan.timeout;
     let mut cancelled = false;
     let mut timed_out = false;
     let status = loop {
@@ -1686,7 +1704,7 @@ pub(crate) async fn media_duration_ms(path: &Path) -> Option<u64> {
 
 fn tail_text(tail: &Arc<Mutex<VecDeque<String>>>) -> String {
     let guard = tail.lock().expect("后处理 stderr 缓存被污染");
-    guard
+    let joined = guard
         .iter()
         .rev()
         .take(4)
@@ -1696,7 +1714,8 @@ fn tail_text(tail: &Arc<Mutex<VecDeque<String>>>) -> String {
         .map(|line| line.trim())
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
-        .join(" | ")
+        .join(" | ");
+    crate::logging::redact_url_secrets(&joined)
 }
 
 /// 失败原因先归类成用户能看懂的一句话，再附上 ffmpeg 的最后几行用于排查。
@@ -1929,7 +1948,8 @@ pub fn parse_command(template: &str) -> Result<Vec<String>, String> {
     let mut quote: Option<char> = None;
     let mut escaped = false;
     let mut started = false;
-    for ch in template.chars() {
+    let mut chars = template.chars().peekable();
+    while let Some(ch) = chars.next() {
         if escaped {
             current.push(ch);
             escaped = false;
@@ -1937,15 +1957,38 @@ pub fn parse_command(template: &str) -> Result<Vec<String>, String> {
             continue;
         }
         match quote {
-            Some(q) if ch == q => {
+            // 单引号内完全按字面量保留，不吃反斜杠（保护 Windows 路径与 FFmpeg 滤镜转义）。
+            Some('\'') if ch == '\'' => {
                 quote = None;
                 started = true;
             }
-            Some(_) if ch == '\\' => escaped = true,
-            Some(_) => {
+            Some('\'') => {
                 current.push(ch);
                 started = true;
             }
+            // 双引号内仅将 \" 与 \\ 视为转义，其余 \x 原样保留（如 "C:\Users\name"、"\:"）。
+            Some('"') if ch == '"' => {
+                quote = None;
+                started = true;
+            }
+            Some('"') if ch == '\\' => {
+                if let Some(&next) = chars.peek() {
+                    if matches!(next, '"' | '\\') {
+                        chars.next();
+                        current.push(next);
+                    } else {
+                        current.push('\\');
+                    }
+                } else {
+                    current.push('\\');
+                }
+                started = true;
+            }
+            Some('"') => {
+                current.push(ch);
+                started = true;
+            }
+            Some(_) => unreachable!(),
             None if ch == '\'' || ch == '"' => {
                 quote = Some(ch);
                 started = true;
@@ -3337,5 +3380,42 @@ mod tests {
         assert!(!is_progress_line(
             "[libx264 @ 0x1] Error while opening encoder"
         ));
+    }
+
+    #[test]
+    fn convert_timeout_is_independent_of_custom_timeout_and_scales_with_size() {
+        assert_eq!(convert_timeout_secs(0), DEFAULT_TIMEOUT_SEC);
+        assert_eq!(
+            convert_timeout_secs(1024 * 1024 * 1024),
+            DEFAULT_TIMEOUT_SEC
+        );
+        // 10 GiB 文件动态放宽到 1024 秒，不受 post_custom_timeout_sec=10 影响。
+        assert_eq!(convert_timeout_secs(10 * 1024 * 1024 * 1024), 1024);
+        assert_eq!(
+            convert_timeout_secs(u64::MAX),
+            settings::POST_CUSTOM_TIMEOUT_MAX
+        );
+    }
+
+    #[test]
+    fn parse_command_preserves_windows_paths_and_filter_escapes() {
+        // 单引号内保留全部字面反斜杠。
+        let single = parse_command(
+            r#"-i '{input}' -vf 'drawtext=fontfile=C\:\Windows\Fonts\a.ttf:text=1\:2' '{output}'"#,
+        )
+        .unwrap();
+        assert_eq!(
+            single[3],
+            r#"drawtext=fontfile=C\:\Windows\Fonts\a.ttf:text=1\:2"#
+        );
+
+        // 双引号内仅转义 \" 与 \\，普通 \x（如 Windows 路径与滤镜冒号）原样保留。
+        let double = parse_command(
+            r#"-i "C:\Users\name\live.flv" -vf "drawtext=text='1\:2'" -metadata title="a \"b\" \\c" "{output}""#,
+        )
+        .unwrap();
+        assert_eq!(double[1], r#"C:\Users\name\live.flv"#);
+        assert_eq!(double[3], r#"drawtext=text='1\:2'"#);
+        assert_eq!(double[5], r#"title=a "b" \c"#);
     }
 }

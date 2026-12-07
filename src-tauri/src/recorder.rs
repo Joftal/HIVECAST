@@ -503,6 +503,24 @@ impl Recorder {
             .contains(room_id)
     }
 
+    /// 正在收尾的房间列表：退出拦截必须覆盖这一阶段，避免收尾等待锁期间静默退出。
+    pub(crate) fn finalizing_rooms(&self) -> Vec<String> {
+        let mut rooms: Vec<String> = self
+            .finalizing
+            .lock()
+            .expect("收尾标记被污染")
+            .iter()
+            .cloned()
+            .collect();
+        rooms.sort();
+        rooms
+    }
+
+    /// 是否有 watcher / 画质升档 / 收尾仍在持有 watcher_work 锁。
+    pub(crate) fn has_watcher_work(&self) -> bool {
+        self.watcher_work.try_write().is_err()
+    }
+
     /// 自动录制在开录在途时被关闭：给这条在途请求打取消标记，拉 ffmpeg 前拦下。
     pub fn cancel_start(&self, room_id: &str) {
         let mut cancelled = self.start_cancelled.lock().expect("开录取消标记被污染");
@@ -1848,8 +1866,8 @@ impl Recorder {
                         PlatformState::Offline => {
                             // 半关连接（写一半对端消失）常让 ffmpeg 非 0 退出，
                             // 但平台已经确认离线，就该按正常下播收尾（A11）。
-                            rec.finalize(&app, &room_id, status, stop_reason, true)
-                                .await;
+                            let reason = resolve_offline_stop_reason(stop_reason, true);
+                            rec.finalize(&app, &room_id, status, reason, true).await;
                             return;
                         }
                         PlatformState::Unknown => {
@@ -1873,7 +1891,8 @@ impl Recorder {
                     // 平台还在播 / 查不到时按未确认收尾，留给监控重新判断。
                     let confirmed = rec.platform_confirmed_offline(&broker, &room_id).await;
                     tracing::warn!(room_id, confirmed, "续录失败，按平台状态收尾");
-                    rec.finalize(&app, &room_id, status, stop_reason, confirmed)
+                    let reason = resolve_offline_stop_reason(stop_reason, confirmed);
+                    rec.finalize(&app, &room_id, status, reason, confirmed)
                         .await;
                     return;
                 }
@@ -2499,16 +2518,29 @@ impl Recorder {
             .await
         {
             Ok(new) => {
-                let _ = self.db.set_session_group(
-                    &old.recording.session_id,
-                    &old.recording.session_id,
-                    0,
-                    None,
-                );
+                let existing_old = self
+                    .db
+                    .get_session(&old.recording.session_id)
+                    .ok()
+                    .flatten();
+                let group_id = existing_old
+                    .as_ref()
+                    .and_then(|row| row.group_id.clone())
+                    .unwrap_or_else(|| old.recording.session_id.clone());
+                if existing_old
+                    .as_ref()
+                    .and_then(|row| row.group_id.as_ref())
+                    .is_none()
+                {
+                    let _ =
+                        self.db
+                            .set_session_group(&old.recording.session_id, &group_id, 0, None);
+                }
+                let next_index = self.db.next_group_clip_index(&group_id).unwrap_or(1).max(1);
                 let _ = self.db.set_session_group(
                     &new.session_id,
-                    &old.recording.session_id,
-                    1,
+                    &group_id,
+                    next_index,
                     Some("quality_upgrade"),
                 );
                 tracing::info!(
@@ -2811,38 +2843,66 @@ impl Recorder {
         // 即使只有一段也写清单：收尾失败（磁盘满、合并/拼接失败）时
         // 它能保留「分片还在、成品未落定」的现场，启动后按清单重试。
         // 成功后清单会被删除，正常录制不会留下额外文件。
+        // 外接盘掉盘（disk_lost）时保留 aborted/disk_lost 语义，不覆写为 failed/finalize_failed。
         let fail_before_merge = |message: String| {
+            let (status, fail_reason, post_state) =
+                pre_merge_failure_outcome(stop_reason.as_deref());
+            let is_disk_lost = fail_reason == "disk_lost";
             tracing::warn!(
                 session = %active.recording.session_id,
+                status,
+                reason = fail_reason,
                 detail = %message,
-                "保留原始分片等待重试"
+                "收尾前置阶段中止"
             );
+            let post_err = (!is_disk_lost).then_some(message.as_str());
+            let session_err = (!is_disk_lost).then_some(message.as_str());
             if let Err(err) = self.db.finish_session_with_post(
                 &active.recording.session_id,
-                "failed",
-                "finalize_failed",
+                status,
+                fail_reason,
                 crate::db::now_ts(),
                 &source_path.display().to_string(),
                 0,
                 Some(&source_path.display().to_string()),
                 &post_cfg.mode,
-                crate::post::STATE_FAILED,
+                post_state,
                 false,
-                Some(&message),
+                post_err,
                 danmaku_path.as_deref(),
                 danmaku_count,
-                Some(&message),
+                session_err,
                 None,
             ) {
-                tracing::warn!(%err, "登记收尾失败状态失败");
+                tracing::warn!(%err, "登记收尾中止状态失败");
             }
             message
         };
+        if stop_reason.as_deref() == Some("disk_lost")
+            && !source_path.parent().is_some_and(Path::is_dir)
+        {
+            let msg = fail_before_merge("录制目录已不可访问，跳过收尾清单写入".into());
+            drop(finalizing_guard);
+            drop(media);
+            post_job.finish("failed", Some(&msg));
+            self.broadcast_room(app, room_id);
+            if active.notify_error {
+                emit_notice(app, "disk_lost", room_id, &active.host_name, None);
+            }
+            return;
+        }
         let _finalize_lease = match reserve_finalize(&manifest_path(&source_path).to_string_lossy())
         {
             Ok(lease) => lease,
             Err(err) => {
-                post_job.finish("failed", Some(&fail_before_merge(err.to_string())));
+                let msg = fail_before_merge(err.to_string());
+                drop(finalizing_guard);
+                drop(media);
+                post_job.finish("failed", Some(&msg));
+                self.broadcast_room(app, room_id);
+                if stop_reason.as_deref() == Some("disk_lost") && active.notify_error {
+                    emit_notice(app, "disk_lost", room_id, &active.host_name, None);
+                }
                 return;
             }
         };
@@ -2862,7 +2922,14 @@ impl Recorder {
                     match clip_output_path(&source_path, index) {
                         Ok(path) => path,
                         Err(err) => {
-                            post_job.finish("failed", Some(&fail_before_merge(err.to_string())));
+                            let msg = fail_before_merge(err.to_string());
+                            drop(finalizing_guard);
+                            drop(media);
+                            post_job.finish("failed", Some(&msg));
+                            self.broadcast_room(app, room_id);
+                            if stop_reason.as_deref() == Some("disk_lost") && active.notify_error {
+                                emit_notice(app, "disk_lost", room_id, &active.host_name, None);
+                            }
                             return;
                         }
                     }
@@ -2906,13 +2973,27 @@ impl Recorder {
             };
             let file = manifest_path(&source_path);
             if let Err(err) = write_manifest(&file, &manifest) {
-                post_job.finish("failed", Some(&fail_before_merge(err)));
+                let msg = fail_before_merge(err);
+                drop(finalizing_guard);
+                drop(media);
+                post_job.finish("failed", Some(&msg));
+                self.broadcast_room(app, room_id);
+                if stop_reason.as_deref() == Some("disk_lost") && active.notify_error {
+                    emit_notice(app, "disk_lost", room_id, &active.host_name, None);
+                }
                 return;
             } else if let Err(err) = self.db.set_split_manifest(
                 &active.recording.session_id,
                 Some(&file.display().to_string()),
             ) {
-                post_job.finish("failed", Some(&fail_before_merge(err.to_string())));
+                let msg = fail_before_merge(err.to_string());
+                drop(finalizing_guard);
+                drop(media);
+                post_job.finish("failed", Some(&msg));
+                self.broadcast_room(app, room_id);
+                if stop_reason.as_deref() == Some("disk_lost") && active.notify_error {
+                    emit_notice(app, "disk_lost", room_id, &active.host_name, None);
+                }
                 return;
             }
             Some(manifest)
@@ -3040,6 +3121,11 @@ impl Recorder {
         );
 
         // 阶段二（后处理）：源封装母带已经落定，转封装/自定义命令慢慢跑。
+        let empty_recording = reason == "empty"
+            && sealed_size <= 0
+            && !segment::collect_parts(&source_path)
+                .iter()
+                .any(|part| part.metadata().is_ok_and(|meta| meta.len() > 0));
         let mut rendered: Vec<RenderedClip> = Vec::new();
         for (index, clip) in prepared.iter().enumerate() {
             if clip.source_size <= 0 {
@@ -3047,8 +3133,16 @@ impl Recorder {
                     source_path: clip.source_path.clone(),
                     path: clip.source_path.clone(),
                     size: 0,
-                    post_state: crate::post::STATE_FAILED.to_string(),
-                    post_error: Some("分片合并失败，保留现场等待恢复".into()),
+                    post_state: if empty_recording {
+                        "skipped".to_string()
+                    } else {
+                        crate::post::STATE_FAILED.to_string()
+                    },
+                    post_error: if empty_recording {
+                        None
+                    } else {
+                        Some("分片合并失败，保留现场等待恢复".into())
+                    },
                     delete_source: None,
                     reason: clip.reason.clone(),
                     started_at: clip.started_at,
@@ -3135,18 +3229,26 @@ impl Recorder {
         } else {
             None
         };
-        let first = rendered.first().cloned().unwrap_or(RenderedClip {
+        let mut first = rendered.first().cloned().unwrap_or(RenderedClip {
             source_path: source_path.clone(),
             path: source_path.clone(),
             size: 0,
-            post_state: crate::post::STATE_FAILED.to_string(),
-            post_error: Some("没有生成任何片段".into()),
+            post_state: if empty_recording {
+                "skipped".to_string()
+            } else {
+                crate::post::STATE_FAILED.to_string()
+            },
+            post_error: if empty_recording {
+                None
+            } else {
+                Some("没有生成任何片段".into())
+            },
             delete_source: None,
             reason: None,
             started_at: active.recording.started_at,
             ended_at: crate::db::now_ts(),
         });
-        let (stored_path, file_size) = (first.path, first.size);
+        let (stored_path, file_size) = (first.path.clone(), first.size);
         // 0 字节不能算「录制完成」：否则任务中心显示成功、媒体库留一个空文件，
         // 监控也会把这次当成正常结束。保留清单让启动恢复还能重试。
         if final_status == "finished" {
@@ -3157,9 +3259,23 @@ impl Recorder {
                 error = empty_error;
             }
         }
+        let is_empty_failure = reason == "empty"
+            && file_size <= 0
+            && !segment::collect_parts(&source_path)
+                .iter()
+                .any(|part| part.metadata().is_ok_and(|meta| meta.len() > 0));
+        if is_empty_failure {
+            first.post_state = "skipped".to_string();
+            first.post_error = None;
+            cleanup_empty_recording_files(&source_path).await;
+            if let Some(mut stale) = manifest.take() {
+                let file = manifest_path(&source_path);
+                let _ = complete_split_manifest(&self.db, &file, &mut stale);
+            }
+        }
         // 片段历史是否全部落库；失败时不能删清单，否则恢复逻辑再没有重试依据。
         let mut history_ok = stored_path.is_file() && file_size > 0;
-        if !history_ok {
+        if !history_ok && !is_empty_failure {
             tracing::warn!(
                 room_id,
                 file = %stored_path.display(),
@@ -3243,12 +3359,43 @@ impl Recorder {
             }
         }
 
-        // 同一场直播的后续片段：共享首片段 id 作为 group_id，媒体库按 group 聚合。
+        // 同一场直播的后续片段：继承既有分组（如 v2 画质升档），否则以首片段 id 为 group_id。
         if rendered.len() > 1 {
-            let group_id = active.recording.session_id.clone();
-            if let Err(err) = self.db.set_session_group(&group_id, &group_id, 0, None) {
+            let existing_head = self
+                .db
+                .get_session(&active.recording.session_id)
+                .ok()
+                .flatten();
+            let group_id = existing_head
+                .as_ref()
+                .and_then(|row| row.group_id.clone())
+                .unwrap_or_else(|| active.recording.session_id.clone());
+            let base_clip_index = existing_head
+                .as_ref()
+                .filter(|row| row.group_id.is_some())
+                .map_or(0, |row| row.clip_index);
+            if existing_head
+                .as_ref()
+                .and_then(|row| row.group_id.as_ref())
+                .is_none()
+            {
+                if let Err(err) = self.db.set_session_group(&group_id, &group_id, 0, None) {
+                    history_ok = false;
+                    tracing::warn!(%err, "写入首片段分组失败");
+                }
+            }
+            let manifest_ids: Vec<String> = manifest
+                .as_ref()
+                .map(|m| m.clips.iter().map(|c| c.id.clone()).collect())
+                .unwrap_or_else(|| vec![active.recording.session_id.clone()]);
+            if let Err(err) = self.db.shift_group_clip_indices_if_needed(
+                &group_id,
+                base_clip_index,
+                (rendered.len() - 1) as i64,
+                &manifest_ids,
+            ) {
                 history_ok = false;
-                tracing::warn!(%err, "写入首片段分组失败");
+                tracing::warn!(%err, "顺延分组后续片段号失败");
             }
             for (index, clip) in rendered.iter().enumerate().skip(1) {
                 if !clip.path.is_file() || clip.size <= 0 {
@@ -3266,6 +3413,7 @@ impl Recorder {
                     .as_ref()
                     .map(|manifest| manifest.clips[index].id.clone())
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                let clip_index = base_clip_index.saturating_add(index as i64);
                 let (clip_danmaku_path, clip_danmaku_count) = clip_danmaku
                     .get(index)
                     .and_then(|entry| entry.as_ref())
@@ -3298,11 +3446,11 @@ impl Recorder {
                     burn_state: "none".into(),
                     burn_error: None,
                     group_id: Some(group_id.clone()),
-                    clip_index: index as i64,
+                    clip_index,
                 };
                 match self
                     .db
-                    .create_clip(&session, &group_id, index as i64, clip.reason.as_deref())
+                    .create_clip(&session, &group_id, clip_index, clip.reason.as_deref())
                 {
                     Ok(()) => {
                         delete_source_after_commit(
@@ -3381,7 +3529,9 @@ impl Recorder {
             post_job.progress(98, "thumbnail", Some("生成封面缩略图"));
             self.queue_thumb(app, &active.recording.session_id);
         }
-        if !history_ok {
+        if is_empty_failure {
+            post_job.finish("failed", error.as_deref());
+        } else if !history_ok {
             post_job.finish("failed", Some("录像尚未完整登记，已保留收尾清单供重试"));
         } else if final_status == "failed" {
             post_job.finish("failed", error.as_deref());
@@ -3793,9 +3943,10 @@ fn drain_stderr(child: &mut Child) -> Arc<Mutex<VecDeque<String>>> {
             if line.is_empty() {
                 continue;
             }
-            tracing::debug!(target: "ffmpeg", %line, "录制 ffmpeg");
+            let redacted = crate::logging::redact_url_secrets(line);
+            tracing::debug!(target: "ffmpeg", line = %redacted, "录制 ffmpeg");
             if let Ok(mut tail) = sink.lock() {
-                tail.push_back(stderr_excerpt(line));
+                tail.push_back(stderr_excerpt(&redacted));
                 while tail.len() > STDERR_TAIL_LINES {
                     tail.pop_front();
                 }
@@ -3818,7 +3969,8 @@ fn tail_text(tail: &Arc<Mutex<VecDeque<String>>>) -> String {
     let Ok(tail) = tail.lock() else {
         return String::new();
     };
-    let joined = tail.iter().cloned().collect::<Vec<_>>().join("\n");
+    let joined =
+        crate::logging::redact_url_secrets(&tail.iter().cloned().collect::<Vec<_>>().join("\n"));
     let chars: Vec<char> = joined.chars().collect();
     if chars.len() <= 8000 {
         joined
@@ -3841,6 +3993,7 @@ fn slice_recording_tracks(manifest: &SplitManifest) -> Result<ClipTracks, AppErr
         crate::post::publish_copy(std::fs::File::open(&master)?, &original)?;
     }
     let start_ms = manifest.clips[0].started_at * 1000;
+    let last_index = manifest.clips.len().saturating_sub(1);
     let mut tracks = Vec::with_capacity(manifest.clips.len());
     for (index, clip) in manifest.clips.iter().enumerate() {
         let (start, end) = manifest
@@ -3851,11 +4004,14 @@ fn slice_recording_tracks(manifest: &SplitManifest) -> Result<ClipTracks, AppErr
         // The recording reserved this stem, including its sidecars, before FFmpeg
         // started. A derived video's name may have changed during postprocessing.
         let track = Path::new(&clip.output).with_extension("jsonl");
+        // 尾段取消硬上界：断流续录引入空窗后，容器累计时长会短于墙钟时间，
+        // 设硬上界会把最后一段末尾的弹幕裁掉。
+        let end_offset = (index < last_index).then(|| (end - writer_start).max(0));
         let count = crate::postprocess::slice_danmaku(
             &original,
             &track,
             (start - writer_start).max(0),
-            Some((end - writer_start).max(0)),
+            end_offset,
         )?;
         tracks.push((count > 0).then(|| (track.to_string_lossy().into_owned(), count as i64)));
     }
@@ -4144,32 +4300,53 @@ fn plan_clips(
         }];
     }
 
+    let mut sorted_changes: Vec<i64> = title_changes
+        .iter()
+        .copied()
+        .filter(|ts| *ts > started_at)
+        .collect();
+    sorted_changes.sort_unstable();
+    sorted_changes.dedup();
+    let mut change_idx = 0usize;
+
     let mut plans = Vec::new();
     let mut start_pos = 0usize;
     let mut clip_started = started_at;
+    let mut part_clock = started_at;
     let mut bytes = 0u64;
     let mut pending_reason: Option<String> = None;
+    let seg_secs = i64::from(split.segment_secs);
     // metas 的第三个字段是该分片最后一次写入的时间；它比实际分片结束可能滞后
-    // 数秒（ffmpeg 关闭文件时才刷新），所以时长边界改用标称分片长度推进：
-    // `-segment_time N` 的每一片就是 N 秒，不受 mtime 抖动影响。边界只能落在
-    // 两片之间，标题变化仍按分片实际时间匹配。
+    // 或略早数秒，所以时长边界按标称分片数累计；标题变化则消费已触发时间戳，
+    // 并在识别出短续录分片时按真实分片边界推进时钟，避免 1 变 2 误切或漏切。
     for (pos, (_index, size, ended)) in metas.iter().enumerate() {
         bytes = bytes.saturating_add(*size);
         if pos + 1 == metas.len() {
             break;
         }
         let span = (pos - start_pos + 1) as u64;
-        let nominal_end = clip_started.saturating_add((span * split.segment_secs as u64) as i64);
-        // 分片 mtime 是 ffmpeg 最后一次写入，常常比这一片真正结束早几秒；
-        // 标题恰好在这几秒内变化时，只看 mtime 会把边界拖到下一片。
-        // 取标称结束与 mtime 的较大值，既覆盖 mtime 偏早，也不丢延迟关闭的分片。
-        let title_end = (*ended).max(nominal_end);
-        let title_hit = split.on_title
-            && title_changes
-                .iter()
-                .any(|change| *change > clip_started && *change <= title_end);
+        let part_nominal = part_clock.saturating_add(seg_secs);
+        let next_ended = metas[pos + 1].2;
+        // 若当前分片因断流续录提前结束（mtime 明显早于标称结束，且下一片结束时刻也
+        // 落在「本片早结束 + 下一片标称长度」以内），用真实 mtime 推进分片时钟。
+        let short_part = *ended > part_clock
+            && *ended < part_nominal
+            && next_ended < part_nominal.saturating_add(seg_secs).saturating_sub(15);
+        let part_end = if short_part { *ended } else { part_nominal };
+        let title_end = if short_part {
+            *ended
+        } else {
+            (*ended).max(part_nominal)
+        };
+        let mut title_hit = false;
+        if split.on_title {
+            while change_idx < sorted_changes.len() && sorted_changes[change_idx] <= title_end {
+                title_hit = true;
+                change_idx += 1;
+            }
+        }
         let duration_hit = split.max_duration.is_some_and(|limit| {
-            nominal_end.saturating_sub(clip_started) as u64 >= limit.as_secs()
+            span.saturating_mul(u64::from(split.segment_secs)) >= limit.as_secs()
         });
         let size_hit = split.max_size.is_some_and(|limit| bytes >= limit);
         let reason = if title_hit {
@@ -4181,10 +4358,9 @@ fn plan_clips(
         } else {
             None
         };
+        part_clock = part_end;
         if let Some(reason) = reason {
-            // 边界是第 pos+1 片的起点，标称时间比 mtime 更接近真实边界：
-            // mtime 是 ffmpeg 最后一次写入，通常比这一片真正结束早几秒。
-            let boundary_at = nominal_end;
+            let boundary_at = part_end;
             plans.push(ClipPlan {
                 start: metas[start_pos].0,
                 end: Some(metas[pos + 1].0),
@@ -4375,6 +4551,23 @@ pub(crate) struct FinalizeRetryLease {
 
 impl Drop for FinalizeRetryLease {
     fn drop(&mut self) {
+        let lock_file = self._lock.take();
+        let should_unlink = lock_file.is_some() && !Path::new(&self.manifest).exists();
+        if should_unlink {
+            let lock_path = format!("{}.lock", self.manifest);
+            #[cfg(unix)]
+            {
+                let _ = std::fs::remove_file(&lock_path);
+                drop(lock_file);
+            }
+            #[cfg(not(unix))]
+            {
+                drop(lock_file);
+                let _ = std::fs::remove_file(&lock_path);
+            }
+        } else {
+            drop(lock_file);
+        }
         if let Some(set) = FINALIZE_RETRYING.get() {
             if let Ok(mut guard) = set.lock() {
                 guard.remove(&self.manifest);
@@ -4785,14 +4978,28 @@ async fn recover_split_manifest(
                 group_id: None,
                 clip_index: 0,
             };
+            let head = db.get_session(&manifest.session_id).ok().flatten();
+            let group_id = head
+                .as_ref()
+                .and_then(|row| row.group_id.clone())
+                .unwrap_or_else(|| manifest.session_id.clone());
+            let base_clip_index = head
+                .as_ref()
+                .filter(|row| row.group_id.is_some())
+                .map_or(0, |row| row.clip_index);
+            let clip_index = base_clip_index.saturating_add(index as i64);
+            let manifest_ids: Vec<String> = manifest.clips.iter().map(|c| c.id.clone()).collect();
+            if index > 0 {
+                let _ = db.shift_group_clip_indices_if_needed(
+                    &group_id,
+                    base_clip_index,
+                    manifest.clips.len().saturating_sub(1) as i64,
+                    &manifest_ids,
+                );
+            }
             // 首片段行不存在通常意味着数据库被重建过；create_clip 会补上
             // group_id/clip_index，finish_session_with_post 对不存在的行是静默 0 行更新。
-            db.create_clip(
-                &session,
-                &manifest.session_id,
-                index as i64,
-                clip.reason.as_deref(),
-            )
+            db.create_clip(&session, &group_id, clip_index, clip.reason.as_deref())
         };
         match db_result {
             Ok(()) => {
@@ -5082,6 +5289,46 @@ fn candidate_qn(candidate: &StreamCandidate) -> u32 {
 /// 0 字节的「正常结束」不能算成功：媒体库里留空文件、任务中心显示完成都会误导。
 fn empty_recording_failure(file_size: i64) -> Option<(&'static str, Option<String>)> {
     (file_size <= 0).then(|| ("empty", Some("录制没有产生任何数据".to_string())))
+}
+
+/// 平台确认离线时把缺省停录原因补为 `stream_ended`，避免非 0 FFmpeg 退出被误判成失败。
+fn resolve_offline_stop_reason(
+    stop_reason: Option<String>,
+    confirmed_offline: bool,
+) -> Option<String> {
+    if confirmed_offline {
+        stop_reason.or_else(|| Some("stream_ended".into()))
+    } else {
+        stop_reason
+    }
+}
+
+/// 收尾前置阶段中止时的状态归类：外接盘掉盘保留 `aborted/disk_lost`，不覆写为 `failed/finalize_failed`。
+fn pre_merge_failure_outcome(
+    stop_reason: Option<&str>,
+) -> (&'static str, &'static str, &'static str) {
+    match stop_reason {
+        Some("disk_lost") => ("aborted", "disk_lost", "skipped"),
+        _ => ("failed", "finalize_failed", crate::post::STATE_FAILED),
+    }
+}
+
+/// 空录制失败（0 字节且无非空分片）时删除 0 字节占位母带与 0 字节空分片。
+async fn cleanup_empty_recording_files(source: &Path) {
+    if tokio::fs::symlink_metadata(source)
+        .await
+        .is_ok_and(|meta| meta.is_file() && meta.len() == 0)
+    {
+        let _ = tokio::fs::remove_file(source).await;
+    }
+    for part in segment::collect_parts(source) {
+        if tokio::fs::symlink_metadata(&part)
+            .await
+            .is_ok_and(|meta| meta.is_file() && meta.len() == 0)
+        {
+            let _ = tokio::fs::remove_file(part).await;
+        }
+    }
 }
 
 /// 编码/源流格式是否真的变了。平台没给 codec 时按「已变化」处理：
@@ -7277,5 +7524,169 @@ mod tests {
         assert!(!empty.with_extension("ass").exists());
         Recorder::auto_export_ass_files(vec![(dir.join("missing.jsonl"), 10)]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_lost_and_confirmed_offline_helpers_preserve_semantics() {
+        assert_eq!(
+            pre_merge_failure_outcome(Some("disk_lost")),
+            ("aborted", "disk_lost", "skipped")
+        );
+        assert_eq!(
+            pre_merge_failure_outcome(None),
+            ("failed", "finalize_failed", crate::post::STATE_FAILED)
+        );
+        assert_eq!(
+            resolve_offline_stop_reason(None, true).as_deref(),
+            Some("stream_ended")
+        );
+        assert_eq!(resolve_offline_stop_reason(None, false), None);
+        assert_eq!(
+            resolve_offline_stop_reason(Some("stopped".into()), true).as_deref(),
+            Some("stopped")
+        );
+    }
+
+    #[test]
+    fn plan_clips_consumes_title_change_on_mtime_drift_and_tracks_short_resumed_part() {
+        let split = SplitPolicy {
+            on_title: true,
+            max_duration: None,
+            max_size: None,
+            segment_secs: 300,
+        };
+        // 1) mtime 漂移晚于标称结束（310 > 300），单次改标题 305 只能切 1 次（2 段），不能误切 3 段。
+        let drifted = [(0, 100, 310), (1, 100, 610), (2, 100, 910)];
+        let plans = plan_clips(&drifted, 0, &split, &[305], 920);
+        assert_eq!(plans.len(), 2);
+        assert_eq!((plans[0].start, plans[0].end), (0, Some(1)));
+        assert_eq!((plans[1].start, plans[1].end), (1, None));
+
+        // 2) 短续录分片（第 0 片 60s 即结束，第 1 片 60..360s）：50s 与 200s 两次改标题都必须准确切分。
+        let short_resumed = [(0, 100, 60), (1, 100, 360), (2, 100, 660)];
+        let plans2 = plan_clips(&short_resumed, 0, &split, &[50, 200], 680);
+        assert_eq!(plans2.len(), 3);
+        assert_eq!((plans2[0].start, plans2[0].end), (0, Some(1)));
+        assert_eq!((plans2[1].start, plans2[1].end), (1, Some(2)));
+        assert_eq!((plans2[2].start, plans2[2].end), (2, None));
+    }
+
+    #[test]
+    fn slice_recording_tracks_keeps_tail_danmaku_after_resume_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("live.flv");
+        let clip2 = dir.path().join("live.clip01.flv");
+        let master = source.with_extension("jsonl");
+        // 模拟两段容器各 10s，但中间续录空窗导致末尾弹幕落在 t=35000ms（大于容器总和 20000ms）。
+        std::fs::write(
+            &master,
+            "{\"t\":2000,\"type\":\"chat\",\"user\":\"u1\",\"text\":\"clip0\"}\n\
+             {\"t\":12000,\"type\":\"chat\",\"user\":\"u2\",\"text\":\"clip1\"}\n\
+             {\"t\":35000,\"type\":\"chat\",\"user\":\"u3\",\"text\":\"tail-after-gap\"}\n",
+        )
+        .unwrap();
+        let manifest = SplitManifest {
+            version: 3,
+            session_id: "s1".into(),
+            room_id: "r1".into(),
+            source: source.display().to_string(),
+            status: "finished".into(),
+            reason: "stopped".into(),
+            error: None,
+            quality: None,
+            quality_history: Vec::new(),
+            line: None,
+            post: crate::post::PostConfig::default(),
+            writer_started_ms: Some(100_000),
+            danmaku_windows: vec![(0, 10_000), (10_000, 20_000)],
+            clips: vec![
+                ManifestClip {
+                    id: "s1".into(),
+                    output: source.display().to_string(),
+                    path: source.display().to_string(),
+                    final_path: None,
+                    post_state: None,
+                    post_error: None,
+                    start: 0,
+                    end: Some(1),
+                    reason: None,
+                    started_at: 100,
+                    ended_at: 110,
+                },
+                ManifestClip {
+                    id: "s2".into(),
+                    output: clip2.display().to_string(),
+                    path: clip2.display().to_string(),
+                    final_path: None,
+                    post_state: None,
+                    post_error: None,
+                    start: 1,
+                    end: None,
+                    reason: Some("duration".into()),
+                    started_at: 110,
+                    ended_at: 140,
+                },
+            ],
+            rendered: 2,
+            completed: false,
+        };
+        let tracks = slice_recording_tracks(&manifest).unwrap();
+        assert_eq!(tracks[0].as_ref().map(|(_, c)| *c), Some(1));
+        assert_eq!(
+            tracks[1].as_ref().map(|(_, c)| *c),
+            Some(2),
+            "尾段不应因容器累计上界裁掉续录空窗后的末尾弹幕"
+        );
+    }
+
+    #[test]
+    fn finalize_retry_lease_removes_lock_file_when_manifest_completed() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest_path = dir.path().join("demo.split.json");
+        std::fs::write(&manifest_path, b"{}").unwrap();
+        let manifest = manifest_path.to_string_lossy().into_owned();
+        let lock_path = PathBuf::from(format!("{manifest}.lock"));
+
+        let lease = acquire_finalize_retry(&manifest).expect("加锁成功");
+        assert!(lock_path.is_file());
+        std::fs::remove_file(&manifest_path).unwrap();
+        drop(lease);
+        assert!(
+            !lock_path.exists(),
+            "清单已消费删除后释放 lease 应同步清理 0 字节 .split.json.lock"
+        );
+    }
+
+    #[tokio::test]
+    async fn cleanup_empty_recording_files_and_tail_redaction_and_lifecycle_probes() {
+        let dir = tempfile::tempdir().unwrap();
+        let zero_flv = dir.path().join("empty.flv");
+        let zero_part = zero_flv.with_extension("part0000.hivecast-ts");
+        let keep_part = zero_flv.with_extension("part0001.hivecast-ts");
+        std::fs::write(&zero_flv, b"").unwrap();
+        std::fs::write(&zero_part, b"").unwrap();
+        std::fs::write(&keep_part, b"nonempty").unwrap();
+        cleanup_empty_recording_files(&zero_flv).await;
+        assert!(!zero_flv.exists());
+        assert!(!zero_part.exists());
+        assert!(keep_part.is_file());
+
+        let tail = Arc::new(Mutex::new(VecDeque::from([
+            "Error opening https://user:pw@cdn.example.com/live/1.flv?sign=SECRET123&k=v".into(),
+        ])));
+        let redacted = tail_text(&tail);
+        assert!(!redacted.contains("SECRET123"));
+        assert!(!redacted.contains("pw"));
+        assert!(redacted.contains("https://***@cdn.example.com/live/1.flv?<redacted>"));
+
+        let rec = test_recorder("lifecycle-probes");
+        assert!(rec.finalizing_rooms().is_empty());
+        assert!(!rec.has_watcher_work());
+        rec.finalizing.lock().unwrap().insert("r-fin".into());
+        assert_eq!(rec.finalizing_rooms(), vec!["r-fin".to_string()]);
+        let work = rec.watcher_work.read().await;
+        assert!(rec.has_watcher_work());
+        drop(work);
+        assert!(!rec.has_watcher_work());
     }
 }

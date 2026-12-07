@@ -1290,8 +1290,16 @@ impl Db {
             ],
         )
         .map_err(db_err)?;
-        sync_media_files_on(&conn, id, Some(file_path), source_path, source_deleted)
+        if file_size <= 0 && matches!(reason, "empty" | "disk_lost") {
+            conn.execute(
+                "DELETE FROM media_file WHERE session_id = ?1 AND size <= 0",
+                params![id],
+            )
             .map_err(db_err)?;
+        } else {
+            sync_media_files_on(&conn, id, Some(file_path), source_path, source_deleted)
+                .map_err(db_err)?;
+        }
         let room_id: String = conn
             .query_row(
                 "SELECT room_id FROM record_session WHERE id = ?1",
@@ -2080,6 +2088,66 @@ impl Db {
             )
             .map_err(db_err)?;
         Ok(())
+    }
+
+    /// 计算某个录制分组的下一个递增片段号（避免 v2 画质升档叠加分段时撞号）。
+    pub fn next_group_clip_index(&self, group_id: &str) -> Result<i64, AppError> {
+        self.lock()
+            .query_row(
+                "SELECT COALESCE(MAX(clip_index), -1) + 1
+                   FROM record_session
+                  WHERE group_id = ?1 OR id = ?1",
+                params![group_id],
+                |row| row.get(0),
+            )
+            .map_err(db_err)
+    }
+
+    /// 当分组内某段（例如 v2 升档前的旧会话）收尾产出多个分段时，
+    /// 把其后已登记的同组成员（如升档后的新会话）clip_index 顺延，保持时间顺序且不撞号。
+    pub fn shift_group_clip_indices_if_needed(
+        &self,
+        group_id: &str,
+        base_clip_index: i64,
+        extra: i64,
+        exclude_ids: &[String],
+    ) -> Result<(), AppError> {
+        if extra <= 0 {
+            return Ok(());
+        }
+        let mut guard = self.lock();
+        let tx = guard.transaction().map_err(db_err)?;
+        let rows: Vec<(String, i64)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, clip_index FROM record_session
+                      WHERE group_id = ?1 AND clip_index > ?2
+                      ORDER BY clip_index DESC",
+                )
+                .map_err(db_err)?;
+            let mapped = stmt
+                .query_map(params![group_id, base_clip_index], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .map_err(db_err)?;
+            mapped.collect::<Result<Vec<_>, _>>().map_err(db_err)?
+        };
+        let conflict = rows.iter().any(|(id, idx)| {
+            !exclude_ids.iter().any(|ex| ex == id) && *idx <= base_clip_index.saturating_add(extra)
+        });
+        if conflict {
+            for (id, idx) in rows {
+                if exclude_ids.iter().any(|ex| ex == &id) {
+                    continue;
+                }
+                tx.execute(
+                    "UPDATE record_session SET clip_index = ?2 WHERE id = ?1",
+                    params![id, idx.saturating_add(extra)],
+                )
+                .map_err(db_err)?;
+            }
+        }
+        tx.commit().map_err(db_err)
     }
 
     /// 断流续录拿到不同实际档位时更新会话元数据。
@@ -4148,7 +4216,11 @@ fn map_room(row: &Row<'_>) -> rusqlite::Result<RoomRecord> {
 }
 
 /// 崩溃会话的结束时刻（I1）：优先用磁盘上最后一次写入的时间，没有文件才用 now。
+/// 系统时钟回拨（started_at > now）时避免 clamp(min > max) panic，尽量保留不早于 started_at 的有效时间。
 pub(crate) fn orphan_ended_at(started_at: i64, last_data: Option<i64>, now: i64) -> i64 {
+    if started_at > now {
+        return last_data.map_or(started_at, |ts| ts.max(started_at));
+    }
     last_data.unwrap_or(now).clamp(started_at, now)
 }
 
@@ -6471,5 +6543,96 @@ mod tests {
             .unwrap();
         assert!(receipt.is_none(), "发布失败后不能留下悬空 burn_receipt");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn orphan_ended_at_handles_clock_rollback_without_panicking() {
+        // 正常时间推进仍按 [started_at, now] 钳位。
+        assert_eq!(orphan_ended_at(1000, Some(1050), 1100), 1050);
+        assert_eq!(orphan_ended_at(1000, None, 1100), 1100);
+        assert_eq!(orphan_ended_at(1000, Some(900), 1100), 1000);
+        // 时钟回拨（started_at > now）：绝不 panic。
+        assert_eq!(orphan_ended_at(5000, None, 1000), 5000);
+        assert_eq!(orphan_ended_at(5000, Some(4800), 1000), 5000);
+        assert_eq!(orphan_ended_at(5000, Some(5120), 1000), 5120);
+    }
+
+    #[test]
+    fn empty_and_disk_lost_finish_do_not_register_present_media_file() {
+        let db = Db::open(Path::new(":memory:")).expect("内存库");
+        db.exec_batch_for_test(
+            "INSERT INTO room(id,platform,room_key,canonical_url,created_at,updated_at)
+             VALUES('r','bilibili','6','https://live.bilibili.com/6',1,1);
+             INSERT INTO record_session(id,room_id,started_at,status)
+             VALUES('s-empty','r',10,'recording'),('s-lost','r',20,'recording');",
+        )
+        .unwrap();
+        db.finish_session_with_post(
+            "s-empty",
+            "failed",
+            "empty",
+            11,
+            "/tmp/empty.flv",
+            0,
+            Some("/tmp/empty.flv"),
+            "source",
+            "skipped",
+            false,
+            None,
+            None,
+            0,
+            Some("录制没有产生任何数据"),
+            None,
+        )
+        .unwrap();
+        db.finish_session_with_post(
+            "s-lost",
+            "aborted",
+            "disk_lost",
+            21,
+            "/Volumes/gone/lost.flv",
+            0,
+            Some("/Volumes/gone/lost.flv"),
+            "source",
+            "skipped",
+            false,
+            None,
+            None,
+            0,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(db.media_files("s-empty").unwrap().is_empty());
+        assert!(db.media_files("s-lost").unwrap().is_empty());
+    }
+
+    #[test]
+    fn group_clip_index_shift_prevents_v2_upgrade_collision_and_is_idempotent() {
+        let db = Db::open(Path::new(":memory:")).expect("内存库");
+        db.exec_batch_for_test(
+            "INSERT INTO room(id,platform,room_key,canonical_url,created_at,updated_at)
+             VALUES('r','bilibili','6','https://live.bilibili.com/6',1,1);
+             INSERT INTO record_session(id,room_id,started_at,status,group_id,clip_index)
+             VALUES('old','r',10,'finished','old',0),
+                   ('new','r',20,'recording','old',1);",
+        )
+        .unwrap();
+        assert_eq!(db.next_group_clip_index("old").unwrap(), 2);
+
+        // old 收尾产出 3 段（extra = 2）：new 必须从 1 顺延到 3，避免和 old 的 clip 1/2 撞号。
+        let old_ids = vec![
+            "old".to_string(),
+            "old-c1".to_string(),
+            "old-c2".to_string(),
+        ];
+        db.shift_group_clip_indices_if_needed("old", 0, 2, &old_ids)
+            .unwrap();
+        assert_eq!(db.get_session("new").unwrap().unwrap().clip_index, 3);
+
+        // 重复调用保持幂等，不再继续偏移。
+        db.shift_group_clip_indices_if_needed("old", 0, 2, &old_ids)
+            .unwrap();
+        assert_eq!(db.get_session("new").unwrap().unwrap().clip_index, 3);
     }
 }

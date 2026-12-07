@@ -892,6 +892,121 @@ fn cleanup_dir(dir: &Path, retention_days: u32, current: Option<&Path>) -> io::R
     }
 }
 
+/// 脱敏任意文本（例如 FFmpeg stderr）中的流地址鉴权参数与 userinfo，防止签名/令牌明文落盘。
+pub(crate) fn redact_url_secrets(text: &str) -> String {
+    const SCHEMES: [&str; 6] = [
+        "https://", "http://", "rtmps://", "rtmp://", "wss://", "ws://",
+    ];
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+
+    while cursor < text.len() {
+        let rest = &text[cursor..];
+        let next_match = SCHEMES
+            .iter()
+            .filter_map(|scheme| {
+                find_ascii_case_insensitive(rest, scheme).map(|offset| (offset, scheme.len()))
+            })
+            .min_by_key(|(offset, _)| *offset);
+
+        let Some((rel_start, _)) = next_match else {
+            out.push_str(rest);
+            break;
+        };
+        let url_start = cursor + rel_start;
+        out.push_str(&text[cursor..url_start]);
+
+        let mut url_end = url_start;
+        while url_end < bytes.len() {
+            let b = bytes[url_end];
+            if b.is_ascii_whitespace()
+                || b.is_ascii_control()
+                || matches!(b, b'\'' | b'"' | b'<' | b'>' | b')' | b']' | b',')
+            {
+                break;
+            }
+            url_end += 1;
+        }
+        // 去掉末尾常见的标点（例如句末 `:` 或 `;`），保留 URL 本体边界。
+        while url_end > url_start && matches!(bytes[url_end - 1], b';' | b':') {
+            url_end -= 1;
+        }
+        let raw_url = &text[url_start..url_end];
+        out.push_str(&redact_single_url(raw_url));
+        cursor = url_end;
+    }
+    out
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || n.len() > h.len() {
+        return None;
+    }
+    h.windows(n.len())
+        .position(|window| window.eq_ignore_ascii_case(n))
+}
+
+fn redact_single_url(raw: &str) -> String {
+    if let Ok(mut parsed) = url::Url::parse(raw) {
+        let has_userinfo = !parsed.username().is_empty() || parsed.password().is_some();
+        let has_query = parsed.query().is_some();
+        let has_fragment = parsed.fragment().is_some();
+        if !has_userinfo && !has_query && !has_fragment {
+            return raw.to_string();
+        }
+        if has_userinfo {
+            let _ = parsed.set_username("***");
+            let _ = parsed.set_password(None);
+        }
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        let mut sanitized = parsed.to_string();
+        if has_query {
+            sanitized.push_str("?<redacted>");
+        }
+        if has_fragment {
+            sanitized.push_str("#<redacted>");
+        }
+        return sanitized;
+    }
+
+    // 截断或非规范 URL 兜底：同样遮蔽 userinfo 与 query/fragment。
+    let Some(sep) = raw.find("://") else {
+        return raw.to_string();
+    };
+    let scheme = &raw[..sep + 3];
+    let after_scheme = &raw[sep + 3..];
+    let (before_qf, has_query, has_fragment) =
+        match (after_scheme.find('?'), after_scheme.find('#')) {
+            (Some(q), Some(f)) if q < f => (&after_scheme[..q], true, true),
+            (Some(q), _) => (&after_scheme[..q], true, false),
+            (None, Some(f)) => (&after_scheme[..f], false, true),
+            (None, None) => (after_scheme, false, false),
+        };
+    let authority_end = before_qf.find('/').unwrap_or(before_qf.len());
+    let authority = &before_qf[..authority_end];
+    let path = &before_qf[authority_end..];
+    let mut sanitized = String::with_capacity(raw.len());
+    sanitized.push_str(scheme);
+    if let Some(at) = authority.rfind('@') {
+        sanitized.push_str("***@");
+        sanitized.push_str(&authority[at + 1..]);
+    } else {
+        sanitized.push_str(authority);
+    }
+    sanitized.push_str(path);
+    if has_query {
+        sanitized.push_str("?<redacted>");
+    }
+    if has_fragment {
+        sanitized.push_str("#<redacted>");
+    }
+    sanitized
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1280,5 +1395,26 @@ mod tests {
         assert!(dir.join("hivecast-2020-01-01.log.bak").exists());
         assert!(dir.join("hivecast-2020-01-02.log").is_dir());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redact_url_secrets_strips_query_userinfo_and_preserves_host_path() {
+        let raw = "[https @ 0x1] Opening 'https://user:s3cr3t@cdn.example.com/live/123.flv?expires=177&sign=SECRET_SIG&volcSecret=ABC' for reading";
+        let out = redact_url_secrets(raw);
+        assert!(out.contains("https://***@cdn.example.com/live/123.flv?<redacted>"));
+        assert!(!out.contains("s3cr3t"));
+        assert!(!out.contains("SECRET_SIG"));
+        assert!(!out.contains("volcSecret"));
+
+        // 无 query/userinfo 的普通 URL 与非 URL 文本保持不变。
+        assert_eq!(
+            redact_url_secrets("plain error: https://cdn.example.com/live/123.flv failed"),
+            "plain error: https://cdn.example.com/live/123.flv failed"
+        );
+        // 截断或非规范 URL 兜底也要遮蔽 query。
+        let truncated = "failed http://host:8080/path/a.m3u8?token=XYZ_999";
+        let truncated_out = redact_url_secrets(truncated);
+        assert!(truncated_out.contains("http://host:8080/path/a.m3u8?<redacted>"));
+        assert!(!truncated_out.contains("XYZ_999"));
     }
 }

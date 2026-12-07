@@ -88,6 +88,28 @@ impl Db {
         }
     }
 
+    pub(crate) fn recover_pending_post_outputs(&self) -> Result<usize, AppError> {
+        let ids: Vec<String> = {
+            let conn = self.lock();
+            let mut stmt = conn
+                .prepare("SELECT session_id FROM post_output_receipt")
+                .map_err(db_err)?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(db_err)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(db_err)?
+        };
+        let mut recovered = 0usize;
+        for id in ids {
+            match self.recover_post_output(&id) {
+                Ok(Some(_)) => recovered += 1,
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::warn!(session_id = %id, %err, "启动恢复待登记后处理成品失败，保留登记单");
+                }
+            }
+        }
+        Ok(recovered)
+    }
+
     pub(crate) fn recover_post_output(&self, id: &str) -> Result<Option<PathBuf>, AppError> {
         let raw: Option<String> = self
             .lock()
@@ -99,9 +121,22 @@ impl Db {
             .optional()
             .map_err(db_err)?;
         let Some(raw) = raw else { return Ok(None) };
-        let receipt: Receipt = serde_json::from_str(&raw)
-            .map_err(|err| AppError::Internal(format!("后处理登记单损坏：{err}")))?;
-        let session = self.post_session(id)?;
+        let receipt: Receipt = match serde_json::from_str(&raw) {
+            Ok(receipt) => receipt,
+            Err(err) => {
+                tracing::warn!(
+                    session_id = %id,
+                    %err,
+                    "后处理登记单 JSON 损坏，已清理并解除会话锁定"
+                );
+                self.clear_post_output(id)?;
+                return Ok(None);
+            }
+        };
+        let Some(session) = self.get_session(id)? else {
+            self.clear_post_output(id)?;
+            return Ok(None);
+        };
         let source = if receipt.beside_source {
             &session.source_path
         } else {
@@ -297,5 +332,54 @@ mod tests {
             assert_eq!(session.source_path.as_deref(), source.to_str());
             assert_eq!(session.post_state, "done");
         }
+    }
+
+    #[test]
+    fn recover_pending_post_outputs_registers_valid_and_cleans_corrupt_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("fixture.db")).unwrap();
+        let media = dir.path().join("media");
+        std::fs::create_dir(&media).unwrap();
+        let source = media.join("clip.flv");
+        let target = media.join("clip.mp4");
+        std::fs::write(&source, b"orig").unwrap();
+        std::fs::write(&target, b"converted").unwrap();
+        db.exec_batch_for_test(
+            "INSERT INTO room(id,platform,room_key,canonical_url,created_at,updated_at)
+             VALUES('r','bilibili','9','fixture',1,1);",
+        )
+        .unwrap();
+        db.lock()
+            .execute(
+                "INSERT INTO record_session(id,room_id,started_at,ended_at,status,file_path,post_state)
+                 VALUES('s-ok','r',1,2,'finished',?1,'failed'),
+                       ('s-bad','r',3,4,'finished',?1,'failed')",
+                [source.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+        let valid_receipt = serde_json::to_string(&Receipt {
+            name: "clip.mp4".into(),
+            staged: ".stage.mp4".into(),
+            beside_source: false,
+            size: 9,
+            sha256: crate::fsutil::file_sha256(&target).unwrap(),
+            mode: "convert".into(),
+            action: ManualPost::Remux,
+        })
+        .unwrap();
+        db.lock()
+            .execute(
+                "INSERT INTO post_output_receipt(session_id,receipt) VALUES ('s-ok',?1),('s-bad','{not json')",
+                [valid_receipt],
+            )
+            .unwrap();
+
+        let count = db.recover_pending_post_outputs().unwrap();
+        assert_eq!(count, 1);
+        assert!(!db.has_pending_post_output("s-ok").unwrap());
+        assert!(!db.has_pending_post_output("s-bad").unwrap());
+        let ok_session = db.get_session("s-ok").unwrap().unwrap();
+        assert_eq!(ok_session.file_path.as_deref(), target.to_str());
+        assert_eq!(ok_session.post_state, "done");
     }
 }

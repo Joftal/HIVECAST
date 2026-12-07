@@ -829,6 +829,7 @@ pub async fn rooms_import(
             }
             continue;
         }
+        let info = import_room_info(&item, platform, uid, &uname);
         let draft = RoomRecord {
             id: uuid::Uuid::new_v4().to_string(),
             platform: platform.to_string(),
@@ -872,9 +873,8 @@ pub async fn rooms_import(
                 None
             },
             batch_follow: platform == "douyin" || platform == "huya",
-            internal_room_id: None,
+            internal_room_id: crate::db::internal_room_id_of(&info),
         };
-        let info = import_room_info(&item, platform, uid, &uname);
         match state.db.insert_room(&draft, &info) {
             Ok(room) => {
                 added += 1;
@@ -2220,8 +2220,9 @@ pub async fn sessions_merge(
     session_ids: Vec<String>,
 ) -> Result<PostResult, AppError> {
     let _command = state.admit_media_command().await?;
+    let session_ids = deduplicate_session_ids(session_ids);
     if session_ids.len() < 2 {
-        return Err(AppError::User("至少选两段录像才能合并".into()));
+        return Err(AppError::User("至少选两段不同的录像才能合并".into()));
     }
     let mut sessions = Vec::new();
     let mut _media = Vec::with_capacity(session_ids.len());
@@ -4293,6 +4294,31 @@ mod tests {
         assert_eq!(csv_cell("正常标题"), "\"正常标题\"");
         assert_eq!(csv_cell("a\"b"), "\"a\"\"b\"");
     }
+
+    #[test]
+    fn deduplicate_session_ids_and_windows_shell_path_normalization() {
+        assert_eq!(
+            deduplicate_session_ids(vec!["a".into(), "a".into()]),
+            vec!["a".to_string()]
+        );
+        assert_eq!(
+            deduplicate_session_ids(vec!["b".into(), "a".into(), "b".into(), "c".into()]),
+            vec!["b".to_string(), "a".to_string(), "c".to_string()]
+        );
+
+        assert_eq!(
+            normalize_windows_shell_path(r"\\?\C:\Temp\a, b (1).mp4"),
+            r"C:\Temp\a, b (1).mp4"
+        );
+        assert_eq!(
+            normalize_windows_shell_path(r"\\?\UNC\nas\share\live, 2.mp4"),
+            r"\\nas\share\live, 2.mp4"
+        );
+        assert_eq!(
+            normalize_windows_shell_path("C:/Temp/live, 3.mp4"),
+            r"C:\Temp\live, 3.mp4"
+        );
+    }
 }
 
 // ---- 设置 ----
@@ -5167,13 +5193,91 @@ fn reveal_in_file_manager(path: &std::path::Path) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 去掉 Windows 扩展路径前缀并统一为反斜杠，供 `ILCreateFromPathW` 正确解析 PIDL。
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn normalize_windows_shell_path(raw: &str) -> String {
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(local) = raw.strip_prefix(r"\\?\") {
+        local.to_string()
+    } else {
+        raw.to_string()
+    };
+    stripped.replace('/', "\\")
+}
+
+/// 合并请求去重并保序，拒绝重复传同一 session_id 触发自身合并。
+fn deduplicate_session_ids(session_ids: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::with_capacity(session_ids.len());
+    session_ids
+        .into_iter()
+        .filter(|id| seen.insert(id.clone()))
+        .collect()
+}
+
 #[cfg(target_os = "windows")]
 fn reveal_in_file_manager(path: &std::path::Path) -> Result<(), AppError> {
-    std::process::Command::new("explorer")
-        .arg(format!("/select,{}", path.display()))
-        .status()
-        .map_err(|err| AppError::Internal(format!("无法打开资源管理器：{err}")))?;
-    Ok(())
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows_sys::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let normalized = normalize_windows_shell_path(&canonical.to_string_lossy());
+    let wide: Vec<u16> = OsStr::new(&normalized)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    // 使用独立 STA 线程调用 SHOpenFolderAndSelectItems：
+    // 1. 绕过 explorer.exe /select, 遇到含逗号/空格文件名时的参数拆分缺陷；
+    // 2. 保证 COM 单元始终为 STA，不受 Tokio/Tauri 线程模型影响。
+    std::thread::spawn(move || -> Result<(), AppError> {
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+        struct PidlGuard(*mut ITEMIDLIST);
+        impl Drop for PidlGuard {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe { ILFree(self.0) };
+                }
+            }
+        }
+
+        let hr_co = unsafe {
+            CoInitializeEx(
+                std::ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            )
+        };
+        let _com = ComGuard(hr_co >= 0);
+        let pidl = unsafe { ILCreateFromPathW(wide.as_ptr()) };
+        if pidl.is_null() {
+            return Err(AppError::Internal(format!(
+                "无法在资源管理器中定位目标路径：{normalized}"
+            )));
+        }
+        let _pidl = PidlGuard(pidl);
+        let hr = unsafe { SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0) };
+        if hr < 0 {
+            return Err(AppError::Internal(format!(
+                "无法打开资源管理器：0x{:08x}",
+                hr as u32
+            )));
+        }
+        Ok(())
+    })
+    .join()
+    .map_err(|_| AppError::Internal("打开资源管理器线程异常中断".into()))?
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -5523,11 +5627,15 @@ pub fn active_tasks(state: State<'_, AppState>) -> Vec<ActiveTask> {
 
 /// 用户确认「现在就退出」；只有任务清空后前端才会走到这里。
 #[tauri::command]
-pub fn close_quit_now(app: AppHandle, state: State<'_, AppState>) {
+pub fn close_quit_now(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
     tracing::info!(target: "hivecast_lib::commands", "用户确认立即退出");
     if crate::lifecycle::commit_idle_quit(&state, || true) {
         crate::lifecycle::quit_now(&app);
+        return Ok(());
     }
+    let tasks = crate::lifecycle::active_tasks(&state);
+    crate::lifecycle::warn_before_quit(&app, &tasks);
+    Err(AppError::User("仍有未完成任务，请稍候再试".into()))
 }
 
 /// 用户勾了「任务完成后自动退出」。

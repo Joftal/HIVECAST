@@ -329,7 +329,10 @@ pub(crate) fn owned_files(
     // source_deleted 就把 original 置空，留下永远占着 recording_stem_in_use
     // 的孤儿分片。
     if let Some(path) = source_base.or(original) {
-        files.extend(["split.json", "ffmpeg.pid", "split-src"].map(|ext| path.with_extension(ext)));
+        files.extend(
+            ["split.json", "split.json.lock", "ffmpeg.pid", "split-src"]
+                .map(|ext| path.with_extension(ext)),
+        );
         files.extend(crate::segment::collect_parts(path));
     }
     if let Some(track) = session
@@ -778,5 +781,47 @@ mod tests {
     fn enforce_is_noop_without_settings() {
         let db = Db::open(Path::new(":memory:")).expect("内存库");
         assert_eq!(enforce_from_settings(&db), Cleaned::default());
+    }
+
+    #[test]
+    fn session_files_includes_split_manifest_lock() {
+        let dir = tempfile::tempdir().expect("创建临时目录");
+        let db = Db::open(Path::new(":memory:")).expect("内存库");
+        let main = dir.path().join("demo.flv");
+        let lock = main.with_extension("split.json.lock");
+        std::fs::write(&main, b"video").unwrap();
+        std::fs::write(&lock, b"").unwrap();
+        let session = hivecast_ipc::RecordSession {
+            id: "s-lock".into(),
+            room_id: "r1".into(),
+            started_at: 1,
+            ended_at: Some(2),
+            status: "finished".into(),
+            reason: Some("stopped".into()),
+            file_path: Some(main.display().to_string()),
+            file_size: 5,
+            duration_ms: 1000,
+            quality: None,
+            quality_history: Vec::new(),
+            line: None,
+            error: None,
+            danmaku_path: None,
+            danmaku_count: 0,
+            source_path: Some(main.display().to_string()),
+            post_mode: "source".into(),
+            post_state: "done".into(),
+            source_deleted: false,
+            post_error: None,
+            burn_path: None,
+            burn_state: "none".into(),
+            burn_error: None,
+            group_id: None,
+            clip_index: 0,
+        };
+        let files = owned_files(&db, &session).expect("收集场次文件");
+        assert!(
+            files.contains(&lock),
+            "删除/清理场次时必须一并清理 split.json.lock"
+        );
     }
 }

@@ -563,9 +563,11 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
     // post/remux 行（例如写库前进程退出）。只凭任务状态聚合会把这条 Run 显示成
     // 已完成，而且异常卡没有可点的重试入口。这里按场次补一条合成失败任务，让
     // 状态与重试链路都和真实失败一致；重新入队时仍使用 session_id 定位源文件。
-    let post_failed = group_members
-        .iter()
-        .any(|session| session.post_state == "failed");
+    let post_failed = group_members.iter().any(|session| {
+        session.post_state == "failed"
+            && session.reason.as_deref() != Some("empty")
+            && session.file_size > 0
+    });
     let mut synthetic_tasks = Vec::new();
     let retryable: HashSet<_> = draft
         .tasks
@@ -584,7 +586,10 @@ fn finish_run(mut draft: RunDraft, now: i64) -> RunView {
         .collect();
     let group_clip_count = group_members.len();
     for member in group_members {
-        if member.post_state != "failed" {
+        if member.post_state != "failed"
+            || member.reason.as_deref() == Some("empty")
+            || member.file_size <= 0
+        {
             continue;
         }
         if retryable.contains(&(member.id.as_str(), "post")) {
@@ -1105,7 +1110,11 @@ fn build_stages(
         .iter()
         .filter(|task| task.kind == "burn")
         .collect();
-    let member_post_failed = members.iter().any(|session| session.post_state == "failed");
+    let member_post_failed = members.iter().any(|session| {
+        session.post_state == "failed"
+            && session.reason.as_deref() != Some("empty")
+            && session.file_size > 0
+    });
     let member_post_done =
         !members.is_empty() && members.iter().all(|session| session.post_state == "done");
     let all_source =
@@ -1461,7 +1470,13 @@ fn build_incidents(
                     "open_task".into()
                 } else if task.kind == "burn" && task.session_id.is_some() {
                     "retry_burn".into()
-                } else if task.session_id.is_some() {
+                } else if task.session_id.as_deref().is_some_and(|sid| {
+                    run.bytes > 0
+                        && !sessions.iter().any(|s| {
+                            s.id == sid
+                                && (s.reason.as_deref() == Some("empty") || s.file_size <= 0)
+                        })
+                }) {
                     "retry_post".into()
                 } else {
                     "open_task".into()
@@ -2823,6 +2838,41 @@ mod tests {
             300,
         );
         assert_eq!(incidents[0].action, "retry_post");
+    }
+
+    #[test]
+    fn empty_recording_failure_does_not_expose_retry_post() {
+        let mut empty = recorded_session("failed");
+        empty.status = "failed".into();
+        empty.reason = Some("empty".into());
+        empty.file_size = 0;
+        empty.error = Some("录制没有产生任何数据".into());
+        empty.post_error = Some("没有生成任何片段".into());
+
+        let mut draft = RunDraft::new("session:session-1".into());
+        draft.started_at = 100;
+        draft.ended_at = Some(101);
+        draft.session = Some(empty.clone());
+        let run = finish_run(draft, 300);
+
+        assert!(
+            !run.tasks.iter().any(|t| t.kind == "post"),
+            "0 字节空录制失败不应合成可重试的后处理任务"
+        );
+        let incidents = build_incidents(
+            &[run],
+            &[empty],
+            &HashMap::new(),
+            &Default::default(),
+            &[],
+            Some("/opt/ffmpeg"),
+            Path::new("/tmp"),
+            300,
+        );
+        assert!(
+            incidents.iter().all(|inc| inc.action != "retry_post"),
+            "空录制异常卡不应暴露重试后处理按钮"
+        );
     }
 
     fn history_run(id: &str, ended_at: i64) -> RunView {

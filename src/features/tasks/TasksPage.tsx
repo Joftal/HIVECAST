@@ -245,7 +245,8 @@ function failedTask(run: RunView): TaskView | undefined {
     (task) =>
       (task.state === "failed" || task.state === "interrupted") &&
       !!task.sessionId &&
-      (task.kind === "post" || task.kind === "remux" || task.kind === "burn"),
+      (task.kind === "burn" ||
+        ((task.kind === "post" || task.kind === "remux") && run.bytes > 0)),
   );
 }
 

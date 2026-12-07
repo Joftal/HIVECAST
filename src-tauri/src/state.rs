@@ -165,6 +165,17 @@ impl AppState {
             Ok(Err(err)) => tracing::warn!(%err, "恢复烧录成品登记失败"),
             Err(err) => tracing::warn!(%err, "恢复烧录成品登记任务失败"),
         }
+        let post_db = db.clone();
+        match tauri::async_runtime::spawn_blocking(move || post_db.recover_pending_post_outputs())
+            .await
+        {
+            Ok(Ok(count)) if count > 0 => {
+                tracing::info!(count, "恢复待登记的手动后处理成品");
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => tracing::warn!(%err, "恢复待登记后处理成品失败"),
+            Err(err) => tracing::warn!(%err, "恢复待登记后处理成品任务失败"),
+        }
         // 启动时清一次：长期不录制时录制收尾不会触发，磁盘只涨不降。
         crate::retention::enforce_tasks(&db);
         // 分片合成搬到后台（I2）：10 GB 残留分片要合并几分钟，不能挡主窗口出现。

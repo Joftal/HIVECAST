@@ -200,26 +200,63 @@ pub fn stop_if_owned(pid: u32, path: &Path) -> bool {
     if pid <= 0 {
         return false;
     }
+    let verify = || {
+        let args = process_args(pid)?;
+        Some(args.first().is_some_and(|s| same_executable(s)) && recording_args(&args, path))
+    };
+    stop_unix_pid(
+        pid,
+        verify,
+        std::time::Duration::from_secs(3),
+        std::time::Duration::from_secs(2),
+    )
+}
+
+#[cfg(unix)]
+fn stop_unix_pid(
+    pid: i32,
+    verify_owned: impl Fn() -> Option<bool>,
+    term_wait: std::time::Duration,
+    kill_wait: std::time::Duration,
+) -> bool {
     let gone = || unsafe {
         libc::kill(pid, 0) != 0
             && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     };
-    let Some(args) = process_args(pid) else {
-        return gone();
-    };
-    if !args.first().is_some_and(|s| same_executable(s)) || !recording_args(&args, path) {
-        return true;
+    match verify_owned() {
+        None => return gone(),
+        Some(false) => return true,
+        Some(true) => {}
     }
     if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
         return gone();
     }
-    for _ in 0..30 {
-        if gone() {
-            return true;
+    let wait_until_gone = |limit: std::time::Duration| {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            if gone() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    if wait_until_gone(term_wait) {
+        return true;
     }
-    gone()
+    // 升级 SIGKILL 前重新核验 PID 身份，避免等待期间进程退出且 PID 被复用到无关进程。
+    match verify_owned() {
+        None => return gone(),
+        Some(false) => return true,
+        Some(true) => {}
+    }
+    tracing::warn!(pid, "孤儿录制进程忽略 SIGTERM，升级 SIGKILL 强杀");
+    if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
+        return gone();
+    }
+    wait_until_gone(kill_wait)
 }
 
 /// A missing sidecar alone cannot distinguish a clean stop from a surviving writer.
@@ -392,5 +429,35 @@ mod tests {
         let exit = child.wait().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         assert!(unrelated && still_running && stopped && !exit.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_unix_pid_escalates_to_sigkill_when_sigterm_ignored() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::Command;
+        use std::time::Duration;
+
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "trap '' TERM; while :; do sleep 1; done"])
+            .spawn()
+            .expect("启动测试子进程");
+        std::thread::sleep(Duration::from_millis(120));
+        let pid = child.id() as i32;
+        // 单独线程 reap，避免僵尸进程阻塞 kill(pid, 0) 返回 ESRCH。
+        let reaper = std::thread::spawn(move || child.wait().expect("等待子进程退出"));
+        let stopped = stop_unix_pid(
+            pid,
+            || Some(true),
+            Duration::from_millis(200),
+            Duration::from_secs(3),
+        );
+        let status = reaper.join().expect("回收线程不应 panic");
+        assert!(stopped, "忽略 SIGTERM 的子进程必须升级 SIGKILL 终止");
+        assert_eq!(
+            status.signal(),
+            Some(libc::SIGKILL),
+            "应由 SIGKILL 结束进程"
+        );
     }
 }

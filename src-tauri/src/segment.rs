@@ -353,6 +353,8 @@ async fn fallback_concat_parts(parts: &[PathBuf], output: &Path) -> Result<(Path
 
 /// 崩溃时可能有一个写到一半的尾片。先验证它，必要时用严格验证过的
 /// 副本替代合并输入，并保留原始分片供手工恢复。
+/// 当存在多个分片且尾片为 0 字节、缺头或有效媒体不足 500ms 无法修复时，
+/// 清理空尾片或转存非空损坏尾片后继续合并前面全部健康分片，不阻断整场恢复。
 pub(crate) async fn recover_interrupted_range(
     base: &Path,
     output: &Path,
@@ -360,35 +362,65 @@ pub(crate) async fn recover_interrupted_range(
     end: Option<u32>,
 ) -> Result<(PathBuf, u64), String> {
     let mut parts = collect_parts_range(base, start, end);
-    let tail = parts.last_mut().ok_or("没有可恢复的分片")?;
+    if parts.is_empty() {
+        return Err("没有可恢复的分片".into());
+    }
+    // 刚切出新分片瞬间断电/强杀常留下 0 字节尾片：有多片时直接删空尾片继续恢复前序健康分片。
+    while parts.len() > 1
+        && parts
+            .last()
+            .is_some_and(|path| std::fs::metadata(path).is_ok_and(|meta| meta.len() == 0))
+    {
+        if let Some(empty_tail) = parts.pop() {
+            let _ = tokio::fs::remove_file(&empty_tail).await;
+            tracing::warn!(
+                path = %empty_tail.display(),
+                remaining = parts.len(),
+                "中断尾片为 0 字节，已清理并继续恢复前序健康分片"
+            );
+        }
+    }
+    if parts.len() == 1 && std::fs::metadata(&parts[0]).is_ok_and(|meta| meta.len() == 0) {
+        return Err("中断分片为 0 字节，没有可验证的媒体前缀".into());
+    }
+
     let ffmpeg = ffmpeg::binary();
     let mut scratch = None;
-    if let Some(prefix_us) = damaged_tail_prefix_us(&ffmpeg, tail).await? {
+    let tail_path = parts.last().expect("分片列表非空").clone();
+    if let Some(prefix_us) = damaged_tail_prefix_us(&ffmpeg, &tail_path).await? {
         let folder = tempfile::Builder::new()
             .prefix(".hivecast-recovery-")
             .tempdir_in(output.parent().unwrap_or(Path::new(".")))
             .map_err(|err| format!("无法创建恢复目录：{err}"))?;
         let repaired = folder.path().join("tail.ts");
-        remux_recovery_tail(&ffmpeg, tail, &repaired, None).await?;
-        if let Some(remaining_us) = damaged_tail_prefix_us(&ffmpeg, &repaired).await? {
-            // 解码出错时，音频时钟可能已超过最后可用视频帧，留出回退余量。
-            let cutoff_us = prefix_us.min(remaining_us).saturating_sub(500_000);
-            if cutoff_us == 0 {
-                return Err("中断分片没有可验证的媒体前缀".into());
+        let repair_result = repair_damaged_tail(&ffmpeg, &tail_path, &repaired, prefix_us).await;
+        match repair_result {
+            Ok(()) => {
+                let original = tail_path.clone();
+                let kept = tokio::task::spawn_blocking(move || preserve_damaged_tail(&original))
+                    .await
+                    .map_err(|err| err.to_string())?
+                    .map_err(|err| format!("无法保留中断原始分片：{err}"))?;
+                tracing::warn!(path = %kept.display(), "已恢复可播放尾片，保留了中断原件");
+                *parts.last_mut().expect("分片列表非空") = repaired;
+                scratch = Some(folder);
             }
-            remux_recovery_tail(&ffmpeg, tail, &repaired, Some(cutoff_us)).await?;
-            if damaged_tail_prefix_us(&ffmpeg, &repaired).await?.is_some() {
-                return Err("中断分片的可播放前缀未通过解码校验".into());
+            Err(err) if parts.len() > 1 => {
+                let original = tail_path.clone();
+                let kept = tokio::task::spawn_blocking(move || preserve_damaged_tail(&original))
+                    .await
+                    .map_err(|join_err| join_err.to_string())?
+                    .map_err(|io_err| format!("无法保留中断原始分片：{io_err}"))?;
+                parts.pop();
+                tracing::warn!(
+                    path = %kept.display(),
+                    reason = %err,
+                    remaining = parts.len(),
+                    "中断尾片不可修复，已保留原件并继续恢复前序健康分片"
+                );
             }
+            Err(err) => return Err(err),
         }
-        let original = tail.clone();
-        let kept = tokio::task::spawn_blocking(move || preserve_damaged_tail(&original))
-            .await
-            .map_err(|err| err.to_string())?
-            .map_err(|err| format!("无法保留中断原始分片：{err}"))?;
-        tracing::warn!(path = %kept.display(), "已恢复可播放尾片，保留了中断原件");
-        *tail = repaired;
-        scratch = Some(folder);
     }
 
     let result = match merge_parts(&parts, output).await {
@@ -400,6 +432,27 @@ pub(crate) async fn recover_interrupted_range(
     };
     drop(scratch);
     result
+}
+
+async fn repair_damaged_tail(
+    ffmpeg: &str,
+    tail: &Path,
+    repaired: &Path,
+    prefix_us: u64,
+) -> Result<(), String> {
+    remux_recovery_tail(ffmpeg, tail, repaired, None).await?;
+    if let Some(remaining_us) = damaged_tail_prefix_us(ffmpeg, repaired).await? {
+        // 解码出错时，音频时钟可能已超过最后可用视频帧，留出回退余量。
+        let cutoff_us = prefix_us.min(remaining_us).saturating_sub(500_000);
+        if cutoff_us == 0 {
+            return Err("中断分片没有可验证的媒体前缀".into());
+        }
+        remux_recovery_tail(ffmpeg, tail, repaired, Some(cutoff_us)).await?;
+        if damaged_tail_prefix_us(ffmpeg, repaired).await?.is_some() {
+            return Err("中断分片的可播放前缀未通过解码校验".into());
+        }
+    }
+    Ok(())
 }
 
 /// 返回损坏前最后一次报告的媒体时间。进程未完成验证时直接报错。
@@ -1066,6 +1119,70 @@ mod tests {
         assert_eq!(
             original.iter().map(|(_, hash)| hash).collect::<Vec<_>>(),
             repaired.iter().map(|(_, hash)| hash).collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "需要本机已安装 ffmpeg"]
+    async fn recover_interrupted_range_recovers_healthy_prefix_past_empty_or_corrupt_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = crate::ffmpeg::binary();
+
+        // 1) 健康 part0000 + 0 字节 part0001：删除空尾片并合并 part0000 产出成品。
+        let base_empty = dir.path().join("empty_tail.flv");
+        let p0 = base_empty.with_extension("part0000.hivecast-ts");
+        let p1 = base_empty.with_extension("part0001.hivecast-ts");
+        let status = tokio::process::Command::new(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=25:duration=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-f",
+                "mpegts",
+            ])
+            .arg(&p0)
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success(), "生成健康 part0000 失败");
+        std::fs::write(&p1, b"").unwrap();
+
+        let (out1, bytes1) = recover_interrupted_range(&base_empty, &base_empty, 0, None)
+            .await
+            .expect("0 字节尾片不应阻断健康前序分片恢复");
+        assert!(out1.is_file() && bytes1 > 0);
+        assert!(!p1.exists(), "0 字节空尾片应被清理");
+        assert!(!recovery_copy_path(&p1).exists());
+
+        // 2) 健康 part0000 + 非空缺头损坏 part0001：保留 .recovery-source.ts 并合并 part0000。
+        let base_bad = dir.path().join("corrupt_tail.flv");
+        let b0 = base_bad.with_extension("part0000.hivecast-ts");
+        let b1 = base_bad.with_extension("part0001.hivecast-ts");
+        std::fs::copy(&p0, &b0).unwrap();
+        std::fs::write(&b1, vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11, 0x22, 0x33]).unwrap();
+
+        let (out2, bytes2) = recover_interrupted_range(&base_bad, &base_bad, 0, None)
+            .await
+            .expect("缺头损坏尾片不应阻断健康前序分片恢复");
+        assert!(out2.is_file() && bytes2 > 0);
+        assert!(
+            recovery_copy_path(&b1).is_file(),
+            "非空损坏尾片应转存为 .recovery-source.ts 供手工恢复"
         );
     }
 }
