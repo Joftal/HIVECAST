@@ -1806,6 +1806,17 @@ impl Recorder {
                     .await;
                     return;
                 };
+                // 外接盘掉盘时 ffmpeg 常比监控轮询更早因 I/O 错误退出；此时 stop_reason 还是 None，
+                // 必须先探测目标目录是否已消失，直接按 disk_lost 收尾，避免徒劳续录或误写成 finalize_failed。
+                if stop_reason.is_none() && rec.target_dir_missing(&room_id) {
+                    tracing::warn!(
+                        room_id,
+                        "ffmpeg 退出后检测到录制目录不可用，按 disk_lost 收尾"
+                    );
+                    rec.finalize(&app, &room_id, status, Some("disk_lost".into()), false)
+                        .await;
+                    return;
+                }
                 // 意外断流（不是用户停、也不是平台正常下播）先续录，
                 // 网络抖一下不该把整场录像切成两条历史。
                 // 退出码 0 但只活了不到 EARLY_EXIT 的同样算断流：播放地址过期时
@@ -1913,6 +1924,23 @@ impl Recorder {
             .get(room_id)
             .map(|active| tail_text(&active.stderr_tail))
             .unwrap_or_default()
+    }
+
+    /// 检查该路录制的目标父目录是否已离线/消失（外接盘拔出或网络卷断连）。
+    fn target_dir_missing(&self, room_id: &str) -> bool {
+        let path = self
+            .inner
+            .lock()
+            .expect("录制状态被污染")
+            .get(room_id)
+            .map(|active| PathBuf::from(&active.recording.file_path));
+        let Some(parent) = path.as_deref().and_then(Path::parent) else {
+            return false;
+        };
+        matches!(
+            crate::disk::status(parent),
+            crate::disk::DiskStatus::Missing
+        )
     }
 
     /// 文件是否已经 STALL_TIMEOUT 没有增长；活着且正常写入时顺便刷新基线。
@@ -2801,6 +2829,10 @@ impl Recorder {
             None,
         );
         post_job.progress(0, "finalizing", Some("合并分片并生成文件"));
+        let stop_reason = resolve_disk_lost_stop_reason(
+            stop_reason,
+            !source_path.parent().is_some_and(Path::is_dir),
+        );
         // 状态先算出来：分割清单要把最终状态写进去，崩溃恢复才能还原。
         let (mut final_status, mut reason, mut error) = match stop_reason.as_deref() {
             Some("stopped") => ("finished", "stopped", None),
@@ -5303,6 +5335,19 @@ fn resolve_offline_stop_reason(
     }
 }
 
+/// 当目标目录在录制中途消失且尚未收到显式停录原因时（FFmpeg 往往早于监控轮询报错退出），
+/// 补足 `disk_lost` 停录原因以保留 `aborted/disk_lost` 语义。
+fn resolve_disk_lost_stop_reason(
+    stop_reason: Option<String>,
+    target_dir_missing: bool,
+) -> Option<String> {
+    if target_dir_missing {
+        stop_reason.or_else(|| Some("disk_lost".into()))
+    } else {
+        stop_reason
+    }
+}
+
 /// 收尾前置阶段中止时的状态归类：外接盘掉盘保留 `aborted/disk_lost`，不覆写为 `failed/finalize_failed`。
 fn pre_merge_failure_outcome(
     stop_reason: Option<&str>,
@@ -7543,6 +7588,15 @@ mod tests {
         assert_eq!(resolve_offline_stop_reason(None, false), None);
         assert_eq!(
             resolve_offline_stop_reason(Some("stopped".into()), true).as_deref(),
+            Some("stopped")
+        );
+        assert_eq!(
+            resolve_disk_lost_stop_reason(None, true).as_deref(),
+            Some("disk_lost")
+        );
+        assert_eq!(resolve_disk_lost_stop_reason(None, false), None);
+        assert_eq!(
+            resolve_disk_lost_stop_reason(Some("stopped".into()), true).as_deref(),
             Some("stopped")
         );
     }
