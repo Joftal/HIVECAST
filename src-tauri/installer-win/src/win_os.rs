@@ -421,10 +421,11 @@ foreach ($path in $paths) {
                 Remove-Item -LiteralPath $path
             }
         } catch {
-            # 忽略损坏、不可读或非标准快捷方式，避免阻断整个卸载流程。
+            $null = $_
         }
     }
 }
+exit 0
 "#,
     )
     .map(|_| ())
