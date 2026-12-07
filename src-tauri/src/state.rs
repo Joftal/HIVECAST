@@ -128,8 +128,13 @@ impl AppState {
             } else {
                 "system"
             };
-            crate::install_receipt::record_profile(&root, class)
-                .map_err(|e| AppError::from_io(e, &root))?;
+            if let Err(err) = crate::install_receipt::record_profile(&root, class) {
+                tracing::warn!(
+                    root = %root.display(),
+                    error = %err,
+                    "更新安装回执失败，已忽略并继续启动"
+                );
+            }
             if data_dir == root.join("data") {
                 db.relocate_portable_library(&root)?;
             }
@@ -250,10 +255,15 @@ impl AppState {
             crate::platform::douyin_follow::pool_loop(db_for_pool, app_for_pool).await;
         });
 
-        // 设置里的媒体目录优先；目录不可用时回落到默认值，不要让用户因为改错路径就打不开应用。
+        // 设置里的媒体目录优先；目录不可用或不可写时回落到默认值，不要让用户因为改错路径就打不开应用。
         let mut media_root = PathBuf::from(&settings.media_root);
         let mut media_fallback = None;
-        if tokio::fs::create_dir_all(&media_root).await.is_err() {
+        let media_probe = media_root.clone();
+        let media_ready =
+            tauri::async_runtime::spawn_blocking(move || crate::disk::root_ready(&media_probe))
+                .await
+                .unwrap_or(false);
+        if !media_ready {
             let configured = settings.media_root.clone();
             media_root = default_media_root();
             let _ = tokio::fs::create_dir_all(&media_root).await;

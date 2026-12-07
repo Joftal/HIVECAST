@@ -34,8 +34,13 @@ fn main() {
         Ok(action) => action,
         Err(err) => {
             #[cfg(windows)]
-            if args.is_empty() {
-                win_os::show_package_error(&err);
+            {
+                let non_interactive = args
+                    .iter()
+                    .any(|a| matches!(a.as_str(), "--silent" | "/S" | "--pack" | "--self-test"));
+                if !non_interactive {
+                    win_os::show_package_error(&err);
+                }
             }
             eprintln!("{err}");
             process::exit(1);
@@ -316,6 +321,8 @@ where
 }
 
 pub(crate) fn perform_uninstall(install_dir: &Path, purge_data: bool) -> Result<(), String> {
+    // 切换当前工作目录至临时目录，防止继承安装目录作 CWD 导致卸载收尾无法删除目录。
+    let _ = env::set_current_dir(env::temp_dir());
     let app_exe = install_dir.join("HIVECAST.exe");
     let uninstaller = install_dir.join("uninstall.exe");
     #[cfg(windows)]

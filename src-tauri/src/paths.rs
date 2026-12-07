@@ -113,7 +113,7 @@ fn profile_has_user_data(file: &Path) -> Option<bool> {
         }
         recognized = true;
         let filter = if table == "app_setting" {
-            " WHERE key NOT IN ('ui.window_state','db.task_event_fts_v1')"
+            " WHERE key NOT IN ('ui.window_state','db.task_event_fts_v1','install.portable_root','install.system_profile_owner')"
         } else {
             ""
         };
@@ -264,32 +264,73 @@ pub(crate) fn strip_windows_verbatim(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// 目录能建出来、也能真的写进去一个文件。
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-pub(crate) fn ensure_writable(dir: &Path) -> bool {
-    if fs::create_dir_all(dir).is_err() {
-        return false;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteProbe {
+    Writable,
+    StorageFull,
+    Unavailable,
+}
+
+fn is_storage_full(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::StorageFull {
+        return true;
+    }
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(libc::ENOSPC) {
+        return true;
+    }
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(112) {
+        return true;
+    }
+    false
+}
+
+/// 真实写探针：创建并删除唯一 0 字节文件，既不被 Windows 目录只读属性（`FILE_ATTRIBUTE_READONLY`）
+/// 误伤，也能识别真正的 NTFS ACL / Unix 权限拒绝与外接盘掉盘。
+pub(crate) fn probe_writable(dir: &Path) -> WriteProbe {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    if let Err(err) = fs::create_dir_all(dir) {
+        return if is_storage_full(&err) {
+            WriteProbe::StorageFull
+        } else {
+            WriteProbe::Unavailable
+        };
+    }
+    if !dir.is_dir() {
+        return WriteProbe::Unavailable;
     }
     // 唯一文件名 + create_new：不能截断用户目录里恰好同名的文件，
     // 也不能跟随已存在的符号链接。
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let probe = dir.join(format!(
-        ".hivecast-write-test-{}-{stamp}",
+        ".hivecast-write-test-{}-{seq}-{stamp}",
         std::process::id()
     ));
-    let Ok(file) = fs::OpenOptions::new()
+    match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&probe)
-    else {
-        return false;
-    };
-    drop(file);
-    let _ = fs::remove_file(&probe);
-    true
+    {
+        Ok(file) => {
+            drop(file);
+            let _ = fs::remove_file(&probe);
+            WriteProbe::Writable
+        }
+        Err(err) if is_storage_full(&err) => WriteProbe::StorageFull,
+        Err(_) => WriteProbe::Unavailable,
+    }
+}
+
+/// 目录能建出来、也能真的写进去一个文件。
+pub(crate) fn ensure_writable(dir: &Path) -> bool {
+    matches!(probe_writable(dir), WriteProbe::Writable)
 }
 
 #[cfg(test)]
@@ -361,5 +402,37 @@ mod tests {
             .set_setting("ui.theme", "dark")
             .unwrap();
         assert_eq!(select_profile(&local, &system).unwrap(), local);
+    }
+
+    #[test]
+    fn portable_bootstrap_keys_do_not_shadow_populated_system_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let install_root = root.path().join("portable");
+        let local = install_root.join("data");
+        let system = root.path().join("system");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(&system).unwrap();
+
+        let local_db = crate::db::Db::open(&local.join("hivecast.db")).unwrap();
+        local_db.relocate_portable_library(&install_root).unwrap();
+        local_db
+            .set_setting("install.system_profile_owner", "")
+            .unwrap();
+        drop(local_db);
+
+        let system_db = crate::db::Db::open(&system.join("hivecast.db")).unwrap();
+        system_db
+            .exec_batch_for_test(
+                "INSERT INTO room(id,platform,room_key,canonical_url,title,host_name,created_at,updated_at) \
+                 VALUES ('r1','bilibili','1','','','legacy',0,0)",
+            )
+            .unwrap();
+        drop(system_db);
+
+        assert_eq!(
+            profile_has_user_data(&local.join("hivecast.db")),
+            Some(false)
+        );
+        assert_eq!(select_profile(&local, &system).unwrap(), system);
     }
 }

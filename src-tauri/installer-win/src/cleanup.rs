@@ -34,21 +34,95 @@ fn owned_webview(dir: &Path) -> bool {
 
 fn remove_webview_profile(path: &Path) -> io::Result<()> {
     // WebView2 children can briefly keep profile files open after the app exits.
-    // Retry within the uninstall request, but still fail loudly if the profile stays locked.
+    // Retry up to 5 seconds within the uninstall request, then fail loudly if still locked.
     let mut last = None;
-    for attempt in 0..5 {
+    for attempt in 0..25 {
         match fs::remove_dir_all(path) {
             Ok(()) => return Ok(()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(err) => {
                 last = Some(err);
-                if attempt < 4 {
+                if attempt < 24 {
                     std::thread::sleep(Duration::from_millis(200));
                 }
             }
         }
     }
     Err(last.unwrap_or_else(|| io::Error::other("删除 WebView2 缓存失败")))
+}
+
+fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
+/// 规范化比较路径：对不存在的尾段先解析最深已存在祖先，统一剥离 Windows `\\?\` 前缀、
+/// 统一分隔符并在 Windows 下忽略大小写，避免不存在的受保护路径漏判。
+fn normalize_compare_path(path: &Path) -> PathBuf {
+    let stripped = strip_windows_verbatim(path);
+    let resolved = match stripped.canonicalize() {
+        Ok(canon) => canon,
+        Err(_) => {
+            let mut base = stripped.clone();
+            for ancestor in stripped.ancestors() {
+                if let Ok(mut canon) = ancestor.canonicalize() {
+                    if let Ok(tail) = stripped.strip_prefix(ancestor) {
+                        for part in tail.components() {
+                            match part {
+                                std::path::Component::Normal(name) => canon.push(name),
+                                std::path::Component::ParentDir => {
+                                    canon.pop();
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    base = canon;
+                    break;
+                }
+            }
+            base
+        }
+    };
+    let clean = strip_windows_verbatim(&resolved);
+    if cfg!(windows) {
+        PathBuf::from(
+            clean
+                .to_string_lossy()
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_lowercase(),
+        )
+    } else {
+        clean
+    }
+}
+
+fn path_overlaps(candidate: &Path, protected: &Path) -> bool {
+    let a = normalize_compare_path(candidate);
+    let b = normalize_compare_path(protected);
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
+fn is_protected(candidate: &Path, protected: &[PathBuf]) -> bool {
+    protected.iter().any(|p| path_overlaps(candidate, p))
+}
+
+fn is_merge_artifact(name: &str) -> bool {
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && matches!(ext.to_ascii_lowercase().as_str(), "lock" | "json")
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 pub fn product_db(dir: &Path) -> Option<Connection> {
@@ -92,7 +166,7 @@ fn protected_paths(db: &Connection) -> rusqlite::Result<Option<Vec<PathBuf>>> {
             if !path.is_absolute() {
                 return Ok(None);
             }
-            paths.push(path.canonicalize().unwrap_or(path));
+            paths.push(normalize_compare_path(&path));
         }
     }
     Ok(Some(paths))
@@ -123,11 +197,8 @@ fn clean_runtime(root: &Path, protected: Option<&[PathBuf]>) -> io::Result<()> {
             if !regular(&path, true) && !regular(&path, false) {
                 continue;
             }
-            let actual = path.canonicalize()?;
-            if protected
-                .iter()
-                .any(|p| actual.starts_with(p) || p.starts_with(&actual))
-            {
+            let actual = normalize_compare_path(&path);
+            if is_protected(&actual, protected) {
                 continue;
             }
             let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -208,8 +279,8 @@ fn purge_profile(dir: &Path, protected: &[PathBuf]) -> io::Result<()> {
         if !regular(&src, false) {
             continue;
         }
-        let actual = src.canonicalize()?;
-        if protected.contains(&actual) {
+        let actual = normalize_compare_path(&src);
+        if is_protected(&actual, protected) {
             return Ok(());
         }
         files.push(name);
@@ -231,57 +302,107 @@ fn purge_profile(dir: &Path, protected: &[PathBuf]) -> io::Result<()> {
         staged.push(name);
     }
     backup.close()?;
+    // 勾选 --purge-data 清除数据库后，同步按白名单清理 pending-merges/ 内的合并锁与断点凭据
+    // （仅限 *.lock / *.json 且避开受保护路径），保留任何外部/用户文件。
+    let pending = dir.join("pending-merges");
+    if regular(&pending, true) && !is_protected(&pending, protected) {
+        for entry in fs::read_dir(&pending)? {
+            let path = entry?.path();
+            if !regular(&path, false) || is_protected(&path, protected) {
+                continue;
+            }
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if is_merge_artifact(&name) {
+                fs::remove_file(&path)?;
+            }
+        }
+        remove_empty(&pending)?;
+    }
     remove_empty(dir)
 }
 
 pub fn clean(root: &Path, purge: bool) -> Result<(), String> {
+    let fallback = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .map(|p| p.join("com.hivecast.desktop"));
+    let override_dir = std::env::var_os("HIVECAST_DATA_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let media_override = std::env::var_os("HIVECAST_MEDIA_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    clean_with_env(
+        root,
+        purge,
+        fallback.as_deref(),
+        override_dir.as_deref(),
+        media_override.as_deref(),
+    )
+}
+
+fn clean_with_env(
+    root: &Path,
+    purge: bool,
+    fallback: Option<&Path>,
+    override_dir: Option<&Path>,
+    media_override: Option<&Path>,
+) -> Result<(), String> {
     let data = root.join("data");
-    let override_dir = std::env::var_os("HIVECAST_DATA_DIR").filter(|v| !v.is_empty());
     let class = crate::install_receipt::read(root).and_then(|(_, class)| class);
-    let local =
+    // 1) 解耦「只读核对受保护录像路径」与「是否允许 --purge-data 删除该档案」：
+    //    即使系统档案属于旧版 %APPDATA%、多安装共享或 HIVECAST_DATA_DIR，仍应只读查询录像路径
+    //    并正常清理本安装目录下的 cache/logs/webview。
+    let local_db =
         if override_dir.is_none() && !matches!(class.as_deref(), Some("system" | "external")) {
             product_db(&data)
         } else {
             None
         };
-    let fallback = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .map(|p| p.join("com.hivecast.desktop"));
-    let system = fallback
-        .as_deref()
-        .filter(|_| {
-            override_dir.is_none()
-                && local.is_none()
-                && !matches!(class.as_deref(), Some("external" | "local"))
-        })
-        .and_then(product_db)
-        .filter(|db| {
-            db.query_row(
-                "SELECT value FROM app_setting WHERE key='install.system_profile_owner'",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .is_ok_and(|p| crate::install::same_location(root, Path::new(&p)))
-        });
-    let (profile, db) = if local.is_some() {
-        (Some(data.as_path()), local)
+    let inspect_db = if let Some(dir) = override_dir {
+        product_db(dir)
+    } else if local_db.is_some() {
+        local_db
+    } else if !matches!(class.as_deref(), Some("external" | "local")) {
+        fallback.and_then(product_db)
     } else {
-        (fallback.as_deref(), system)
+        None
     };
-    let mut protected = db
+    // 2) 仅在明确归属本安装时允许 --purge-data 清理用户数据档案。
+    let purge_profile_dir: Option<PathBuf> = if override_dir.is_some() {
+        None
+    } else if !matches!(class.as_deref(), Some("system" | "external"))
+        && product_db(&data).is_some()
+    {
+        Some(data.clone())
+    } else if !matches!(class.as_deref(), Some("external" | "local")) {
+        fallback.and_then(|dir| {
+            let db = product_db(dir)?;
+            let owned = db
+                .query_row(
+                    "SELECT value FROM app_setting WHERE key='install.system_profile_owner'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .is_ok_and(|p| crate::install::same_location(root, Path::new(&p)));
+            owned.then(|| dir.to_path_buf())
+        })
+    } else {
+        None
+    };
+
+    let mut protected = inspect_db
         .as_ref()
         .map(protected_paths)
         .transpose()
         .map_err(|e| format!("无法核对录像位置：{e}"))?
         .flatten();
-    if let (Some(list), Some(media)) = (&mut protected, std::env::var_os("HIVECAST_MEDIA_DIR")) {
-        let path = PathBuf::from(media);
-        list.push(path.canonicalize().unwrap_or(path));
+    if let (Some(list), Some(media)) = (&mut protected, media_override) {
+        list.push(normalize_compare_path(media));
     }
-    drop(db);
+    drop(inspect_db);
     clean_runtime(root, protected.as_deref()).map_err(|e| format!("清理运行文件失败：{e}"))?;
     if purge {
-        if let (Some(dir), Some(paths)) = (profile, protected.as_deref()) {
+        if let (Some(dir), Some(paths)) = (purge_profile_dir.as_deref(), protected.as_deref()) {
             purge_profile(dir, paths).map_err(|e| format!("清理账号设置失败：{e}"))?;
         }
     }
@@ -374,7 +495,7 @@ mod tests {
         )
         .unwrap();
         let protected = protected_paths(&db).unwrap().unwrap();
-        assert!(protected.contains(&a) && protected.contains(&b));
+        assert!(is_protected(&a, &protected) && is_protected(&b, &protected));
     }
 
     #[test]
@@ -459,5 +580,124 @@ mod tests {
         fs::write(webview.join(WEBVIEW_MARKER), b"another app").unwrap();
         clean_runtime(root.path(), Some(&[])).unwrap();
         assert!(profile.join("Default/notes.txt").exists());
+    }
+
+    #[test]
+    fn legacy_system_profile_cleans_runtime_without_purging_system_data() {
+        let root = tempfile::tempdir().unwrap();
+        let install_dir = root.path().join("install");
+        let system_dir = root.path().join("appdata-legacy");
+        let media_dir = root.path().join("recordings");
+        fs::create_dir_all(install_dir.join("cache/thumbs")).unwrap();
+        fs::create_dir_all(install_dir.join("logs")).unwrap();
+        fs::create_dir_all(install_dir.join("webview/EBWebView/Default")).unwrap();
+        fs::create_dir_all(&system_dir).unwrap();
+        fs::create_dir_all(&media_dir).unwrap();
+
+        fs::write(
+            install_dir.join(crate::install::MARKER),
+            crate::install_receipt::content(&"a".repeat(64), Some("system")),
+        )
+        .unwrap();
+        fs::write(
+            install_dir.join("webview").join(WEBVIEW_MARKER),
+            WEBVIEW_MARKER_CONTENT,
+        )
+        .unwrap();
+        fs::write(install_dir.join("webview/EBWebView/Default/Cache"), b"wv2").unwrap();
+        fs::write(install_dir.join("logs/hivecast-2026-12-07.log"), b"log").unwrap();
+        fs::write(
+            install_dir.join("cache/thumbs/12345678-1234-1234-1234-1234567890ab.jpg"),
+            b"jpg",
+        )
+        .unwrap();
+
+        // 老版 %APPDATA% 数据库无 install.system_profile_owner
+        let db = Connection::open(system_dir.join("hivecast.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE app_setting(key TEXT,value TEXT);
+             CREATE TABLE room(room_key TEXT);
+             CREATE TABLE record_session(file_path TEXT);
+             CREATE TABLE credential(platform TEXT);",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO app_setting VALUES('media.root',?1)",
+            [media_dir.to_string_lossy()],
+        )
+        .unwrap();
+        drop(db);
+
+        clean_with_env(&install_dir, true, Some(&system_dir), None, None).unwrap();
+        assert!(!install_dir.join("cache").exists(), "cache 必须被清理");
+        assert!(!install_dir.join("logs").exists(), "logs 必须被清理");
+        assert!(!install_dir.join("webview").exists(), "webview 必须被清理");
+        assert!(
+            system_dir.join("hivecast.db").is_file(),
+            "无归属标记的旧系统档案绝不能被 --purge-data 误删"
+        );
+    }
+
+    #[test]
+    fn nonexistent_protected_path_still_protects_runtime_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let webview = root.path().join("webview");
+        let profile = webview.join("EBWebView");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(webview.join(WEBVIEW_MARKER), WEBVIEW_MARKER_CONTENT).unwrap();
+        fs::write(profile.join("State"), b"keep").unwrap();
+
+        // 尚未创建/已删除的受保护子路径（位于 EBWebView 内）仍须保护 EBWebView 不被整删。
+        let missing_clip = profile.join("archived/clip.mp4");
+        let protected = vec![normalize_compare_path(&missing_clip)];
+        clean_runtime(root.path(), Some(&protected)).unwrap();
+        assert!(profile.join("State").exists());
+    }
+
+    #[test]
+    fn purge_cleans_pending_merges_artifacts_and_preserves_foreign_files() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let pending = data.join("pending-merges");
+        fs::create_dir_all(&pending).unwrap();
+        let db = Connection::open(data.join("hivecast.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE app_setting(key TEXT,value TEXT);
+             CREATE TABLE room(room_key TEXT);
+             CREATE TABLE record_session(file_path TEXT);
+             CREATE TABLE credential(platform TEXT);",
+        )
+        .unwrap();
+        drop(db);
+        let lock_file = pending.join("abcdef0123456789.lock");
+        let json_file = pending.join("abcdef0123456789.json");
+        fs::write(&lock_file, b"").unwrap();
+        fs::write(&json_file, b"{}").unwrap();
+
+        // 普通卸载（purge=false）完整保留 pending-merges 与数据目录。
+        clean_with_env(root.path(), false, None, None, None).unwrap();
+        assert!(lock_file.exists() && json_file.exists());
+
+        // 彻底卸载（purge=true）安全清理白名单内 .lock/.json 并移除空的 data/pending-merges。
+        clean_with_env(root.path(), true, None, None, None).unwrap();
+        assert!(!pending.exists() && !data.exists());
+
+        // 若 pending-merges 内有用户外来文件，则仅清理白名单产物并保留外来文件。
+        fs::create_dir_all(&pending).unwrap();
+        let db2 = Connection::open(data.join("hivecast.db")).unwrap();
+        db2.execute_batch(
+            "CREATE TABLE app_setting(key TEXT,value TEXT);
+             CREATE TABLE room(room_key TEXT);
+             CREATE TABLE record_session(file_path TEXT);
+             CREATE TABLE credential(platform TEXT);",
+        )
+        .unwrap();
+        drop(db2);
+        fs::write(pending.join("deadbeef.lock"), b"").unwrap();
+        let foreign = pending.join("user-note.txt");
+        fs::write(&foreign, b"keep").unwrap();
+        clean_with_env(root.path(), true, None, None, None).unwrap();
+        assert!(!pending.join("deadbeef.lock").exists());
+        assert_eq!(fs::read(&foreign).unwrap(), b"keep");
     }
 }

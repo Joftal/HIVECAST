@@ -548,6 +548,16 @@ pub fn save(db: &Db, input: &Settings, cache: &Path) -> Result<Settings, AppErro
     if let Some(root) = crate::paths::portable_root() {
         validate_media_location(&path, &root)?;
     }
+    if matches!(
+        crate::paths::probe_writable(&path),
+        crate::paths::WriteProbe::Unavailable
+    ) {
+        let display = crate::paths::strip_windows_verbatim(&path);
+        return Err(AppError::User(format!(
+            "媒体目录不可写，请检查目录权限：{}",
+            display.display()
+        )));
+    }
     settings.media_root = crate::paths::strip_windows_verbatim(&path)
         .display()
         .to_string();
@@ -1223,5 +1233,57 @@ mod tests {
             );
         }
         assert!(validate_media_location(&dir.path().join("Recording"), dir.path()).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_rejects_unwritable_media_root() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("test.db")).unwrap();
+        let cache = dir.path().join("cache");
+        let ro = dir.path().join("readonly-media");
+        std::fs::create_dir_all(&ro).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let mut s = load(&db);
+        s.media_root = ro.display().to_string();
+        let err = save(&db, &s, &cache).unwrap_err();
+        let _ = std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755));
+        assert!(err.to_string().contains("媒体目录不可写"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn save_accepts_windows_readonly_attribute_media_root() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_READONLY,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("test.db")).unwrap();
+        let cache = dir.path().join("cache");
+        let videos = dir.path().join("VideosLike");
+        std::fs::create_dir_all(&videos).unwrap();
+        let wide: Vec<u16> = videos.as_os_str().encode_wide().chain(Some(0)).collect();
+        let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+        assert_ne!(attrs, u32::MAX);
+        assert_ne!(
+            unsafe { SetFileAttributesW(wide.as_ptr(), attrs | FILE_ATTRIBUTE_READONLY) },
+            0
+        );
+        let mut s = load(&db);
+        s.media_root = videos.display().to_string();
+        let res = save(&db, &s, &cache);
+        unsafe {
+            SetFileAttributesW(wide.as_ptr(), attrs);
+        }
+        assert!(
+            res.is_ok(),
+            "带只读属性的 Windows 标准文件夹应允许保存：{res:?}"
+        );
     }
 }

@@ -96,17 +96,17 @@ pub fn cached_free_bytes(path: &Path) -> Option<u64> {
     }
 }
 
-/// 目录现在能不能写：能建出来、是目录、不是只读挂载。
+/// 目录现在能不能写：能建出来、是目录且当前进程具备创建文件权限。
 ///
-/// 只做目录项操作，不写文件；外接盘拔掉时 `create_dir_all` 会直接失败。
+/// 不依赖 `Permissions::readonly()`：Windows 标准目录（Videos/Desktop/Downloads/Documents）
+/// 与带自定义图标的文件夹均带 `FILE_ATTRIBUTE_READONLY` 但实际完全可写，而真只读 NTFS ACL
+/// 或 Unix root 属主 0755 目录反而不会置位 `readonly()`。
+/// 若仅因磁盘已满（ENOSPC / ERROR_DISK_FULL）无法建探针文件，仍视为目录在线（由 `status` 判为 `Low`）。
 pub fn root_ready(path: &Path) -> bool {
-    if std::fs::create_dir_all(path).is_err() {
-        return false;
-    }
-    match std::fs::metadata(path) {
-        Ok(meta) => meta.is_dir() && !meta.permissions().readonly(),
-        Err(_) => false,
-    }
+    matches!(
+        crate::paths::probe_writable(path),
+        crate::paths::WriteProbe::Writable | crate::paths::WriteProbe::StorageFull
+    )
 }
 
 /// 带缓存的目录可用性：同一路径 5 秒内只判定一次。
@@ -262,5 +262,48 @@ mod tests {
         assert!(start_blocked_message(&lost).contains("录制目录不可用"));
         let _ = std::fs::remove_file(&blocker);
         clear_cache();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_readonly_attribute_directory_remains_ready() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_READONLY,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("VideosLike");
+        std::fs::create_dir_all(&target).unwrap();
+        let wide: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+        let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+        assert_ne!(attrs, u32::MAX);
+        assert_ne!(
+            unsafe { SetFileAttributesW(wide.as_ptr(), attrs | FILE_ATTRIBUTE_READONLY) },
+            0
+        );
+        let ready = root_ready(&target);
+        unsafe {
+            SetFileAttributesW(wide.as_ptr(), attrs);
+        }
+        assert!(
+            ready,
+            "带 FILE_ATTRIBUTE_READONLY 的 Windows 目录必须允许录制"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_non_writable_directory_is_not_ready() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("ro");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let ready = root_ready(&target);
+        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+        assert!(!ready, "不可写目录必须被 root_ready 拒绝");
     }
 }

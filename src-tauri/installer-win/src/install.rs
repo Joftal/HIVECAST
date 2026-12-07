@@ -136,7 +136,15 @@ pub fn validate_install_dir(raw: &str) -> Result<PathBuf, String> {
     if let Some(bad) = trimmed.chars().find(|c| c.is_control()) {
         return Err(format!("安装路径包含非法控制字符（U+{:04X}）", bad as u32));
     }
-    let path = PathBuf::from(&trimmed);
+    let path = if cfg!(windows)
+        || looks_like_windows_absolute(&trimmed)
+        || trimmed.starts_with(r"\\")
+        || trimmed.starts_with("//")
+    {
+        PathBuf::from(trimmed.replace('/', "\\").trim_end_matches('\\'))
+    } else {
+        PathBuf::from(trimmed.trim_end_matches('/'))
+    };
     if !path.is_absolute() && !looks_like_windows_absolute(&trimmed) {
         return Err("请选择完整的绝对路径".into());
     }
@@ -461,6 +469,14 @@ mod tests {
         assert_eq!(
             validate_install_dir(" \u{feff} \u{202a}C:\\Users\\alice\\HIVECAST\u{202c} ").unwrap(),
             PathBuf::from(r"C:\Users\alice\HIVECAST")
+        );
+        assert_eq!(
+            validate_install_dir("C:/Temp/HIVECAST/").unwrap(),
+            PathBuf::from(r"C:\Temp\HIVECAST")
+        );
+        assert_eq!(
+            validate_install_dir(r"D:\Apps\HIVECAST\\\").unwrap(),
+            PathBuf::from(r"D:\Apps\HIVECAST")
         );
         for bad in [
             "",

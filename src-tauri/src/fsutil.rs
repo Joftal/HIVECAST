@@ -183,19 +183,42 @@ mod tests {
         std::fs::write(staged.path(), b"exfat").unwrap();
         let raw = staged.into_temp_path();
         let dest = dir.join(format!("hivecast-exfat-{}.bin", uuid::Uuid::new_v4()));
-        let raw_error = raw.persist_noclobber(&dest).unwrap_err().error;
-        eprintln!("raw persist_noclobber: {raw_error:?}");
-        assert!(
-            noreplace_unsupported(&raw_error),
-            "该文件系统支持 RENAME_NOREPLACE，无需回退"
-        );
 
-        let staged = tempfile::Builder::new()
+        #[cfg(unix)]
+        {
+            let raw_error = raw.persist_noclobber(&dest).unwrap_err().error;
+            eprintln!("raw persist_noclobber: {raw_error:?}");
+            assert!(
+                noreplace_unsupported(&raw_error),
+                "该文件系统支持 RENAME_NOREPLACE，无需回退"
+            );
+
+            let staged = tempfile::Builder::new()
+                .prefix(".hivecast-exfat-")
+                .tempfile_in(&dir)
+                .unwrap();
+            std::fs::write(staged.path(), b"exfat").unwrap();
+            persist_noclobber(staged.into_temp_path(), &dest).unwrap();
+            assert_eq!(std::fs::read(&dest).unwrap(), b"exfat");
+        }
+
+        #[cfg(windows)]
+        {
+            // Windows ExFAT 原生支持无覆盖 MoveFileExW：首次发布成功。
+            raw.persist_noclobber(&dest).unwrap();
+            assert_eq!(std::fs::read(&dest).unwrap(), b"exfat");
+        }
+
+        // 双端均验证目标已存在时绝不覆盖且返回 AlreadyExists。
+        let second = tempfile::Builder::new()
             .prefix(".hivecast-exfat-")
             .tempfile_in(&dir)
             .unwrap();
-        std::fs::write(staged.path(), b"exfat").unwrap();
-        persist_noclobber(staged.into_temp_path(), &dest).unwrap();
+        std::fs::write(second.path(), b"overwrite").unwrap();
+        let err = persist_noclobber(second.into_temp_path(), &dest)
+            .unwrap_err()
+            .error;
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&dest).unwrap(), b"exfat");
         std::fs::remove_file(dest).unwrap();
     }

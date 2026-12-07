@@ -31,6 +31,23 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn system32_exe(rel: &str) -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("System32")
+        .join(rel)
+}
+
+fn powershell_exe() -> PathBuf {
+    system32_exe(r"WindowsPowerShell\v1.0\powershell.exe")
+}
+
+fn tasklist_exe() -> PathBuf {
+    system32_exe("tasklist.exe")
+}
+
 /// Apply Windows 11 rounded corners, Mica backdrop hint, and light/dark frame preference.
 /// Safely ignored on Windows 10 where newer DWM attributes return an error HRESULT.
 pub fn apply_window_material(hwnd: isize, dark: bool) {
@@ -189,7 +206,7 @@ pub fn prompt_webview2_download(zh: bool) {
 }
 
 pub fn is_app_running() -> bool {
-    let output = Command::new("tasklist")
+    let output = Command::new(tasklist_exe())
         .args(["/FI", "IMAGENAME eq HIVECAST.exe", "/NH"])
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
@@ -223,7 +240,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   [Console]::Out.Write($dlg.SelectedPath)
 }
 "#;
-    let output = Command::new("powershell.exe")
+    let output = Command::new(powershell_exe())
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -349,7 +366,7 @@ if ($env:HIVECAST_DESKTOP -eq '1') {
 }
 $paths = @($folders | ForEach-Object { Join-Path $_ 'HIVECAST.lnk' })
 "#;
-    let output = Command::new("powershell.exe")
+    let output = Command::new(powershell_exe())
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -398,9 +415,13 @@ pub fn remove_shortcuts(exe: &Path) -> Result<(), String> {
 $expected = [IO.Path]::GetFullPath($env:HIVECAST_EXE)
 foreach ($path in $paths) {
     if (Test-Path -LiteralPath $path -PathType Leaf) {
-        $target = [HivecastShellLink]::GetTarget($path)
-        if ($target -and [string]::Equals([IO.Path]::GetFullPath($target), $expected, [StringComparison]::OrdinalIgnoreCase)) {
-            Remove-Item -LiteralPath $path
+        try {
+            $target = [HivecastShellLink]::GetTarget($path)
+            if ($target -and [string]::Equals([IO.Path]::GetFullPath($target), $expected, [StringComparison]::OrdinalIgnoreCase)) {
+                Remove-Item -LiteralPath $path
+            }
+        } catch {
+            # 忽略损坏、不可读或非标准快捷方式，避免阻断整个卸载流程。
         }
     }
 }
@@ -538,7 +559,7 @@ for ($i = 0; $i -lt 20; $i++) {
     }
 }
 "#;
-    Command::new("powershell.exe")
+    Command::new(powershell_exe())
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .current_dir(std::env::temp_dir())
         .env("HIVECAST_PARENT", std::process::id().to_string())

@@ -88,6 +88,10 @@ fn build_html(boot: &BootState) -> String {
 }
 
 pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
+    if mode == GuiMode::Uninstall {
+        // GUI 卸载可能由资源管理器或系统设置以安装目录为 CWD 启动，先切到 %TEMP% 释放目录句柄。
+        let _ = env::set_current_dir(env::temp_dir());
+    }
     let zh = win_os::is_system_zh();
     if !win_os::is_webview2_installed() {
         win_os::prompt_webview2_download(zh);
