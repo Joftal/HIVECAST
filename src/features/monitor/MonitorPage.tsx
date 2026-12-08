@@ -484,7 +484,7 @@ function Thumb({
 }) {
   const [failedUrls, setFailedUrls] = useState<string[]>([]);
   const candidates = [room.coverUrl, room.avatarUrl].filter(
-    (u): u is string => typeof u === "string" && u.length > 0 && !failedUrls.includes(u),
+    (u): u is string => Boolean(u) && !failedUrls.includes(u),
   );
   const src = candidates[0] ?? null;
   const footer = room.isLive ? compactNumber(room.online ?? 0, locale) : lastAt ? recent(lastAt) : "";

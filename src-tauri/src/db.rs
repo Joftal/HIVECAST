@@ -6719,7 +6719,7 @@ mod tests {
         std::fs::create_dir_all(&old).unwrap();
         std::fs::create_dir_all(&new).unwrap();
         let db = Db::open(Path::new(":memory:")).expect("内存库");
-        db.set_setting("install.portable_root", &old.to_string_lossy())
+        db.set_setting(crate::settings::KEY_PORTABLE_ROOT, &old.to_string_lossy())
             .unwrap();
         db.set_setting(
             crate::settings::KEY_FFMPEG_PATH,
@@ -6736,8 +6736,8 @@ mod tests {
         );
 
         db.exec_batch_for_test(
-            "INSERT INTO room(id,platform,room_key,canonical_url,created_at,updated_at,last_session_id)
-             VALUES('r-sync','bilibili','100','https://live.bilibili.com/100',1,1,'s-sync');
+            "INSERT INTO room(id,platform,room_key,canonical_url,created_at,updated_at)
+             VALUES('r-sync','bilibili','100','https://live.bilibili.com/100',1,1);
              INSERT INTO record_session(id,room_id,started_at,status,duration_ms,file_size)
              VALUES('s-sync','r-sync',100,'finished',1000,100);",
         )
@@ -6745,17 +6745,16 @@ mod tests {
         db.update_session_duration("s-sync", 9_500).unwrap();
         db.update_session_post_file(
             "s-sync",
-            "/tmp/remuxed.mp4",
+            Path::new("/tmp/remuxed.mp4"),
             4096,
             None,
-            "remux",
-            "done",
-            false,
+            None,
+            None,
             None,
         )
         .unwrap();
         let room = db.get_room("r-sync").unwrap().unwrap();
-        assert_eq!(room.last_session_duration_ms, 9_500);
-        assert_eq!(room.last_session_file_size, 4096);
+        assert_eq!(room.last_session_duration_ms, Some(9_500));
+        assert_eq!(room.last_session_file_size, Some(4096));
     }
 }
