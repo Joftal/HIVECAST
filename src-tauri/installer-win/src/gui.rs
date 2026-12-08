@@ -19,7 +19,8 @@ use crate::win_os;
 use crate::{perform_install, perform_uninstall};
 
 const UI_HTML_TEMPLATE: &str = include_str!("ui.html");
-const APP_ICON_PNG: &[u8] = include_bytes!("../../icons/128x128.png");
+const APP_ICON_PNG: &[u8] =
+    include_bytes!("../../../assets/icons/app_icon/png/omnirec-app-icon-128x128.png");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuiMode {

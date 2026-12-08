@@ -302,14 +302,6 @@ pub fn run() {
                 exit_startup(&handle, 1, &format!("{context}: {err}"));
             });
 
-            #[cfg(target_os = "windows")]
-            {
-                let theme = window.theme().unwrap_or(tauri::Theme::Light);
-                crate::tray::sync_window_icon(&window, theme);
-                // 托盘在窗口创建前已初始化，建窗后按真实系统明暗主题同步托盘图标。
-                crate::tray::refresh(&handle);
-            }
-
             let window_tracker = Arc::new(crate::window_state::WindowStateTracker::default());
             app.manage(Arc::clone(&window_tracker));
             {
@@ -330,11 +322,6 @@ pub fn run() {
                 | tauri::WindowEvent::Moved(_)
                 | tauri::WindowEvent::ScaleFactorChanged { .. } => {
                     crate::window_state::schedule_save(target.app_handle());
-                }
-                #[cfg(target_os = "windows")]
-                tauri::WindowEvent::ThemeChanged(theme) => {
-                    crate::tray::sync_window_icon(&target, *theme);
-                    crate::tray::refresh(target.app_handle());
                 }
                 _ => {}
             });

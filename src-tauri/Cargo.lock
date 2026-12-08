@@ -1855,6 +1855,7 @@ dependencies = [
  "futures-util",
  "gif",
  "hivecast-ipc",
+ "ico",
  "image",
  "jiff 1.0.2",
  "libc",

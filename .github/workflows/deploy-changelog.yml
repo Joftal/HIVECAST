@@ -9,8 +9,8 @@ on:
     branches: [main]
     paths:
       - scripts/ci/generate-changelog-site.mjs
-      - src/assets/app-icon.png
-      - src-tauri/icons/128x128.png
+      - assets/icons/app_icon/png/omnirec-app-icon-256x256.png
+      - assets/icons/web_favicon/**
       - .github/workflows/deploy-changelog.yml
 
 permissions:

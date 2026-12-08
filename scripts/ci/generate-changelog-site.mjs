@@ -9,7 +9,7 @@
  *   node scripts/ci/generate-changelog-site.mjs --input fixtures.json --out dist-site
  */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const REPO = process.env.GITHUB_REPOSITORY || "Joftal/HIVECAST";
@@ -204,7 +204,10 @@ function renderHtml(feed) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>HIVECAST Changelog · 更新日志</title>
 <meta name="description" content="HIVECAST 多平台直播录制与弹幕同步桌面端更新日志与版本发布记录" />
-<link rel="icon" type="image/png" href="./icon.png" />
+<link rel="icon" href="./favicon.ico" sizes="any" />
+<link rel="icon" type="image/png" href="./favicon-16x16.png" sizes="16x16" />
+<link rel="icon" type="image/png" href="./favicon-32x32.png" sizes="32x32" />
+<link rel="apple-touch-icon" href="./apple-touch-icon.png" sizes="180x180" />
 <style>
   :root {
     --c-canvas: #f4f6fa;
@@ -1466,13 +1469,10 @@ async function main() {
   };
 
   mkdirSync(outDir, { recursive: true });
-  const iconCandidates = [
-    resolve("src/assets/app-icon.png"),
-    resolve("src-tauri/icons/128x128.png"),
-  ];
-  const iconSrc = iconCandidates.find((p) => existsSync(p));
-  if (iconSrc) {
-    copyFileSync(iconSrc, join(outDir, "icon.png"));
+  const appIcon = resolve("assets/icons/app_icon/png/omnirec-app-icon-256x256.png");
+  copyFileSync(appIcon, join(outDir, "icon.png"));
+  for (const name of ["favicon.ico", "favicon-16x16.png", "favicon-32x32.png", "apple-touch-icon.png"]) {
+    copyFileSync(resolve("assets/icons/web_favicon", name), join(outDir, name));
   }
 
   writeFileSync(join(outDir, "changelog.json"), JSON.stringify(changelogFeed, null, 2) + "\n");

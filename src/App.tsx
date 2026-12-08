@@ -15,7 +15,8 @@ import WatchSkeleton from "./features/watch/WatchSkeleton";
 import { detectSystemLanguage, setLanguage, setLanguagePreference, type Language } from "./i18n";
 import { formatAppNotice, isAppNoticeAllowed } from "./lib/appNoticeFormat";
 import { qualityText } from "./lib/platformText";
-import appMark from "./assets/app-mark.png";
+import appMark from "../assets/icons/app_icon/png/omnirec-app-icon-24x24.png";
+import appMark2x from "../assets/icons/app_icon/png/omnirec-app-icon-48x48.png";
 import CloseDialog from "./features/close/CloseDialog";
 import {
   activeTasks,
@@ -425,6 +426,7 @@ export default function App() {
         <div data-tauri-drag-region className="flex items-center gap-2 pr-2">
           <img
             src={appMark}
+            srcSet={`${appMark2x} 2x`}
             alt=""
             width={24}
             height={24}

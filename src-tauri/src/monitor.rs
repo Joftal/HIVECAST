@@ -26,6 +26,7 @@ use crate::disk;
 use crate::platform::{PlatformError, RoomInfo, RoomRef};
 use crate::recorder::Recorder;
 use crate::settings;
+use crate::tray::{TrayAppearance, TrayStatus};
 
 /// 连续限流时的最大退避倍数（相对基础间隔）。
 const BACKOFF_MAX_SHIFT: u32 = 5;
@@ -163,6 +164,7 @@ pub fn spawn(
         // 启动后先等 2 秒，避免和窗口首帧抢资源。
         tokio::time::sleep(Duration::from_secs(2)).await;
         let mut schedule: HashMap<String, Schedule> = HashMap::new();
+        let mut tray_appearance = None;
         let (tx, mut rx) = mpsc::unbounded_channel::<(String, Outcome)>();
         let mut settings = settings::load(&db);
         let mut settings_at = Instant::now();
@@ -202,6 +204,11 @@ pub fn spawn(
                 base_secs,
             );
             snapshot_statuses(&schedule, &statuses);
+            let tray_status = TrayStatus::from_activity(
+                recorder.active_count() > 0,
+                base_secs > 0 && !schedule.is_empty(),
+            );
+            TrayAppearance::current(tray_status).sync(&app, &mut tray_appearance);
             tokio::time::sleep(TICK).await;
         }
     });

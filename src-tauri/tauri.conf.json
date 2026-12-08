@@ -27,11 +27,17 @@
     "shortDescription": "多平台直播录制与分屏观看",
     "longDescription": "HIVECAST 是一套桌面端直播工具：同时录制哔哩哔哩、斗鱼、虎牙、抖音的直播间，支持四路分屏观看、弹幕记录、录制文件管理与任务追踪。",
     "icon": [
-      "icons/32x32.png",
-      "icons/128x128.png",
-      "icons/128x128@2x.png",
-      "icons/icon.icns",
-      "icons/icon.ico"
+      "../assets/icons/app_icon/png/omnirec-app-icon-32x32.png",
+      "../assets/icons/app_icon/png/omnirec-app-icon-16x16.png",
+      "../assets/icons/app_icon/png/omnirec-app-icon-24x24.png",
+      "../assets/icons/app_icon/png/omnirec-app-icon-48x48.png",
+      "../assets/icons/app_icon/png/omnirec-app-icon-64x64.png",
+      "../assets/icons/app_icon/png/omnirec-app-icon-128x128.png",
+      "../assets/icons/app_icon/png/omnirec-app-icon-256x256.png",
+      "../assets/icons/app_icon/png/omnirec-app-icon-512x512.png",
+      "../assets/icons/app_icon/png/omnirec-app-icon-1024x1024.png",
+      "../assets/icons/app_icon/macos/OmniRec.icns",
+      "../assets/icons/app_icon/windows/omnirec.ico"
     ],
     "macOS": {
       "minimumSystemVersion": "11.0"

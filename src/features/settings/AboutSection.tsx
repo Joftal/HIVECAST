@@ -16,7 +16,8 @@ import {
   Loader2,
   RefreshCw,
 } from "lucide-react";
-import appIcon from "../../assets/app-icon.png";
+import appIcon from "../../../assets/icons/app_icon/png/omnirec-app-icon-48x48.png";
+import appIconLarge from "../../../assets/icons/app_icon/png/omnirec-app-icon-64x64.png";
 import { cx } from "../../components/ui/Controls";
 import {
   appCheckUpdate,
@@ -359,6 +360,8 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
             <div className="flex items-center gap-2.5">
               <img
                 src={appIcon}
+                srcSet={`${appIcon} 48w, ${appIconLarge} 64w`}
+                sizes="44px"
                 alt="HIVECAST"
                 width={44}
                 height={44}
