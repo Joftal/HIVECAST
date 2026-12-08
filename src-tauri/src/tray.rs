@@ -53,6 +53,8 @@ impl TrayAppearance {
         // 下一个同步周期即可用上新配色。
         #[cfg(target_os = "macos")]
         macos::refresh_async(app);
+        #[cfg(not(target_os = "macos"))]
+        let _ = app;
         Self {
             status,
             #[cfg(windows)]
