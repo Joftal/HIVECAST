@@ -171,7 +171,7 @@ SELECTED_FRAME=32x32
 
 ### 4.6 安装、升级、卸载全流程补测
 
-使用 `OmniRec-v0.1.0` / `0.1.1` 两个自包含 setup，安装在 `C:\Temp\omnirec-install-qa\app`，全程未使用真实账号与录像。
+使用 `OmniRec-v0.1.0` / `0.1.1` 两个自包含 setup，安装在 `C:\Temp\omnirec-install-qa\app`，全程未使用真实账号与录像。安装/升级/卸载用 `--silent` 走与 GUI 相同的安装核心路径；GUI 首页截图见 §4.1。安装时使用 `--no-shortcut`，未改桌面快捷方式。
 
 | 阶段 | 命令 | 结果 |
 | --- | --- | --- |
