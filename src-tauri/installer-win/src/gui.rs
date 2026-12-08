@@ -159,7 +159,7 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
         let max_w = (mon_size.width as f64 / scale - 32.0).max(400.0);
         let max_h = (mon_size.height as f64 / scale - 48.0).max(440.0);
         let logical = LogicalSize::new(500.0_f64.min(max_w), 660.0_f64.min(max_h));
-        let _ = window.request_inner_size(logical);
+        window.set_inner_size(logical);
         let physical = logical.to_physical::<i32>(scale);
         let x = mon_pos.x + (mon_size.width as i32 - physical.width) / 2;
         let y = mon_pos.y + (mon_size.height as i32 - physical.height) / 2;
