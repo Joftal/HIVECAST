@@ -36,6 +36,7 @@
     --ctrl-hover: rgba(15, 23, 42, 0.06);
     --icon-ring: rgba(255, 255, 255, 0.88);
     --icon-shadow: rgba(37, 99, 235, 0.16);
+    --banner-opacity: 0.095;
   }
 
   html.dark {
@@ -69,6 +70,7 @@
     --ctrl-hover: rgba(255, 255, 255, 0.10);
     --icon-ring: rgba(255, 255, 255, 0.18);
     --icon-shadow: rgba(0, 0, 0, 0.42);
+    --banner-opacity: 0.145;
   }
 
   * {
@@ -104,10 +106,25 @@
       linear-gradient(160deg, var(--bg-a), var(--bg-b));
   }
 
+  .shell::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background-image: var(--banner-image);
+    background-size: cover;
+    background-position: center 36%;
+    opacity: var(--banner-opacity);
+    filter: blur(26px) saturate(1.12);
+    transform: scale(1.1);
+  }
+
   .shell::before {
     content: "";
     position: absolute;
     inset: 0;
+    z-index: 1;
     pointer-events: none;
     background: linear-gradient(180deg, rgba(255, 255, 255, 0.44) 0%, rgba(255, 255, 255, 0) 26%);
     opacity: 0.7;
@@ -198,7 +215,7 @@
     flex: 1;
     display: flex;
     flex-direction: column;
-    padding: 6px 26px 22px;
+    padding: 4px 30px 22px;
     overflow: hidden;
   }
 
@@ -207,35 +224,39 @@
     flex-direction: column;
     align-items: center;
     text-align: center;
-    margin-top: 8px;
+    margin-top: 0;
   }
 
-  .app-logo {
-    width: 84px;
-    height: 84px;
+  .brand-logo {
+    width: clamp(120px, 27vh, 184px);
+    height: clamp(120px, 27vh, 184px);
     display: block;
     object-fit: contain;
-    filter: drop-shadow(0 12px 22px var(--icon-shadow));
+    filter: drop-shadow(0 18px 30px var(--icon-shadow));
     -webkit-user-drag: none;
   }
 
+  html.dark .brand-logo {
+    filter: drop-shadow(0 18px 34px rgba(0, 0, 0, 0.55)) drop-shadow(0 0 20px rgba(96, 165, 250, 0.16));
+  }
+
   h1 {
-    margin-top: 14px;
-    font-size: 24px;
+    margin-top: 8px;
+    font-size: 22px;
     font-weight: 700;
     letter-spacing: -0.02em;
     color: var(--text);
   }
 
   .subtitle {
-    margin-top: 5px;
-    font-size: 13px;
+    margin-top: 4px;
+    font-size: 12.5px;
     color: var(--text-2);
     line-height: 1.45;
   }
 
   .pill-row {
-    margin-top: 12px;
+    margin-top: 10px;
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
@@ -289,8 +310,15 @@
     display: none;
     flex-direction: column;
     flex: 1;
-    margin-top: 18px;
+    margin-top: 14px;
     min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .view::-webkit-scrollbar {
+    width: 0;
+    height: 0;
   }
 
   .view.active {
@@ -667,7 +695,7 @@
 </style>
 </head>
 <body>
-<div class="shell">
+<div class="shell" style="--banner-image: url('__BANNER_DATA_URI__')">
   <div class="topbar">
     <div class="drag-area" id="dragArea">
       <span class="brand-label">OmniRec</span>
@@ -687,8 +715,8 @@
 
   <div class="main">
     <div class="hero">
-      <img class="app-logo" src="__ICON_DATA_URI__" alt="OmniRec" />
-      <h1 id="heroTitle">OmniRec</h1>
+      <img class="brand-logo" src="__LOGO_DATA_URI__" alt="OmniRec" />
+      <h1 id="heroTitle">安装 OmniRec</h1>
       <div class="subtitle" id="heroSub">多平台直播录制与弹幕同步桌面端</div>
       <div class="pill-row" id="pillRow"></div>
     </div>
@@ -784,6 +812,9 @@ const BOOT = __BOOT_JSON__;
 
 const I18N = {
   zh: {
+    titleInstall: "安装 OmniRec",
+    titleUpgrade: "升级 OmniRec",
+    titleUninstall: "卸载 OmniRec",
     subtitleInstall: "多平台直播录制与弹幕同步桌面端",
     subtitleUninstall: "卸载桌面客户端（保留录像与配置）",
     subtitleUninstallPurge: "卸载桌面客户端并清理本安装的配置",
@@ -823,6 +854,9 @@ const I18N = {
     progUninst: "正在移除程序与快捷方式..."
   },
   en: {
+    titleInstall: "Install OmniRec",
+    titleUpgrade: "Upgrade OmniRec",
+    titleUninstall: "Uninstall OmniRec",
     subtitleInstall: "Multi-platform live recording & danmaku studio",
     subtitleUninstall: "Uninstall desktop app (recordings & settings kept)",
     subtitleUninstallPurge: "Uninstall desktop app and remove its profile",
@@ -904,6 +938,8 @@ function applyTheme() {
 
 function renderTexts() {
   const uninstall = state.mode === "uninstall";
+  document.getElementById("heroTitle").textContent =
+    t(uninstall ? "titleUninstall" : state.existing ? "titleUpgrade" : "titleInstall");
   document.getElementById("doneTitle").textContent = t(uninstall ? "doneUninstallTitle" : state.existing ? "doneUpgradeTitle" : "doneInstallTitle");
   document.getElementById("doneDesc").textContent = uninstall ? t(state.purged ? "doneUninstallPurgedDesc" : "doneUninstallDesc") : state.installDir;
   if (state.readyErrorKey) {

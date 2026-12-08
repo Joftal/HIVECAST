@@ -16,8 +16,7 @@ import {
   Loader2,
   RefreshCw,
 } from "lucide-react";
-import appIcon from "../../../assets/icons/app_icon/png/omnirec-app-icon-48x48.png";
-import appIconLarge from "../../../assets/icons/app_icon/png/omnirec-app-icon-64x64.png";
+import brandLogo from "../../../assets/icons/brand/omnirec-logo-full-512.png";
 import { cx } from "../../components/ui/Controls";
 import {
   appCheckUpdate,
@@ -355,31 +354,39 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
               "radial-gradient(280px 200px at 92% 0%, color-mix(in oklab, var(--c-accent) 14%, transparent), transparent 70%), radial-gradient(240px 180px at 26% 100%, color-mix(in oklab, var(--c-rec) 10%, transparent), transparent 72%)",
           }}
         />
-        <div className="relative z-10 flex items-center justify-between gap-5 px-6 pb-5 pt-5">
+        <div className="relative z-10 flex items-start justify-between gap-5 px-6 pb-5 pt-5">
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2.5">
-              <img
-                src={appIcon}
-                srcSet={`${appIcon} 48w, ${appIconLarge} 64w`}
-                sizes="44px"
-                alt="OmniRec"
-                width={44}
-                height={44}
-                draggable={false}
-                className="h-11 w-11 shrink-0 select-none rounded-[11px] shadow-[0_6px_16px_-6px_rgba(47,107,255,0.35)]"
-              />
-              <span className="text-[20px] font-bold tracking-[-0.02em] text-ink">OmniRec</span>
-              <span className="rounded-full border border-accent-line bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-text">
-                {t("settings.aboutOssBadge")}
-              </span>
+            <div className="flex items-start gap-3.5">
+              <div className="relative shrink-0">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-1 rounded-full bg-accent/20 blur-2xl"
+                />
+                <img
+                  src={brandLogo}
+                  alt="OmniRec"
+                  width={112}
+                  height={112}
+                  draggable={false}
+                  className="relative h-[88px] w-[88px] select-none object-contain drop-shadow-[0_12px_24px_rgba(37,99,235,0.24)] sm:h-[112px] sm:w-[112px]"
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[20px] font-bold tracking-[-0.02em] text-ink">OmniRec</span>
+                  <span className="rounded-full border border-accent-line bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-text">
+                    {t("settings.aboutOssBadge")}
+                  </span>
+                </div>
+                <h2 className="mt-3 text-[21px] font-bold leading-snug tracking-[-0.02em] text-ink">
+                  <span className="text-accent">{t("settings.aboutSloganHighlight")}</span>
+                  {t("settings.aboutSloganRest")}
+                </h2>
+                <p className="mt-2 max-w-[420px] text-[12.5px] leading-relaxed text-muted">
+                  {t("settings.aboutHeroDesc")}
+                </p>
+              </div>
             </div>
-            <h2 className="mt-3 text-[21px] font-bold leading-snug tracking-[-0.02em] text-ink">
-              <span className="text-accent">{t("settings.aboutSloganHighlight")}</span>
-              {t("settings.aboutSloganRest")}
-            </h2>
-            <p className="mt-2 max-w-[420px] text-[12.5px] leading-relaxed text-muted">
-              {t("settings.aboutHeroDesc")}
-            </p>
           </div>
 
           {/* Decorative Live Studio Card */}

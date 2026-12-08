@@ -19,8 +19,9 @@ use crate::win_os;
 use crate::{perform_install, perform_uninstall};
 
 const UI_HTML_TEMPLATE: &str = include_str!("ui.html");
-const APP_ICON_PNG: &[u8] =
-    include_bytes!("../../../assets/icons/app_icon/png/omnirec-app-icon-128x128.png");
+const BRAND_LOGO_PNG: &[u8] =
+    include_bytes!("../../../assets/icons/brand/omnirec-logo-full-512.png");
+const BANNER_JPEG: &[u8] = include_bytes!("../assets/banner-1600.jpg");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuiMode {
@@ -86,12 +87,14 @@ enum AppEvent {
 }
 
 fn build_html(boot: &BootState) -> String {
-    let icon_uri = format!("data:image/png;base64,{}", BASE64.encode(APP_ICON_PNG));
+    let logo_uri = format!("data:image/png;base64,{}", BASE64.encode(BRAND_LOGO_PNG));
+    let banner_uri = format!("data:image/jpeg;base64,{}", BASE64.encode(BANNER_JPEG));
     let boot_json = serde_json::to_string(boot)
         .unwrap_or_else(|_| "{}".to_string())
         .replace("</", "<\\/");
     UI_HTML_TEMPLATE
-        .replace("__ICON_DATA_URI__", &icon_uri)
+        .replace("__LOGO_DATA_URI__", &logo_uri)
+        .replace("__BANNER_DATA_URI__", &banner_uri)
         .replace("__BOOT_JSON__", &boot_json)
 }
 
@@ -139,7 +142,7 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
             GuiMode::Install => "OmniRec Setup",
             GuiMode::Uninstall => "OmniRec Uninstall",
         })
-        .with_inner_size(LogicalSize::new(432.0, 520.0))
+        .with_inner_size(LogicalSize::new(500.0, 660.0))
         .with_decorations(false)
         .with_resizable(false)
         .with_undecorated_shadow(true)
@@ -147,13 +150,19 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
         .build(&event_loop)
         .map_err(|e| format!("无法创建安装窗口：{e}"))?;
 
-    // Center on primary monitor.
+    // Center on primary monitor and shrink the logical window on high-DPI screens
+    // so the bottom action buttons never fall below the work area.
     if let Some(monitor) = window.primary_monitor() {
         let mon_pos = monitor.position();
         let mon_size = monitor.size();
-        let win_size = window.inner_size();
-        let x = mon_pos.x + (mon_size.width as i32 - win_size.width as i32) / 2;
-        let y = mon_pos.y + (mon_size.height as i32 - win_size.height as i32) / 2;
+        let scale = monitor.scale_factor();
+        let max_w = (mon_size.width as f64 / scale - 32.0).max(400.0);
+        let max_h = (mon_size.height as f64 / scale - 48.0).max(440.0);
+        let logical = LogicalSize::new(500.0_f64.min(max_w), 660.0_f64.min(max_h));
+        let _ = window.request_inner_size(logical);
+        let physical = logical.to_physical::<i32>(scale);
+        let x = mon_pos.x + (mon_size.width as i32 - physical.width) / 2;
+        let y = mon_pos.y + (mon_size.height as i32 - physical.height) / 2;
         window.set_outer_position(PhysicalPosition::new(x.max(0), y.max(0)));
     }
 
