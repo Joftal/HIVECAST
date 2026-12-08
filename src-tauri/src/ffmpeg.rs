@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
-use hivecast_ipc::FfmpegStatus;
+use omnirec_ipc::FfmpegStatus;
 
 /// 用户在设置里显式指定的 ffmpeg。启动时先于后处理恢复写入，
 /// 保存设置时也会立刻更新，所有既有调用点无需感知。
@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn probe_falls_back_to_a_later_candidate() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("hivecast-probe-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-probe-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let probe = dir.join("ffprobe");
         std::fs::write(&probe, "#!/bin/sh\nexit 0\n").unwrap();

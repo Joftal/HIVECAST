@@ -293,7 +293,7 @@ export const useDanmakuPrefs = create<Store>()(
       },
     }),
     {
-      name: "hivecast.danmaku",
+      name: "omnirec.danmaku",
       // 只持久化全局默认；会话 override 和 ready 不落盘。
       partialize: (state) => ({ global: state.global }),
       // 旧版本直接持久化了 opacity/fontScale 等字段；这里兼容读取并迁移到 global。

@@ -57,7 +57,7 @@ jobs:
             Authorization: `Bearer ${process.env.GH_TOKEN}`,
             Accept: "application/vnd.github+json",
             "Content-Type": "application/json",
-            "User-Agent": "HIVECAST-Label-Sync",
+            "User-Agent": "OmniRec-Label-Sync",
           };
 
           (async () => {

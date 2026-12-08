@@ -136,8 +136,8 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
 
     let window = WindowBuilder::new()
         .with_title(match mode {
-            GuiMode::Install => "HIVECAST Setup",
-            GuiMode::Uninstall => "HIVECAST Uninstall",
+            GuiMode::Install => "OmniRec Setup",
+            GuiMode::Uninstall => "OmniRec Uninstall",
         })
         .with_inner_size(LogicalSize::new(432.0, 520.0))
         .with_decorations(false)
@@ -160,7 +160,7 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
     win_os::apply_window_material(window.hwnd(), dark);
 
     // Keep WebView2 user data inside %TEMP% per-process so exit cleanup can remove it cleanly.
-    let wv2_dir = env::temp_dir().join(format!("hivecast-installer-wv2-{}", std::process::id()));
+    let wv2_dir = env::temp_dir().join(format!("omnirec-installer-wv2-{}", std::process::id()));
     let mut web_context = Some(WebContext::new(Some(wv2_dir.clone())));
     let ipc_proxy = proxy.clone();
     let mut webview = Some(
@@ -323,9 +323,9 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
                         }
                         let Some(exe) = trusted_exe.as_ref().filter(|p| p.is_file()) else {
                             let msg = if current_zh {
-                                "找不到已安装的 HIVECAST.exe，无法启动。"
+                                "找不到已安装的 omnirec.exe，无法启动。"
                             } else {
-                                "Cannot find the installed HIVECAST.exe to launch."
+                                "Cannot find the installed omnirec.exe to launch."
                             };
                             let _ = proxy.send_event(AppEvent::EmitJs(
                                 serde_json::json!({ "type": "error", "message": msg }),
@@ -334,9 +334,9 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
                         };
                         if let Err(err) = win_os::launch_app(exe) {
                             let msg = if current_zh {
-                                format!("启动 HIVECAST 失败：{err}")
+                                format!("启动 OmniRec 失败：{err}")
                             } else {
-                                format!("Failed to launch HIVECAST: {err}")
+                                format!("Failed to launch OmniRec: {err}")
                             };
                             let _ = proxy.send_event(AppEvent::EmitJs(
                                 serde_json::json!({ "type": "error", "message": msg }),
@@ -395,7 +395,7 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
 /// 在英文界面下将安装器后端常见中文提示转为英文，避免中英混杂。
 fn localize_error_en(msg: &str) -> String {
     if msg.contains("正在运行") {
-        return "HIVECAST is currently running. Please close it first and try again.".into();
+        return "OmniRec is currently running. Please close it first and try again.".into();
     }
     if msg.contains("不能为空") {
         return "Install folder cannot be empty.".into();
@@ -407,7 +407,7 @@ fn localize_error_en(msg: &str) -> String {
         return "Cannot install into a drive root or Windows system directory.".into();
     }
     if msg.contains("其他程序") || msg.contains("非空") {
-        return "The chosen folder is not empty and does not belong to HIVECAST. Choose an empty folder or a subfolder.".into();
+        return "The chosen folder is not empty and does not belong to OmniRec. Choose an empty folder or a subfolder.".into();
     }
     if msg.contains("权限") || msg.contains("拒绝访问") {
         return format!("Permission denied: {msg}");

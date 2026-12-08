@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const UNINSTALL_REG_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\HIVECAST";
+const UNINSTALL_REG_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\omnirec";
 const WEBVIEW2_DOWNLOAD_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -110,7 +110,7 @@ pub fn has_description(path: &Path, expected: &str) -> bool {
         let code = value.cast::<u16>().add(1).read_unaligned();
         ["ProductName", "FileDescription"]
             .into_iter()
-            .zip(["HIVECAST", expected])
+            .zip(["OmniRec", expected])
             .all(|(key, wanted)| {
                 let key = to_wide(&format!(r"\StringFileInfo\{lang:04x}{code:04x}\{key}"));
                 VerQueryValueW(ptr, key.as_ptr(), &mut value, &mut size) != 0
@@ -130,7 +130,7 @@ pub fn show_package_error(message: &str) {
         MessageBoxW(
             std::ptr::null_mut(),
             to_wide(message).as_ptr(),
-            to_wide("HIVECAST Setup").as_ptr(),
+            to_wide("OmniRec Setup").as_ptr(),
             windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
         );
     }
@@ -171,12 +171,12 @@ pub fn prompt_webview2_download(zh: bool) {
     let (title, body) = if zh {
         (
             "需要 Microsoft Edge WebView2",
-            "HIVECAST 与安装程序需要 Microsoft Edge WebView2 Runtime。\n\n是否现在打开官方下载页面安装？安装完成后请重新运行本安装器。",
+            "OmniRec 与安装程序需要 Microsoft Edge WebView2 Runtime。\n\n是否现在打开官方下载页面安装？安装完成后请重新运行本安装器。",
         )
     } else {
         (
             "Microsoft Edge WebView2 Required",
-            "HIVECAST and its installer require Microsoft Edge WebView2 Runtime.\n\nOpen Microsoft's official download page now? Re-run this installer after installing WebView2.",
+            "OmniRec and its installer require Microsoft Edge WebView2 Runtime.\n\nOpen Microsoft's official download page now? Re-run this installer after installing WebView2.",
         )
     };
     let title_w = to_wide(title);
@@ -207,14 +207,14 @@ pub fn prompt_webview2_download(zh: bool) {
 
 pub fn is_app_running() -> bool {
     let output = Command::new(tasklist_exe())
-        .args(["/FI", "IMAGENAME eq HIVECAST.exe", "/NH"])
+        .args(["/FI", "IMAGENAME eq omnirec.exe", "/NH"])
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .output();
     match output {
         Ok(out) => String::from_utf8_lossy(&out.stdout)
             .to_ascii_lowercase()
-            .contains("hivecast.exe"),
+            .contains("omnirec.exe"),
         Err(_) => false,
     }
 }
@@ -222,17 +222,17 @@ pub fn is_app_running() -> bool {
 /// Show native folder picker dialog via STA PowerShell (initial directory passed via env var).
 pub fn pick_folder(initial: &Path, zh: bool) -> Option<PathBuf> {
     let description = if zh {
-        "选择 HIVECAST 安装目录"
+        "选择 OmniRec 安装目录"
     } else {
-        "Choose HIVECAST install folder"
+        "Choose OmniRec install folder"
     };
     let script = r#"
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 Add-Type -AssemblyName System.Windows.Forms
 $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-$dlg.Description = $env:HIVECAST_BROWSE_TITLE
+$dlg.Description = $env:OMNIREC_BROWSE_TITLE
 $dlg.ShowNewFolderButton = $true
-$init = $env:HIVECAST_INIT_DIR
+$init = $env:OMNIREC_INIT_DIR
 while ($init -and -not (Test-Path -LiteralPath $init)) {
   $parent = Split-Path -Path $init -Parent
   if ($parent -eq $init) { break }
@@ -255,8 +255,8 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
             "-Command",
             script,
         ])
-        .env("HIVECAST_INIT_DIR", initial)
-        .env("HIVECAST_BROWSE_TITLE", description)
+        .env("OMNIREC_INIT_DIR", initial)
+        .env("OMNIREC_BROWSE_TITLE", description)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .output()
@@ -273,7 +273,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 }
 
 pub fn operation_lock() -> Result<OwnedHandle, String> {
-    let name = to_wide(r"Local\HIVECAST-Install-Uninstall");
+    let name = to_wide(r"Local\OMNIREC-Install-Uninstall");
     unsafe {
         let raw =
             windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr());
@@ -307,7 +307,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 
-public static class HivecastShellLink {
+public static class OmniRecShellLink {
     [ComImport]
     [Guid("00021401-0000-0000-C000-000000000046")]
     private class ShellLink {}
@@ -366,11 +366,11 @@ public static class HivecastShellLink {
 }
 '@
 $folders = @(Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs')
-if ($env:HIVECAST_DESKTOP -eq '1') {
+if ($env:OMNIREC_DESKTOP -eq '1') {
     $desk = [Environment]::GetFolderPath('DesktopDirectory')
     if ($desk) { $folders += $desk }
 }
-$paths = @($folders | ForEach-Object { Join-Path $_ 'HIVECAST.lnk' })
+$paths = @($folders | ForEach-Object { Join-Path $_ 'OmniRec.lnk' })
 "#;
     let output = Command::new(powershell_exe())
         .args([
@@ -380,9 +380,9 @@ $paths = @($folders | ForEach-Object { Join-Path $_ 'HIVECAST.lnk' })
             "-Command",
             &format!("{common}\n{script}"),
         ])
-        .env("HIVECAST_STAGED_LINK", staged)
-        .env("HIVECAST_EXE", exe)
-        .env("HIVECAST_DESKTOP", if desktop { "1" } else { "0" })
+        .env("OMNIREC_STAGED_LINK", staged)
+        .env("OMNIREC_EXE", exe)
+        .env("OMNIREC_DESKTOP", if desktop { "1" } else { "0" })
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .output()
@@ -398,13 +398,13 @@ $paths = @($folders | ForEach-Object { Join-Path $_ 'HIVECAST.lnk' })
 
 pub fn stage_shortcut(exe: &Path, desktop: bool, staging: &Path) -> Result<Vec<PathBuf>, String> {
     // IShellLinkW + IPersistFile saves a full-Unicode .lnk without WScript.Shell's ANSI codepage limits.
-    let staged = staging.join("HIVECAST.lnk");
+    let staged = staging.join("OmniRec.lnk");
     let script = r#"
-[HivecastShellLink]::Create(
-    $env:HIVECAST_STAGED_LINK,
-    $env:HIVECAST_EXE,
-    [IO.Path]::GetDirectoryName($env:HIVECAST_EXE),
-    'HIVECAST Live Recording Studio'
+[OmniRecShellLink]::Create(
+    $env:OMNIREC_STAGED_LINK,
+    $env:OMNIREC_EXE,
+    [IO.Path]::GetDirectoryName($env:OMNIREC_EXE),
+    'OmniRec Live Recording Studio'
 )
 ConvertTo-Json -Compress -InputObject $paths
 "#;
@@ -418,11 +418,11 @@ pub fn remove_shortcuts(exe: &Path) -> Result<(), String> {
         true,
         Path::new(""),
         r#"
-$expected = [IO.Path]::GetFullPath($env:HIVECAST_EXE)
+$expected = [IO.Path]::GetFullPath($env:OMNIREC_EXE)
 foreach ($path in $paths) {
     if (Test-Path -LiteralPath $path -PathType Leaf) {
         try {
-            $target = [HivecastShellLink]::GetTarget($path)
+            $target = [OmniRecShellLink]::GetTarget($path)
             if ($target -and [string]::Equals([IO.Path]::GetFullPath($target), $expected, [StringComparison]::OrdinalIgnoreCase)) {
                 Remove-Item -LiteralPath $path
             }
@@ -487,9 +487,9 @@ pub fn write_uninstall_registry(
     let icon_val = format!("{},0", exe_path.display());
 
     let res = (|| -> Result<(), String> {
-        set_reg_sz(hkey, "DisplayName", "HIVECAST")?;
+        set_reg_sz(hkey, "DisplayName", "OmniRec")?;
         set_reg_sz(hkey, "DisplayVersion", version)?;
-        set_reg_sz(hkey, "Publisher", "HIVECAST")?;
+        set_reg_sz(hkey, "Publisher", "OmniRec")?;
         set_reg_sz(hkey, "InstallLocation", &install_dir.display().to_string())?;
         set_reg_sz(hkey, "DisplayIcon", &icon_val)?;
         set_reg_sz(hkey, "UninstallString", &uninstall_cmd)?;
@@ -542,7 +542,7 @@ pub fn launch_app(exe_path: &Path) -> Result<(), String> {
     }
     cmd.spawn()
         .map(|_| ())
-        .map_err(|e| format!("无法启动 HIVECAST：{e}"))
+        .map_err(|e| format!("无法启动 OmniRec：{e}"))
 }
 
 /// Remove the running uninstaller executable and remove `install_dir` ONLY if empty.
@@ -550,14 +550,14 @@ pub fn schedule_self_cleanup(self_exe: &Path, install_dir: &Path) -> Result<(), 
     // Wait for the actual uninstaller (GUI users can keep its completion screen open).
     // An unregistered nonempty directory cannot be reused by the installer until cleanup finishes.
     let script = r#"
-$parent = Get-Process -Id $env:HIVECAST_PARENT -ErrorAction SilentlyContinue
+$parent = Get-Process -Id $env:OMNIREC_PARENT -ErrorAction SilentlyContinue
 if ($parent) { $parent.WaitForExit() }
 for ($i = 0; $i -lt 100; $i++) {
-    try { [IO.File]::Delete($env:HIVECAST_SELF); break } catch { Start-Sleep -Milliseconds 100 }
+    try { [IO.File]::Delete($env:OMNIREC_SELF); break } catch { Start-Sleep -Milliseconds 100 }
 }
 for ($i = 0; $i -lt 20; $i++) {
     try {
-        [IO.Directory]::Delete($env:HIVECAST_CLEAN_DIR, $false)
+        [IO.Directory]::Delete($env:OMNIREC_CLEAN_DIR, $false)
         break
     } catch [IO.DirectoryNotFoundException] {
         break
@@ -569,9 +569,9 @@ for ($i = 0; $i -lt 20; $i++) {
     Command::new(powershell_exe())
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .current_dir(std::env::temp_dir())
-        .env("HIVECAST_PARENT", std::process::id().to_string())
-        .env("HIVECAST_SELF", self_exe)
-        .env("HIVECAST_CLEAN_DIR", install_dir)
+        .env("OMNIREC_PARENT", std::process::id().to_string())
+        .env("OMNIREC_SELF", self_exe)
+        .env("OMNIREC_CLEAN_DIR", install_dir)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

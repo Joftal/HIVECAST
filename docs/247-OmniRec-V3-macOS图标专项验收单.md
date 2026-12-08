@@ -15,22 +15,22 @@
 ### 构建与隔离
 
 1. 在 macOS 测试账号下，从仓库根目录用 Bash 运行下面的命令。把 `CANDIDATE_SHA` 换成包含 V3 集成和旧图标删除的实际提交。`git rev-parse HEAD` 应与候选提交一致，`git status --short` 应为空。后续构建和启动都使用这份独立检出。
-2. 测试用户的 `~/Library/Application Support/com.hivecast.desktop/hivecast.db` 若已存在，先用 SQLite `.backup` 备份到 `HIVECAST_QA_ROOT`。选择一至两间可控测试直播间，准备连续至少两分钟的公开测试信号。用已有可用 FFmpeg，介质放进测试目录。
+2. 测试用户的 `~/Library/Application Support/com.omnirec.desktop/omnirec.db` 若已存在，先用 SQLite `.backup` 备份到 `OMNIREC_QA_ROOT`。选择一至两间可控测试直播间，准备连续至少两分钟的公开测试信号。用已有可用 FFmpeg，介质放进测试目录。
 
 ```bash
 CANDIDATE_SHA='<候选 Git SHA>'
-export HIVECAST_QA_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/hivecast-omnirec.XXXXXX")"
-git worktree add --detach "$HIVECAST_QA_ROOT/checkout" "$CANDIDATE_SHA"
-cd "$HIVECAST_QA_ROOT/checkout"
+export OMNIREC_QA_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/omnirec-qa.XXXXXX")"
+git worktree add --detach "$OMNIREC_QA_ROOT/checkout" "$CANDIDATE_SHA"
+cd "$OMNIREC_QA_ROOT/checkout"
 git rev-parse HEAD
 git status --short
 
 export CARGO_TARGET_DIR="$PWD/src-tauri/target"
-export HIVECAST_DATA_DIR="$HIVECAST_QA_ROOT/data"
-export HIVECAST_CACHE_DIR="$HIVECAST_QA_ROOT/cache"
-export HIVECAST_LOG_DIR="$HIVECAST_QA_ROOT/logs"
-export HIVECAST_MEDIA_DIR="$HIVECAST_QA_ROOT/media"
-mkdir -p "$HIVECAST_QA_ROOT/evidence"
+export OMNIREC_DATA_DIR="$OMNIREC_QA_ROOT/data"
+export OMNIREC_CACHE_DIR="$OMNIREC_QA_ROOT/cache"
+export OMNIREC_LOG_DIR="$OMNIREC_QA_ROOT/logs"
+export OMNIREC_MEDIA_DIR="$OMNIREC_QA_ROOT/media"
+mkdir -p "$OMNIREC_QA_ROOT/evidence"
 ```
 
 ### MAC-00 旧图标删除复验
@@ -73,7 +73,7 @@ check_removed_icons() (
   printf '六处旧路径均已从 Git 索引和检出目录移除，当前 V3 图标检查通过\n'
 )
 
-(set -o pipefail; check_removed_icons 2>&1 | tee "$HIVECAST_QA_ROOT/evidence/legacy-icons-before-build.txt")
+(set -o pipefail; check_removed_icons 2>&1 | tee "$OMNIREC_QA_ROOT/evidence/legacy-icons-before-build.txt")
 ```
 
 ### 全新构建与包内资源检查
@@ -88,9 +88,9 @@ agent-desktop skills get platform
 pnpm install --frozen-lockfile
 pnpm exec tauri build --bundles app -- --locked
 scripts/build-dmg.sh --no-build
-(set -o pipefail; check_removed_icons 2>&1 | tee "$HIVECAST_QA_ROOT/evidence/legacy-icons-after-build.txt")
+(set -o pipefail; check_removed_icons 2>&1 | tee "$OMNIREC_QA_ROOT/evidence/legacy-icons-after-build.txt")
 
-APP="$PWD/src-tauri/target/release/bundle/macos/HIVECAST.app"
+APP="$PWD/src-tauri/target/release/bundle/macos/OmniRec.app"
 PLIST="$APP/Contents/Info.plist"
 APP_EXE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")"
 APP_ICON="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$PLIST")"
@@ -98,26 +98,26 @@ case "$APP_ICON" in *.icns) ;; *) APP_ICON="$APP_ICON.icns" ;; esac
 SOURCE_ICON="$PWD/assets/icons/app_icon/macos/OmniRec.icns"
 cmp "$SOURCE_ICON" "$APP/Contents/Resources/$APP_ICON"
 iconutil -c iconset "$APP/Contents/Resources/$APP_ICON" \
-  -o "$HIVECAST_QA_ROOT/evidence/packaged.iconset"
+  -o "$OMNIREC_QA_ROOT/evidence/packaged.iconset"
 shasum -a 256 "$APP/Contents/MacOS/$APP_EXE" "$APP/Contents/Resources/$APP_ICON"
 
 # 从隔离环境启动构建出的程序，使其继承测试路径。
-"$APP/Contents/MacOS/$APP_EXE" > "$HIVECAST_QA_ROOT/evidence/app-output.log" 2>&1 &
-agent-desktop wait --window HIVECAST
+"$APP/Contents/MacOS/$APP_EXE" > "$OMNIREC_QA_ROOT/evidence/app-output.log" 2>&1 &
+agent-desktop wait --window OmniRec
 ```
 
-命令失败时先定位并修复，再继续。首次启动从日志确认数据、缓存、录像和日志目录均落到 `HIVECAST_QA_ROOT`。验收应用时优先用 `agent-desktop snapshot` 和 qualified ref 执行语义操作，拍图时裁到对应系统区域。
+命令失败时先定位并修复，再继续。首次启动从日志确认数据、缓存、录像和日志目录均落到 `OMNIREC_QA_ROOT`。验收应用时优先用 `agent-desktop snapshot` 和 qualified ref 执行语义操作，拍图时裁到对应系统区域。
 
 执行 MAC-03 时，将打包日志输出的 DMG 路径赋给 `DMG`，再运行以下命令。识别 `.app` 资源时，以 `CFBundleIconFile` 中声明的文件为准，并以字节比对确认它来自 V3。完成检查后运行 `hdiutil detach "$MOUNT"`。
 
 ```bash
-MOUNT="$HIVECAST_QA_ROOT/dmg-mount"
+MOUNT="$OMNIREC_QA_ROOT/dmg-mount"
 mkdir -p "$MOUNT"
 shasum -a 256 "$DMG"
 hdiutil verify "$DMG"
 hdiutil attach "$DMG" -readonly -mountpoint "$MOUNT"
 cmp "$SOURCE_ICON" "$MOUNT/.VolumeIcon.icns"
-DMG_APP="$MOUNT/HIVECAST.app"
+DMG_APP="$MOUNT/OmniRec.app"
 DMG_APP_ICON="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$DMG_APP/Contents/Info.plist")"
 case "$DMG_APP_ICON" in *.icns) ;; *) DMG_APP_ICON="$DMG_APP_ICON.icns" ;; esac
 cmp "$SOURCE_ICON" "$DMG_APP/Contents/Resources/$DMG_APP_ICON"
@@ -144,4 +144,4 @@ codesign --verify --deep --strict "$DMG_APP"
 - 状态切换按监控循环观测。录制以活动会话已开始或结束为计时起点，房间和监控开关允许经过现有缓存。若业务状态稳定超过 5 秒仍显示错误图标，记录实际耗时、前后截图和日志。
 - 检查深浅底色时以菜单栏实际背景为准。切换系统外观后背景未变化时，换用能改变菜单栏明暗的测试壁纸，并记录测试前后的设置。
 - 按用例记录通过、失败或未覆盖，附上实际证据路径。凭空白记录、资源存在或应用启动均不能判定视觉项目通过。
-- 用 `agent-desktop close-app HIVECAST` 正常退出测试实例，确认无测试进程占用录像后推出 DMG，恢复测试前的外观和显示设置。保留证据及测试时间戳。
+- 用 `agent-desktop close-app OmniRec` 正常退出测试实例，确认无测试进程占用录像后推出 DMG，恢复测试前的外观和显示设置。保留证据及测试时间戳。

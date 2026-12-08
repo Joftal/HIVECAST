@@ -59,7 +59,7 @@ pub fn run() {
     logging::init();
     // 通知可能在设置读出来之前发出：先按系统语言初始化，AppState::init 会覆盖为设置值。
     i18n::set_preference("system");
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "HIVECAST 进程启动");
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "OmniRec 进程启动");
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
@@ -68,7 +68,7 @@ pub fn run() {
             crate::lifecycle::install_exit_handle(handle.clone());
 
             let paths = paths::resolve(&handle).unwrap_or_else(|err| {
-                let context = i18n::text("无法解析 HIVECAST 应用目录", "Cannot resolve HIVECAST application folders");
+                let context = i18n::text("无法解析 OmniRec 应用目录", "Cannot resolve OmniRec application folders");
                 exit_startup(&handle, 1, &format!("{context}: {err}"));
             });
 
@@ -79,12 +79,12 @@ pub fn run() {
                 Err(err) if err.kind() != std::io::ErrorKind::WouldBlock => {
                     let message = if i18n::is_english() {
                         format!(
-                            "Cannot access the HIVECAST data folder {}: {err}. Check the folder type and write permissions.",
+                            "Cannot access the OmniRec data folder {}: {err}. Check the folder type and write permissions.",
                             paths.data_dir.display()
                         )
                     } else {
                         format!(
-                            "无法访问 HIVECAST 数据目录 {}：{err}。请检查目录类型和写入权限。",
+                            "无法访问 OmniRec 数据目录 {}：{err}。请检查目录类型和写入权限。",
                             paths.data_dir.display()
                         )
                     };
@@ -96,8 +96,8 @@ pub fn run() {
                         &handle,
                         0,
                         i18n::text(
-                            "HIVECAST 已在运行，本次启动已退出",
-                            "HIVECAST is already running. This launch has exited.",
+                            "OmniRec 已在运行，本次启动已退出",
+                            "OmniRec is already running. This launch has exited.",
                         ),
                     );
                 }
@@ -108,7 +108,7 @@ pub fn run() {
             let state = match tauri::async_runtime::block_on(AppState::init(&handle, &paths)) {
                 Ok(state) => state,
                 Err(err) => {
-                    let context = i18n::text("HIVECAST 初始化失败", "HIVECAST initialization failed");
+                    let context = i18n::text("OmniRec 初始化失败", "OmniRec initialization failed");
                     exit_startup(&handle, 1, &format!("{context}: {err}"));
                 }
             };
@@ -125,8 +125,8 @@ pub fn run() {
                     .notification()
                     .builder()
                     .title(i18n::text(
-                        "HIVECAST 媒体目录已切换",
-                        "HIVECAST media folder changed",
+                        "OmniRec 媒体目录已切换",
+                        "OmniRec media folder changed",
                     ))
                     .body(if i18n::is_english() {
                         format!(
@@ -148,8 +148,8 @@ pub fn run() {
                     .notification()
                     .builder()
                     .title(i18n::text(
-                        "HIVECAST 日志目录已切换",
-                        "HIVECAST log folder changed",
+                        "OmniRec 日志目录已切换",
+                        "OmniRec log folder changed",
                     ))
                     .body(if i18n::is_english() {
                         format!(
@@ -169,7 +169,7 @@ pub fn run() {
             {
                 let state = app.state::<AppState>();
                 tracing::info!(
-                    target: "hivecast_lib",
+                    target: "omnirec_lib",
                     version = env!("CARGO_PKG_VERSION"),
                     portable_install_dir = paths.portable_install_dir,
                     data_dir = %paths.data_dir.display(),
@@ -190,8 +190,8 @@ pub fn run() {
                             .notification()
                             .builder()
                             .title(i18n::text(
-                                "HIVECAST 日志目录已切换",
-                                "HIVECAST log folder changed",
+                                "OmniRec 日志目录已切换",
+                                "OmniRec log folder changed",
                             ))
                             .body(if i18n::is_english() {
                                 format!(
@@ -252,7 +252,7 @@ pub fn run() {
                 "main",
                 tauri::WebviewUrl::App("index.html".into()),
             )
-            .title("HIVECAST")
+            .title("OmniRec")
             .inner_size(1320.0, 860.0)
             .min_inner_size(
                 crate::window_state::MIN_LOGICAL_WIDTH,
@@ -287,9 +287,9 @@ pub fn run() {
                         {
                             use std::io::Write;
                             if let Ok(mut marker) =
-                                std::fs::File::create_new(webview_dir.join(".hivecast-webview"))
+                                std::fs::File::create_new(webview_dir.join(".omnirec-webview"))
                             {
-                                let _ = marker.write_all(b"HIVECAST WebView2 v1");
+                                let _ = marker.write_all(b"OmniRec WebView2 v1");
                             }
                         }
                         win_builder = win_builder.data_directory(webview_dir.clone());
@@ -298,7 +298,7 @@ pub fn run() {
             }
 
             let window = win_builder.build().unwrap_or_else(|err| {
-                let context = i18n::text("无法创建 HIVECAST 主窗口", "Cannot create the HIVECAST main window");
+                let context = i18n::text("无法创建 OmniRec 主窗口", "Cannot create the OmniRec main window");
                 exit_startup(&handle, 1, &format!("{context}: {err}"));
             });
 
@@ -453,7 +453,7 @@ pub fn run() {
             commands::ui_log
         ])
         .build(tauri::generate_context!())
-        .expect("failed to build HIVECAST");
+        .expect("failed to build OmniRec");
 
     app.run(|handle, event| {
         // Tauri 发出的退出请求也要检查活动任务，已确认的退出由 quit_now 放行。
@@ -505,7 +505,7 @@ fn exit_startup(app: &tauri::AppHandle, code: i32, message: &str) -> ! {
     if let Err(err) = app
         .notification()
         .builder()
-        .title("HIVECAST")
+        .title("OmniRec")
         .body(message)
         .show()
     {

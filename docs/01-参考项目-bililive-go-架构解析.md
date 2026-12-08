@@ -86,7 +86,7 @@ type Live interface {
 - 平台级限流：`ratelimit.GetGlobalRateLimiter().AcquirePlatformWithContext(platformKey)`，保证同平台最小访问间隔与在途并发。
 - 工具未就绪返回 `ErrPlatformToolsNotReady`，监听器每 2s 重试而不打平台接口。
 
-> 迁移到 HIVECAST 时，这套"装饰器 + 共享请求 + 平台级令牌桶"应作为平台层的基础设施，而不是每个适配器各写一遍。
+> 迁移到 OmniRec 时，这套"装饰器 + 共享请求 + 平台级令牌桶"应作为平台层的基础设施，而不是每个适配器各写一遍。
 
 ### 3.4 Options：一次录制周期的选项快照
 
@@ -105,7 +105,7 @@ type Live interface {
 
 **生命周期接管**：`RoomInitializingFinished` 事件里，把 `InitializingLive` 换成 `WrappedLive`、替换 `inst.Lives`、用 `SeedInfo` 注入已取到的 Info、`SetLiveRoomId` 写回配置、最后 `replaceListener`：先 `CloseSync` 旧监听器再 `StartWithInfo` 新监听器。
 
-> 这里的注释写得很直白：**必须同步完成替换再让 `InitializingLive.GetInfo` 返回**，否则会出现"新 LiveStart 判断录制器已存在 → 旧 ListenStop 又把录制器删了"的竞态，表现为"正在直播但没在录"。这类"事件顺序导致的状态机错乱"是录制器最典型的线上 bug，HIVECAST 必须在设计期就用"同步事件 + 单线程状态转移"规避。
+> 这里的注释写得很直白：**必须同步完成替换再让 `InitializingLive.GetInfo` 返回**，否则会出现"新 LiveStart 判断录制器已存在 → 旧 ListenStop 又把录制器删了"的竞态，表现为"正在直播但没在录"。这类"事件顺序导致的状态机错乱"是录制器最典型的线上 bug，OmniRec 必须在设计期就用"同步事件 + 单线程状态转移"规避。
 
 ## 5. 录制器（`src/recorders/recorder.go` 2163 行）
 
@@ -146,7 +146,7 @@ type Parser interface {
 内置：`ffmpeg`（最通用，追加 `-headers`、`-user_agent`、`-c copy`）、`native/flv`（自研 FLV 解析，省一次转封装）、`bililive_recorder`（外部工具）、`mock`。
 注册表 `Register(name, builder)` / `New(name, cfg, logger)`。
 
-> 教训：ffmpeg 作为子进程时，"停止"要靠关 stdin / 发信号 + 等待；否则会留下孤儿进程并锁住输出文件（Windows 上尤其明显）。HIVECAST 需要统一的"子进程管理器"。
+> 教训：ffmpeg 作为子进程时，"停止"要靠关 stdin / 发信号 + 等待；否则会留下孤儿进程并锁住输出文件（Windows 上尤其明显）。OmniRec 需要统一的"子进程管理器"。
 
 ## 7. 后处理流水线（`src/pipeline`）
 

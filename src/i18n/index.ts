@@ -9,7 +9,7 @@ import enUS from "./en-US.json";
 export const LANGUAGES = ["zh-CN", "en-US"] as const;
 export type Language = (typeof LANGUAGES)[number];
 
-const STORAGE_KEY = "hivecast.lang";
+const STORAGE_KEY = "omnirec.lang";
 
 // 只区分中英两套，其余回落到英文。
 export function detectSystemLanguage(): Language {

@@ -46,7 +46,7 @@
 
 ### 4.1 过期 Cookie 不再自动注入
 
-文件：`/Library/dshproject/HIVECAST/src-tauri/src/credential.rs`
+文件：`/Library/dshproject/OmniRec/src-tauri/src/credential.rs`
 
 ```rust
 if !is_ok(platform) {
@@ -58,7 +58,7 @@ if !is_ok(platform) {
 
 ### 4.2 续期、复验写回竞态
 
-文件：`/Library/dshproject/HIVECAST/src-tauri/src/douyu_auth.rs`
+文件：`/Library/dshproject/OmniRec/src-tauri/src/douyu_auth.rs`
 
 问题：`safeAuth` 需要几秒，期间用户可能重新扫码、粘贴 Cookie 或退出登录。旧实现只比较数据库行，晚到的续期结果可能把新凭据覆盖或误标过期。
 
@@ -81,7 +81,7 @@ recheck_recording(app, "douyu_revalidated");
 
 ### 4.4 监控表显示活动会话的实际画质
 
-文件：`/Library/dshproject/HIVECAST/src/features/monitor/MonitorPage.tsx`
+文件：`/Library/dshproject/OmniRec/src/features/monitor/MonitorPage.tsx`
 
 原先画质列直接用 `room.lastSessionQuality`，它要等本场结束才回写；升级发生在录制中时，表格会一直显示开录档位。改为：
 

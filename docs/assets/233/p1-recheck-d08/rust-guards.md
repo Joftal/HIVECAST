@@ -34,9 +34,9 @@ node docs/assets/233/p1-recheck-d08/ui-lifecycle.cjs $domRoot
 
 执行时主库 HEAD 与 GitHub `refs/heads/main` 均为 `f31062e74d0693f7ac7565cd5c8c10a26d4201d8`。候选 `995842c` 到该提交之间，以及该提交到本地工作树之间，`src`、`src-tauri` 和 `scripts/ci` 均无差异。
 
-复用了上一轮从候选同版产品源码编译的 Windows 测试程序。将可执行文件复制到独立的 `%TEMP%\HIVECAST-D08-d8f56f2af53d` 并校验 SHA-256 为 `4baf9f1f533ed74684dd3e2ee8d318bdae44c385a8533ca6cb755749b447e575`，与上一轮记录一致。在本轮目录中运行，每项各起一个进程。数据、媒体、缓存、日志、WebView、TEMP 与 TMP 均指向该目录内的独立子目录。唯一的数据库测试由源码创建临时 SQLite 数据库与合成凭据。[此前构建与哈希记录](../登录与Cookie离线补测.md)
+复用了上一轮从候选同版产品源码编译的 Windows 测试程序。将可执行文件复制到独立的 `%TEMP%\OmniRec-D08-d8f56f2af53d` 并校验 SHA-256 为 `4baf9f1f533ed74684dd3e2ee8d318bdae44c385a8533ca6cb755749b447e575`，与上一轮记录一致。在本轮目录中运行，每项各起一个进程。数据、媒体、缓存、日志、WebView、TEMP 与 TMP 均指向该目录内的独立子目录。唯一的数据库测试由源码创建临时 SQLite 数据库与合成凭据。[此前构建与哈希记录](../登录与Cookie离线补测.md)
 
-以下为实际运行的测试名与参数。`$bin` 为本轮目录中的 `hivecast-lib-test.exe`。
+以下为实际运行的测试名与参数。`$bin` 为本轮目录中的 `omnirec-lib-test.exe`。
 
 ```powershell
 & $bin --exact account::tests::parses_poll_expires_in --test-threads=1

@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use hivecast_ipc::{
+use omnirec_ipc::{
     CredentialInfo, Incident, PlatformHealth, RecordSession, RoomRecord, RunRoom, RunView,
     StageView, SystemHealth, TaskCenter, TaskSummary, TaskView,
 };
@@ -1278,7 +1278,7 @@ fn build_stages(
 fn build_platforms(
     rooms: &HashMap<String, RoomRecord>,
     _sessions: &[RecordSession],
-    recordings: &[hivecast_ipc::RecordingInfo],
+    recordings: &[omnirec_ipc::RecordingInfo],
     statuses: &MonitorStatusMap,
     credentials: &[CredentialInfo],
 ) -> Vec<PlatformHealth> {
@@ -1620,7 +1620,7 @@ fn severity_rank(severity: &str) -> u8 {
     }
 }
 
-fn task_view(task: &hivecast_ipc::TaskRecord) -> TaskView {
+fn task_view(task: &omnirec_ipc::TaskRecord) -> TaskView {
     let (clip_index, queue) = parse_task_id(&task.id, &task.kind);
     // 旧版本把收尾任务记成 kind=post + `job:` 前缀。前端按 kind 区分
     // 「重试收尾」和「重试后处理」，不归一化会把旧收尾失败显示成后处理失败，
@@ -1697,7 +1697,7 @@ fn group_representative(members: &[RecordSession]) -> Option<RecordSession> {
         })
 }
 
-fn is_finalize(task: &hivecast_ipc::TaskRecord) -> bool {
+fn is_finalize(task: &omnirec_ipc::TaskRecord) -> bool {
     task.kind == "finalize" || (task.kind == "post" && task.id.starts_with("job:"))
 }
 
@@ -1762,7 +1762,7 @@ mod tests {
     #[ignore = "P2-05 性能模拟，按需运行"]
     fn p2_05_task_center_page_with_two_thousand_sessions() {
         let dir = std::env::temp_dir().join(format!(
-            "hivecast-task-center-bench-{}",
+            "omnirec-task-center-bench-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1906,8 +1906,8 @@ mod tests {
         assert!(run.tasks.iter().all(|task| !is_active(task)));
     }
 
-    fn record(id: &str, kind: &str) -> hivecast_ipc::TaskRecord {
-        hivecast_ipc::TaskRecord {
+    fn record(id: &str, kind: &str) -> omnirec_ipc::TaskRecord {
+        omnirec_ipc::TaskRecord {
             id: id.into(),
             kind: kind.into(),
             title: id.into(),

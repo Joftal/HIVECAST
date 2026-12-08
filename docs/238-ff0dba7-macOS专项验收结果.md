@@ -9,7 +9,7 @@
 
 | 项目 | 实际值 |
 | --- | --- |
-| 目标 SHA / 工作区 | `ff0dba7d31c57eee692816c49bd30afa7ce2beb9`；独立检出 `HIVECAST-mac-retest-ff0dba7`，`git status --porcelain` 为空 |
+| 目标 SHA / 工作区 | `ff0dba7d31c57eee692816c49bd30afa7ce2beb9`；独立检出 `OmniRec-mac-retest-ff0dba7`，`git status --porcelain` 为空 |
 | macOS | 27.2.1（Build 26B131） |
 | 架构 | arm64；Apple A18 Pro；实际启动 arm64 |
 | 显示 | 单屏 2408×1506 Retina 2×，无第二屏 |
@@ -17,11 +17,11 @@
 | FFmpeg（烧录/长片） | `/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg` 9.1；含 libass、libfreetype、`ass`、`drawtext` |
 | ffprobe | `/opt/homebrew/bin/ffprobe` 9.0.2 |
 | 构建 | `pnpm install --frozen-lockfile` + `pnpm tauri build --bundles app`，退出码 0 |
-| 主程序 | `Contents/MacOS/hivecast`，37,208,880 B |
+| 主程序 | `Contents/MacOS/omnirec`，37,208,880 B |
 | SHA-256（首轮） | `05928f52046d85c92b734f6d7d131a1a8390990b665d26b985b52d1a32ce3f35` |
 | SHA-256（补测重建） | `9345462149a494329b0a8bb50d8b8cf3ebc5805a993e56adedb5e593ca80322b`（同提交非可复现构建，体积 37,208,880 B） |
 | 签名 / Gatekeeper | adhoc（linker-signed），无 TeamIdentifier；`spctl -a -vv` 拒绝。本轮未提供正式 DMG，发行渠道按“环境受阻”登记 |
-| 隔离根 | `$TMPDIR/opencode/hivecast-mac-retest.238`；数据、缓存、日志、媒体、WebView 全部重定向；默认库仅做一致性备份，未写入 |
+| 隔离根 | `$TMPDIR/opencode/omnirec-mac-retest.238`；数据、缓存、日志、媒体、WebView 全部重定向；默认库仅做一致性备份，未写入 |
 
 所有故障注入、强退、删源、分段恢复只使用隔离库、合成素材或公开测试房。测试结束后删除隔离根、临时检出、缓存与测试废纸篓项目；本报告引用的证据已复制到 `docs/assets/238-ff0dba7/`。
 
@@ -62,9 +62,9 @@
 
 **结果：通过。**
 
-- 在独立媒体根创建 `.hivecast-burn-macqa.ass`、`.hivecast-copy-macqa`、`.record.post-abcdef12.mp4`、`nearby-normal.mp4` 和哨兵目录 `.hivecast-merge-01234567-89ab-4def-8123-456789abcdef`，mtime 回拨到 2020-01-01。
-- 正常启动两次后五个文件的 SHA-256 与启动前完全一致；目录 `.hivecast-merge-01234567-…` 仍存在，mtime 保持 2020-01-01。
-- 另用 `M01-A.mp4`/`M01-B.mp4` 同组两段执行“合并本场 2 段”：输出 `合并-20261205-205506.mp4`，206,593 B、8.000 s，视频单轨（源样本无音轨），`ffmpeg -xerror -err_detect explode` rc=0。源文件散列不变；合并工作目录 `.hivecast-merge-f19fc3b0-…` 已删除，只有哨兵目录保留。
+- 在独立媒体根创建 `.omnirec-burn-macqa.ass`、`.omnirec-copy-macqa`、`.record.post-abcdef12.mp4`、`nearby-normal.mp4` 和哨兵目录 `.omnirec-merge-01234567-89ab-4def-8123-456789abcdef`，mtime 回拨到 2020-01-01。
+- 正常启动两次后五个文件的 SHA-256 与启动前完全一致；目录 `.omnirec-merge-01234567-…` 仍存在，mtime 保持 2020-01-01。
+- 另用 `M01-A.mp4`/`M01-B.mp4` 同组两段执行“合并本场 2 段”：输出 `合并-20261205-205506.mp4`，206,593 B、8.000 s，视频单轨（源样本无音轨），`ffmpeg -xerror -err_detect explode` rc=0。源文件散列不变；合并工作目录 `.omnirec-merge-f19fc3b0-…` 已删除，只有哨兵目录保留。
 - 合并“已发布、待登记”状态：注入 `BEFORE INSERT` 故障使成品已写出但登记失败；源 A/B、输出 `合并-20261206-023145.mp4` 和 pending journal 在两次正常启动前后 SHA-256 完全一致；移除触发器后重试只登记一次 16.000 s 成品，源文件保留，成品严格解码 rc=0。
 - 证据：[m01-monitor.jpg](assets/238-ff0dba7/m01-monitor.jpg)、[m01-merge-after.jpg](assets/238-ff0dba7/m01-merge-after.jpg)、[evidence-summary.txt](assets/238-ff0dba7/evidence-summary.txt)。
 
@@ -101,7 +101,7 @@
 
 **结果：通过（拦截、取消、继续录制、收尾）；Dock/托盘 UI 入口环境受阻，自动退出进程条件未出现。**
 
-- 真实 B 站测试房 `545068` 录制中按 Cmd+Q：出现“有任务正在进行”，列出“录制 德云色 …”，按钮“取消 / 任务完成后退出”。点“取消”后 `.part0001.hivecast-ts` 从 3,407,872 B 增长到 3,670,016 B，会话仍为 `recording`。
+- 真实 B 站测试房 `545068` 录制中按 Cmd+Q：出现“有任务正在进行”，列出“录制 德云色 …”，按钮“取消 / 任务完成后退出”。点“取消”后 `.part0001.omnirec-ts` 从 3,407,872 B 增长到 3,670,016 B，会话仍为 `recording`。
 - 关窗（`close_action=quit`）同样弹出确认面板；取消后继续录制。
 - AppleScript `quit`（与 Dock/AppleEvent 相同的终止事件）返回 -128“用户已取消”，确认面板出现；取消后继续录制。
 - 点“任务完成后退出”：日志出现 `用户选择任务完成后自动退出`、`已安排任务完成后自动退出`、`任务已清空，可以退出`；但本轮没有观察到进程实际退出和所属 FFmpeg 释放，记为“条件未出现”。
@@ -116,11 +116,11 @@
 
 | 分支 | 退出码 | 日志首行 | 其它 |
 | --- | ---: | --- | --- |
-| 数据根指向普通文件 | 1 | `Cannot access the HIVECAST data folder … File exists (os error 17)` | 哨兵 SHA-256 `737752c5…` 不变 |
+| 数据根指向普通文件 | 1 | `Cannot access the OmniRec data folder … File exists (os error 17)` | 哨兵 SHA-256 `737752c5…` 不变 |
 | 数据根指向只读目录 | 1 | `Permission denied (os error 13)` | 目录内无新文件 |
-| 合法根 | 0 | 主窗打开 | 第二实例退出 0，提示 `HIVECAST is already running. This launch has exited.`；首实例存活 |
+| 合法根 | 0 | 主窗打开 | 第二实例退出 0，提示 `OmniRec is already running. This launch has exited.`；首实例存活 |
 
-启动前后 `~/Library/Logs/DiagnosticReports` 中 hivecast 崩溃报告新增 0；未出现“上次意外退出”恢复框。
+启动前后 `~/Library/Logs/DiagnosticReports` 中 omnirec 崩溃报告新增 0；未出现“上次意外退出”恢复框。
 
 ### M06 · D27 / LIB-006
 
@@ -283,9 +283,9 @@
 
 ## 5. 测试方法与限制
 
-- 使用独立检出重建的 Release `.app`，通过终端设置 `HIVECAST_DATA_DIR` 等环境变量启动；没有使用 Finder/Dock 启动安装后的 App，因此 Dock、菜单栏托盘、安装包身份和 Gatekeeper 的真实用户路径未完整覆盖。
+- 使用独立检出重建的 Release `.app`，通过终端设置 `OMNIREC_DATA_DIR` 等环境变量启动；没有使用 Finder/Dock 启动安装后的 App，因此 Dock、菜单栏托盘、安装包身份和 Gatekeeper 的真实用户路径未完整覆盖。
 - 项目发布策略明确**不申请 Apple Developer 证书、不做签名/公证**，由用户自行安装；因此 DMG/app 的 `spctl` 拒绝是预期行为，DIST-009 按“不适用”登记，而不是失败。
-- 使用当前 macOS 用户和隔离数据根；没有创建一次性 macOS 用户。默认 `hivecast.db` 只做一致性备份，未写入；未读取或操作真实 Cookie。
+- 使用当前 macOS 用户和隔离数据根；没有创建一次性 macOS 用户。默认 `omnirec.db` 只做一致性备份，未写入；未读取或操作真实 Cookie。
 - 直播用例使用公开 B 站房间，受网络、CDN 和平台匿名取流限制；M15 第二路超时属于此类外部变量，未用同房官方客户端复核。
 - 本轮只运行专项单要求的 `node --test`、`pnpm check:docs` 和 3 个 ignored 用例，**没有重跑完整 `cargo test --lib`、IPC、clippy、i18n 等全量回归套件**。
 - 烧录/长片使用临时安装的 `ffmpeg-full 9.1`；测试后已卸载，默认 `ffmpeg 9.0.2` 保持可用。默认 9.0.2 缺少 libass，正式用户未配置其他 FFmpeg 时烧录不可用。
@@ -405,7 +405,7 @@
 | M04 | 托盘菜单退出 | 状态项为 `offscreen`；AX 与 System Events 均无法打开其 menu，记为环境受阻 |
 | M08 | 直播画中画 | 观看 `21622781`，点“画中画”出现 `PIPPanel` 339×190，主窗显示“此视频正在画中画中播放”；再次点击后 PIP 窗口消失 |
 | M09 | 真实崩溃中断 | 录制 15 s 后 `SIGKILL` 应用；重启恢复 `aborted/app_exit`，42.133 s、4,921,521 B、1280×720 H.264+AAC，严格解码 rc=0，无残留 FFmpeg |
-| M09 | 真实截断 TS 尾片 | `BAD3.part0000.hivecast-ts` 截断后启动：日志“已恢复可播放尾片，保留了中断原件”；成品 18.261 s、1,620,720 B、双轨严格解码 rc=0；原件 `BAD3.part0000.recovery-source.ts` 1,814,952 B，SHA-256 `41cfc433…` 与输入一致 |
+| M09 | 真实截断 TS 尾片 | `BAD3.part0000.omnirec-ts` 截断后启动：日志“已恢复可播放尾片，保留了中断原件”；成品 18.261 s、1,620,720 B、双轨严格解码 rc=0；原件 `BAD3.part0000.recovery-source.ts` 1,814,952 B，SHA-256 `41cfc433…` 与输入一致 |
 | M09 | 完全不可解码 | 200,000 B 随机 TS：保留原片、`BAD2.flv.split.json` 和失败状态，任务页继续显示需处理 |
 | M13 | 25 小时失败窗口 | 独立隔离库仅保留一个 25 h 前失败 Run：任务页“24 小时失败”0；把场次与任务改到 1 h 内并刷新后变为 1 |
 | M13 | 四栏竖排 | 4 路 `竖排`：普通模式列宽 542/540/542/540 px（2×，即 271/270/271/270 逻辑像素，相邻差 1 px）；紧凑模式无白缝，按 `computeLayout` 的 1/4 比例与截图四等分核对 |
@@ -431,13 +431,13 @@
 
 | 分支 | 结果 | 实际读数 |
 | --- | --- | --- |
-| 本地 DMG | 通过（非正式渠道） | `HIVECAST_0.1.0_arm64.dmg`，SHA-256 `110a16316aa77d20abb0d48b481ce0c8a897a8f5e3187760df4d558f427f44ec`；`hdiutil verify` VALID；挂载 `/Volumes/HIVECAST` 含 app、`Applications -> /Applications`、背景/图标；复制到外置卷后启动成功 |
+| 本地 DMG | 通过（非正式渠道） | `OmniRec_0.1.0_arm64.dmg`，SHA-256 `110a16316aa77d20abb0d48b481ce0c8a897a8f5e3187760df4d558f427f44ec`；`hdiutil verify` VALID；挂载 `/Volumes/OmniRec` 含 app、`Applications -> /Applications`、背景/图标；复制到外置卷后启动成功 |
 | 签名/Gatekeeper | 环境受阻 | 机器仅有 Apple Development 证书，无 Developer ID；DMG 未签名，app adhoc；`spctl` 对 DMG/app 均 rejected；未做公证 |
-| APFS 外置卷 | 通过 | 2 GB sparse image 挂载 `/Volumes/HIVECAST-QA`，APFS；数据/缓存/日志/媒体/WebView 全在该卷；5 个哨兵两次启动散列一致；合并 16.000 s、107,191 B、视频单轨严格解码 rc=0 |
+| APFS 外置卷 | 通过 | 2 GB sparse image 挂载 `/Volumes/OmniRec-QA`，APFS；数据/缓存/日志/媒体/WebView 全在该卷；5 个哨兵两次启动散列一致；合并 16.000 s、107,191 B、视频单轨严格解码 rc=0 |
 | 历史档案迁移 | 通过 | 12-02 默认库副本删除真实凭据/房间后保留合成 HIST 场次；启动迁移新增 `auto_ass`、`burn_task_id`、`burn_receipt`，回填媒体文件 1；`quick_check=ok`；封面生成、剧院回放成功 |
 | 第二屏（虚拟） | 通过 | 物理单屏 2408×1506@2x；CGVirtualDisplay 1920×1080@1x 位于 (1408,-199)；窗口移到第二屏可见；重启恢复日志 position=(1500,100) scale=1.0；移除虚拟屏后窗口回落主屏 (750,50)/(228,50)，主体可达 |
-| OS-007 | 通过 | 录制中启动无关 ffmpeg 哨兵，SIGKILL HIVECAST 后重启：哨兵存活、录制 FFmpeg 被回收、会话恢复 40.766 s/5,840,143 B |
-| OS-008 | 部分通过 | 录制中 `pmset` 持有 `PreventUserIdleSystemSleep named: "HIVECAST is recording or watching"`；录制结束/重启后无 HIVECAST 断言；未覆盖观看/后处理/关闭偏好/反复切换 |
+| OS-007 | 通过 | 录制中启动无关 ffmpeg 哨兵，SIGKILL OmniRec 后重启：哨兵存活、录制 FFmpeg 被回收、会话恢复 40.766 s/5,840,143 B |
+| OS-008 | 部分通过 | 录制中 `pmset` 持有 `PreventUserIdleSystemSleep named: "OmniRec is recording or watching"`；录制结束/重启后无 OmniRec 断言；未覆盖观看/后处理/关闭偏好/反复切换 |
 | DIST-008 | 通过（arm64 发布范围） | arm64 DMG 可校验、挂载、复制并启动；本轮发布包为 arm64-only，x86_64/Universal 不在发布范围，且本机未安装 Rosetta、无 x86_64 标准库 |
 | DIST-009 | 不适用（发布策略） | 项目明确不申请 Apple Developer 证书、不做签名/公证，由用户自行安装；DMG 未签名、Gatekeeper 拒绝为预期，不按失败登记 |
 | E2E-007 | 部分通过 | 2 路录制 + 1 路观看 10 分钟采样；详见第 9 节 |
@@ -451,14 +451,14 @@
 
 | 编号 | 结果 | 实际读数 |
 | --- | --- | --- |
-| M04 托盘菜单退出 | 环境受阻 | 状态项在 AX 中为 `offscreen`，位置约 (883,3)；System Events `click menu bar item 1 of menu bar 2` 后无法取得 `menu 1`，物理点击也不出现 HIVECAST 菜单。Dock 退出、Cmd+Q、关窗、AppleScript quit、确认/自动退出、托盘模式关窗均已在第 7 节通过 |
+| M04 托盘菜单退出 | 环境受阻 | 状态项在 AX 中为 `offscreen`，位置约 (883,3)；System Events `click menu bar item 1 of menu bar 2` 后无法取得 `menu 1`，物理点击也不出现 OmniRec 菜单。Dock 退出、Cmd+Q、关窗、AppleScript quit、确认/自动退出、托盘模式关窗均已在第 7 节通过 |
 | M07 8 秒分支 | 条件未出现/未复现 | Debug bundle + Web Inspector 控制台可用；`HTMLMediaElement.prototype.seekable` 覆盖后 `video.seekable.length=0` 已确认。在全局约 186/205.6 s 切到源封装，视频仍从目标位置起播；10 s 时 `currentTime=170.369`、`seekable.length=0`、播放中，未出现 8 秒超时后从 0 起播的行为。该受控分支未按操作单复现，保留为待定位 |
 | M10 D09 | 通过（受控后端） | `recorder::tests::monitor_start_rechecks_removed_or_paused_rooms` 通过；真实 UI 长按移除未执行 |
 | M10 D06 | 条件未出现 | 未构造可控的“A 失败晚于 B 成功”时序；无真实平台慢响应样本 |
 | M13 页面监听 | 通过（计数闭合） | 包装可写的 `__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener`；4 次离开观看页共 16 次 unregister，按每次挂载 4 个订阅计算无累积。快速切页无崩溃、无残留槽位 |
 | M13 25 小时窗口 | 通过 | 独立库仅保留 25 h 前失败 Run：任务页“24 小时失败”0；改到 1 h 内刷新后 1 |
 | M13 三/四栏 | 通过（普通+紧凑） | 普通四栏 542/540/542/540 px（2×），三栏 728/728/728 px（2×）；紧凑四栏 video 宽度 269/268/268/269，三栏 362/362/362（逻辑像素，最大差 1 px） |
-| OS-008 | 通过 | 空闲无 HIVECAST 断言；录制/观看/合并期间均持有同一条 `PreventUserIdleSystemSleep named: "HIVECAST is recording or watching"`；关闭偏好后释放，重新开启后恢复；连续两次开关无累积；停止后释放 |
+| OS-008 | 通过 | 空闲无 OmniRec 断言；录制/观看/合并期间均持有同一条 `PreventUserIdleSystemSleep named: "OmniRec is recording or watching"`；关闭偏好后释放，重新开启后恢复；连续两次开关无累积；停止后释放 |
 | DIST-008 | 通过（arm64 发布范围） | arm64 DMG 校验/挂载/复制/启动通过；本轮发布为 arm64-only，x86_64/Universal 不在发布范围；本机未安装 Rosetta、无 x86_64 标准库 |
 | DIST-009 | 不适用（发布策略） | 项目明确不签名、不公证，用户自行安装；DMG 未签名、Gatekeeper 拒绝为预期，不按失败登记 |
 | E2E-007 | 通过（10 分钟采样） | 2 路录制 + 1 路观看连续 11 次采样（10 分钟）：应用 RSS 119,152→80,944 KB，CPU 5.5–10.3%，FFmpeg 恒为 3，录制数 2，观看目录 1，媒体 2,938→3,205 MB；停止后 FFmpeg 0、观看目录 0；两段录制 692.246 s / 688.317 s，H.264+AAC 严格解码 OK |
@@ -470,7 +470,7 @@ M07 的受控结果说明：本轮**没有**把 8 秒超时分支记为通过，
 
 ## 10. 清理
 
-- 删除隔离根 `$TMPDIR/opencode/hivecast-mac-retest.238`（数据、缓存、日志、媒体、WebView、临时数据库备份）。
-- 删除独立检出 `/Library/dshproject/HIVECAST-mac-retest-ff0dba7` 与构建产物。
+- 删除隔离根 `$TMPDIR/opencode/omnirec-mac-retest.238`（数据、缓存、日志、媒体、WebView、临时数据库备份）。
+- 删除独立检出 `/Library/dshproject/OmniRec-mac-retest-ff0dba7` 与构建产物。
 - 删除 `~/.Trash/M03-TRASH-238-1796475810.flv` 测试文件；恢复测试前的剪贴板内容。
 - 保留 `docs/238-ff0dba7-macOS专项验收结果.md` 与 `docs/assets/238-ff0dba7/` 脱敏证据。

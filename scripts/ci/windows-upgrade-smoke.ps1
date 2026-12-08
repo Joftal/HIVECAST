@@ -4,8 +4,8 @@
 )
 $ErrorActionPreference = "Stop"
 . "$PSScriptRoot/windows-process.ps1"
-$registry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\HIVECAST"
-if (Test-Path $registry) { throw "Upgrade test requires a user without an existing HIVECAST installation" }
+$registry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\omnirec"
+if (Test-Path $registry) { throw "Upgrade test requires a user without an existing OmniRec installation" }
 
 function Assert-InstallerRejects([string]$Program, [string[]]$Arguments) {
     try { Invoke-Installer $Program $Arguments } catch {
@@ -34,9 +34,9 @@ try {
     # Legacy REG_SZ can combine Explorer direction marks, NSIS quotes and bytes after NUL.
     $legacyLocation = [string][char]0x202A + '"' + $dir + '"' + [char]0x202C + [char]0 + "trailing"
     Set-ItemProperty $registry InstallLocation $legacyLocation
-    $app = Join-Path $dir "HIVECAST.exe"
+    $app = Join-Path $dir "omnirec.exe"
     $uninstall = Join-Path $dir "uninstall.exe"
-    $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\HIVECAST.lnk"
+    $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\OmniRec.lnk"
     $oldUninstallerHash = (Get-FileHash $uninstall).Hash
     foreach ($path in @($uninstall, $shortcut)) {
         $lock = [IO.File]::Open($path, 'Open', 'Read', 'Read')
@@ -74,7 +74,7 @@ try {
     $reuseDir = Join-Path $work "复用 目录"
     Invoke-Installer $Setup @("--silent", "--dir", $reuseDir, "--no-shortcut")
     New-Item -ItemType Directory -Force -Path (Join-Path $reuseDir "data"), (Join-Path $reuseDir "Recording"), (Join-Path $reuseDir "cache") | Out-Null
-    $appProcess = Start-Process -FilePath (Join-Path $reuseDir "HIVECAST.exe") -PassThru
+    $appProcess = Start-Process -FilePath (Join-Path $reuseDir "omnirec.exe") -PassThru
     try {
         $deadline = [DateTime]::UtcNow.AddSeconds(45)
         while (-not (Test-Path (Join-Path $reuseDir "cache\thumbs")) -and [DateTime]::UtcNow -lt $deadline) {
@@ -102,7 +102,7 @@ try {
     Invoke-Installer $reuseUninst @("--uninstall", "--silent")
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     while ((Test-Path -LiteralPath $reuseUninst) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
-    if ((Test-Path -LiteralPath (Join-Path $reuseDir "cache")) -or -not (Test-Path -LiteralPath (Join-Path $reuseDir "data\hivecast.db")) -or -not (Test-Path -LiteralPath (Join-Path $reuseDir "Recording\clip.mp4"))) {
+    if ((Test-Path -LiteralPath (Join-Path $reuseDir "cache")) -or -not (Test-Path -LiteralPath (Join-Path $reuseDir "data\omnirec.db")) -or -not (Test-Path -LiteralPath (Join-Path $reuseDir "Recording\clip.mp4"))) {
         throw "Default uninstall did not clean cache/ while preserving data/ and Recording/"
     }
     Invoke-Installer $Setup @("--silent", "--dir", $reuseDir, "--no-shortcut")
@@ -113,18 +113,18 @@ try {
         throw "--purge-data uninstall did not remove data/ while keeping Recording/"
     }
 
-    # Verify registry-lost / moved HIVECAST directory can be upgraded/repaired in place without losing data/ or Recording/.
+    # Verify registry-lost / moved OmniRec directory can be upgraded/repaired in place without losing data/ or Recording/.
     $movedDir = Join-Path $work "迁移 目录"
     New-Item -ItemType Directory -Force -Path (Join-Path $movedDir "data"), (Join-Path $movedDir "Recording") | Out-Null
     $portable = Join-Path $work "green seed"
     Invoke-Installer $Setup @("--silent","--dir",$portable,"--no-shortcut")
-    Copy-Item -LiteralPath (Join-Path $portable "HIVECAST.exe") -Destination (Join-Path $movedDir "HIVECAST.exe")
+    Copy-Item -LiteralPath (Join-Path $portable "omnirec.exe") -Destination (Join-Path $movedDir "omnirec.exe")
     Invoke-Installer $Setup @("--uninstall","--silent","--dir",$portable)
-    Set-Content -LiteralPath (Join-Path $movedDir "data\hivecast.db") -Value "moved-db" -NoNewline
+    Set-Content -LiteralPath (Join-Path $movedDir "data\omnirec.db") -Value "moved-db" -NoNewline
     Set-Content -LiteralPath (Join-Path $movedDir "Recording\clip.mp4") -Value "moved-vid" -NoNewline
     Invoke-Installer $Setup @("--silent", "--dir", $movedDir, "--no-shortcut")
     if ((Get-ItemProperty $registry).InstallLocation -ne $movedDir -or
-        (Get-Content -LiteralPath (Join-Path $movedDir "data\hivecast.db") -Raw) -ne "moved-db" -or
+        (Get-Content -LiteralPath (Join-Path $movedDir "data\omnirec.db") -Raw) -ne "moved-db" -or
         (Get-Content -LiteralPath (Join-Path $movedDir "Recording\clip.mp4") -Raw) -ne "moved-vid") {
         throw "Registry-lost in-place repair did not preserve data/Recording or re-register InstallLocation"
     }

@@ -112,7 +112,7 @@
 
 ### 4.1 全局框架
 
-- 顶栏 48px：品牌标 + `HIVECAST` 字标（0.14em 字距）+ 三 Tab 分段控件 + 右侧语言（中/EN）、主题切换（日/月）、设置齿轮。
+- 顶栏 48px：品牌标 + `OmniRec` 字标（0.14em 字距）+ 三 Tab 分段控件 + 右侧语言（中/EN）、主题切换（日/月）、设置齿轮。
 - 主体：`main` 切换 Tab 时挂 `animate-fade-rise`（220ms），不做横向滑动。
 - 监控/媒体库在 `px-6 py-5` 容器内（最大 1360px）；观看页全出血。
 - 设置抽屉：`fixed inset-0 z-50`，遮罩 `bg-black/35 backdrop-blur-[2px]`，面板 440px、左侧描边、`animate-sheet` 240ms。

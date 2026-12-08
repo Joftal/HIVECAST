@@ -27,7 +27,7 @@ export interface DialogContentProps extends ComponentPropsWithoutRef<typeof Dial
   title: string;
   description?: string;
   children: ReactNode;
-  /** HIVECAST：sm 保持 Arc 的 440px，md 给添加房间这类较宽的表单，lg 给关注导入这类多列表格。 */
+  /** OmniRec：sm 保持 Arc 的 440px，md 给添加房间这类较宽的表单，lg 给关注导入这类多列表格。 */
   size?: "sm" | "md" | "lg";
   /** 入场缩放起始值；大尺寸弹窗传 1 可只做淡入上浮，避免边缘扩张。 */
   enterScale?: number;

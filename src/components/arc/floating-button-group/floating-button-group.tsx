@@ -24,9 +24,9 @@ export interface FloatingButtonGroupAction {
   iconOnly?: boolean;
   onSelect?: () => void;
   disabled?: boolean;
-  /** HIVECAST: 操作进行中，保留按钮宽度并显示 spinner。 */
+  /** OmniRec: 操作进行中，保留按钮宽度并显示 spinner。 */
   loading?: boolean;
-  /** HIVECAST: 给单条动作着色（观看=强调色，录制中=红色），共享高亮仍保持中性。 */
+  /** OmniRec: 给单条动作着色（观看=强调色，录制中=红色），共享高亮仍保持中性。 */
   tone?: "default" | "accent" | "danger";
   /** Marks an action that switches a mode on, such as Present. Sets aria-pressed and keeps a quiet tint while on. */
   pressed?: boolean;
@@ -57,7 +57,7 @@ export interface FloatingButtonGroupProps {
   tooltipSide?: "top" | "bottom" | "left" | "right";
   /** Called with the item id after the item's own onSelect. */
   onAction?: (id: string) => void;
-  /** HIVECAST: 托盘内的非交互前置内容，例如「已选 3 个」；不参与高亮和方向键。 */
+  /** OmniRec: 托盘内的非交互前置内容，例如「已选 3 个」；不参与高亮和方向键。 */
   leading?: ReactNode;
   className?: string;
   style?: CSSProperties;

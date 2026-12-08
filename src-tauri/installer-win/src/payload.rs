@@ -296,7 +296,7 @@ pub fn verify_embedded_payload(exe_path: &Path) -> io::Result<PayloadMeta> {
     Ok(located.meta)
 }
 
-const UNINSTALL_TRAILER: &[u8; 16] = b"HIVECAST-REMOVE1";
+const UNINSTALL_TRAILER: &[u8; 16] = b"OMNIREC-REMOVE01";
 
 pub fn is_uninstall_stub(path: &Path) -> bool {
     let check = || -> io::Result<bool> {
@@ -345,15 +345,15 @@ mod tests {
     fn pack_locate_extract_and_copy_uninstaller_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let stub = dir.path().join("stub.exe");
-        let app = dir.path().join("HIVECAST.exe");
-        let setup = dir.path().join("HIVECAST-setup.exe");
+        let app = dir.path().join("omnirec.exe");
+        let setup = dir.path().join("omnirec-setup.exe");
 
         let stub_bytes = b"MZ_FAKE_STUB_HEADER_BYTES_1234567890".repeat(32);
-        let app_bytes = b"HIVECAST_APP_BINARY_CONTENT_ABCDE_0123456789".repeat(2048);
+        let app_bytes = b"OMNIREC_APP_BINARY_CONTENT_ABCDE_0123456789".repeat(2048);
         fs::write(&stub, &stub_bytes).unwrap();
         fs::write(&app, &app_bytes).unwrap();
 
-        let meta = pack_installer(&stub, &app, "0.1.0", "HIVECAST.exe", &setup).unwrap();
+        let meta = pack_installer(&stub, &app, "0.1.0", "omnirec.exe", &setup).unwrap();
         assert_eq!(meta.version, "0.1.0");
         assert_eq!(meta.raw_size, app_bytes.len() as u64);
 
@@ -368,7 +368,7 @@ mod tests {
         assert_eq!(verify_embedded_payload(&setup).unwrap(), meta);
 
         // Extract and verify bytes + progress monotonically hits 100.
-        let out_exe = dir.path().join("installed/HIVECAST.exe");
+        let out_exe = dir.path().join("installed/omnirec.exe");
         let mut last = 0u8;
         extract_verified(&setup, &located, &out_exe, |pct| {
             assert!(pct >= last);
@@ -394,16 +394,16 @@ mod tests {
     fn extract_rejects_tampered_payload_and_cleans_temp_file() {
         let dir = tempfile::tempdir().unwrap();
         let stub = dir.path().join("stub.exe");
-        let app = dir.path().join("HIVECAST.exe");
-        let setup = dir.path().join("HIVECAST-setup.exe");
+        let app = dir.path().join("omnirec.exe");
+        let setup = dir.path().join("omnirec-setup.exe");
 
         fs::write(&stub, b"STUB_BYTES_0123456789").unwrap();
         fs::write(&app, b"PAYLOAD_CONTENT_0123456789".repeat(512)).unwrap();
-        pack_installer(&stub, &app, "0.1.0", "HIVECAST.exe", &setup).unwrap();
+        pack_installer(&stub, &app, "0.1.0", "omnirec.exe", &setup).unwrap();
 
         let mut located = locate_payload(&setup).unwrap().unwrap();
         located.meta.sha256 = "0".repeat(64);
-        let dest = dir.path().join("out/HIVECAST.exe");
+        let dest = dir.path().join("out/omnirec.exe");
         assert!(extract_verified(&setup, &located, &dest, |_| {}).is_err());
         assert!(!dest.exists());
         assert!(!dest.with_extension("exe.new").exists());

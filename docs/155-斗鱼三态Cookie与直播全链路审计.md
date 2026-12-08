@@ -40,7 +40,7 @@
 2. **应用真机**：release bundle 分别以扫码、网页、匿名三态启动，走真实「监控 → 观看 → 手动录制 → 停止」链路，读取 `record_session` 与 `ffprobe`。
 3. **代码与日志审计**：`src-tauri/src/platform/http.rs`、`credential.rs`、`platform/douyu.rs`、`douyu_auth.rs`；对应用日志、观看 ffmpeg 日志做敏感值扫描。
 
-测试前数据库备份：`/tmp/hivecast-before-douyu-audit.db`（扫码凭据完整）与 `/tmp/hivecast-dy-qr-final.db`（轮换后的扫码凭据）。所有录制文件在收尾删除。
+测试前数据库备份：`/tmp/omnirec-before-douyu-audit.db`（扫码凭据完整）与 `/tmp/omnirec-dy-qr-final.db`（轮换后的扫码凭据）。所有录制文件在收尾删除。
 
 ---
 
@@ -227,7 +227,7 @@ DB 从 `status=expired` 回到 `status=ok`，`credential_refresh` 为 `refreshed
 ### 7.5 设备号
 
 - 扫码 Cookie 没有 `dy_did`，但保留 `acf_devid`；`existing_device` 优先取 `dy_did` / `acf_did` / `acf_devid`，因此轮换请求的设备号稳定。
-- 适配器自身 `device_id() = md5("hivecast/douyu/{HOSTNAME}")`，本机为 `9ecb0ea4aaaf1ed95471df846bb89828`；这是观看/录制 CDN 请求使用的派生 did，不是账号 Cookie。
+- 适配器自身 `device_id() = md5("omnirec/douyu/{HOSTNAME}")`，本机为 `9ecb0ea4aaaf1ed95471df846bb89828`；这是观看/录制 CDN 请求使用的派生 did，不是账号 Cookie。
 - 网页 Cookie 有 `dy_did`/`acf_did`，但没有 LTP0；保存时不会把旧 LTP0 套到新 Cookie 上（154 的约束）。
 
 ---
@@ -301,8 +301,8 @@ DB 从 `status=expired` 回到 `status=ok`，`credential_refresh` 为 `refreshed
 - 测试会话：5 条手动录制，已随 `record_session` 清空；
 - 录制文件：`Recording/斗鱼/yyfyyf` 共 198 MB，已删除，目录 0 B；
 - 缓存：`view`、`thumbs` 已删除，仅保留 WebKit；
-- 数据库：恢复 `/tmp/hivecast-dy-qr-final.db` 后清空 room / record_session / media_file / task_history；`ui.theme=light`、`ui.language=zh-CN`、`monitor.interval_sec=30`、`post.mode=source`；bilibili / douyu 均 `status=ok`，斗鱼为轮换后的 18 项扫码 Cookie；
-- 应用与 ffmpeg 均已退出；无 `hivecast` 进程；
+- 数据库：恢复 `/tmp/omnirec-dy-qr-final.db` 后清空 room / record_session / media_file / task_history；`ui.theme=light`、`ui.language=zh-CN`、`monitor.interval_sec=30`、`post.mode=source`；bilibili / douyu 均 `status=ok`，斗鱼为轮换后的 18 项扫码 Cookie；
+- 应用与 ffmpeg 均已退出；无 `omnirec` 进程；
 - `/tmp/bili-db-cookie.txt`、`/tmp/dy-qr-cookie.txt`、`/tmp/dyprobe.mjs` 与测试截图在收尾删除，并执行 `pbcopy </dev/null`。
 
 ---

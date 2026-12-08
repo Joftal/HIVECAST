@@ -53,7 +53,7 @@ import {
 } from "../../lib/ipc";
 
 const PAGE_SIZE = 60;
-const VOLUME_KEY = "hivecast.mediaVolume";
+const VOLUME_KEY = "omnirec.mediaVolume";
 // 回放弹幕按播放位置附近取窗口：长录像的整轨可达几十 MB，不能一次塞进 webview。
 const DANMAKU_WINDOW_MS = 120_000;
 const DANMAKU_MARGIN_MS = 30_000;

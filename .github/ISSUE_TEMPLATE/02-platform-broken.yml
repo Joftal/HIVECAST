@@ -52,7 +52,7 @@ body:
     attributes:
       label: 版本与运行环境
       description: 可在「设置 → 关于」点击「复制版本与环境」粘贴
-      placeholder: "HIVECAST v0.1.0 | Windows x64 | FFmpeg 9.0.2"
+      placeholder: "OmniRec v0.1.0 | Windows x64 | FFmpeg 9.0.2"
     validations:
       required: true
 

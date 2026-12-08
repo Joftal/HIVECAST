@@ -16,7 +16,7 @@ export interface ThemeSwitchProps {
   onThemeChange: (next: Theme, variant: ThemeSwitchVariant, trigger: HTMLElement) => void;
   label?: string;
   iconOnly?: boolean;
-  /** HIVECAST: render as a bare icon button (no plate, border or shadow) so it can sit in a toolbar. */
+  /** OmniRec: render as a bare icon button (no plate, border or shadow) so it can sit in a toolbar. */
   bare?: boolean;
 }
 

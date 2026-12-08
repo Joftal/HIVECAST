@@ -3,7 +3,7 @@
    Compiling reqwest v0.13.5
    Compiling tokio-tungstenite v0.30.0
     Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 48s
-     Running unittests src/lib.rs (src-tauri/target/debug/build/hivecast/bfc122b6578292c8/out/hivecast_lib-bfc122b6578292c8)
+     Running unittests src/lib.rs (src-tauri/target/debug/build/omnirec/bfc122b6578292c8/out/omnirec_lib-bfc122b6578292c8)
 
 running 1 test
 test retention::tests::retention_keeps_a_group_when_a_post_receipt_appears_after_selection ... ok

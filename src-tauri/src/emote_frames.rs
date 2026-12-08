@@ -1,7 +1,7 @@
 mod decode;
 
 use crate::error::AppError;
-use hivecast_ipc::EmoteFrames;
+use omnirec_ipc::EmoteFrames;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 

@@ -279,7 +279,7 @@ fn export_ass_sidecars(track: &Path) -> Vec<std::path::PathBuf> {
 /// derivative owns its exact file, regardless of what another recording calls itself.
 pub(crate) fn owned_files(
     db: &Db,
-    session: &hivecast_ipc::RecordSession,
+    session: &omnirec_ipc::RecordSession,
 ) -> Result<Vec<std::path::PathBuf>, crate::error::AppError> {
     // A failed registration can have appeared after the retention candidate scan.
     db.recover_burn_output(&session.id)?;
@@ -481,7 +481,7 @@ mod tests {
     fn enforce_removes_every_artifact_of_a_session() {
         use std::time::{Duration, UNIX_EPOCH};
         let db = Db::open(Path::new(":memory:")).expect("内存库");
-        let dir = std::env::temp_dir().join(format!("hivecast-ret-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("omnirec-ret-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("建目录失败");
         let final_path = dir.join("旧录像.mp4");
         let started = crate::db::now_ts() - 3 * 86_400;
@@ -533,7 +533,7 @@ mod tests {
     fn enforce_removes_burn_sidecars_when_main_stem_changes() {
         let db = Db::open(Path::new(":memory:")).expect("内存库");
         let dir = std::env::temp_dir().join(format!(
-            "hivecast-ret-burn-{}-{}",
+            "omnirec-ret-burn-{}-{}",
             std::process::id(),
             uuid::Uuid::new_v4()
         ));
@@ -721,7 +721,7 @@ mod tests {
     #[test]
     fn enforce_keeps_the_session_when_an_artifact_cannot_be_removed() {
         let db = Db::open(Path::new(":memory:")).expect("内存库");
-        let dir = std::env::temp_dir().join(format!("hivecast-ret-busy-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("omnirec-ret-busy-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("建目录失败");
         // 把一个非空目录当作录像主文件：remove_file 会返回 EISDIR，模拟文件被占用/卷不可写。
         let final_path = dir.join("busy.mp4");
@@ -751,7 +751,7 @@ mod tests {
     #[test]
     fn enforce_keeps_the_session_when_the_parent_directory_is_gone() {
         let db = Db::open(Path::new(":memory:")).expect("内存库");
-        let dir = std::env::temp_dir().join(format!("hivecast-ret-gone-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("omnirec-ret-gone-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("建目录失败");
         let final_path = dir.join("外置盘录像.mp4");
         std::fs::write(&final_path, b"x").expect("写成品");
@@ -791,7 +791,7 @@ mod tests {
         let lock = main.with_extension("split.json.lock");
         std::fs::write(&main, b"video").unwrap();
         std::fs::write(&lock, b"").unwrap();
-        let session = hivecast_ipc::RecordSession {
+        let session = omnirec_ipc::RecordSession {
             id: "s-lock".into(),
             room_id: "r1".into(),
             started_at: 1,

@@ -3,9 +3,9 @@
 > **审查目标提交**：`d81fae642f245306460e29478ba6be890f7ca6c4`（`fix: 修复录制收尾、弹幕回放与媒体文件归属并整理审查报告`）  
 > **变更规模**：68 个文件（44 个产品源码/配置/绑定文件 `+4555 / -1380`，15 份 Markdown/HTML 文档与索引，14 个 `docs/assets/220..224` 证据资产）  
 > **审查日期**：2026-12-03  
-> **实机环境**：macOS 27.2.1（Build 26B131，Apple Silicon arm64，Retina 2×）；Homebrew FFmpeg 9.0.2（无 libass）+ 独立 libass FFmpeg 4.4（无同目录 `ffprobe`）；隔离测试目录运行最新编译的 `HIVECAST.app` Release 包（二进制 SHA-256：`9a10b1cb99c28eea7be8abcf332eb20a0a91c026e1379fbe229d0fd49cbc6d87`）  
+> **实机环境**：macOS 27.2.1（Build 26B131，Apple Silicon arm64，Retina 2×）；Homebrew FFmpeg 9.0.2（无 libass）+ 独立 libass FFmpeg 4.4（无同目录 `ffprobe`）；隔离测试目录运行最新编译的 `OmniRec.app` Release 包（二进制 SHA-256：`9a10b1cb99c28eea7be8abcf332eb20a0a91c026e1379fbe229d0fd49cbc6d87`）\
 > **真实主播样本**：B 站公开直播间 `545068`（老实憨厚的笑笑 / 德云色，在线约 29.8 万，匿名公开连接，完成了单段关自动 ASS、多段 60s 切分 + 开录后反转自动 ASS 开关、真实弹幕与自然 SC 采集、实机烧录与加锁合并）  
-> **数据安全**：实测前已备份并校验默认用户库 `hivecast.db`（`PRAGMA integrity_check = ok`），测后确认原库 SHA-256 逐字节不变（`0a5b27ae...`），无残留进程与电源断言。  
+> **数据安全**：实测前已备份并校验默认用户库 `omnirec.db`（`PRAGMA integrity_check = ok`），测后确认原库 SHA-256 逐字节不变（`0a5b27ae...`），无残留进程与电源断言。\
 > **后续修复**：本报告 §3 的 10 项 P1 已在提交 `ad0751a` 中逐项修复并推送 `origin/main`，20 项 P2 已在后续 P2 修复提交中完成并推送，8 项 P3 已在后续 P3 修复提交中完成并推送（P3-8 按产品决定不做旧内测兼容）。P1/P2/P3 的复现夹具与验收证据分别见 [226](226-P1问题确认修复与双平台验收.md)、[227](227-P2问题确认修复与双平台验收.md)、[228](228-P3问题确认修复与双平台验收.md)；逐项摘要见 §3.1.1、§3.2.1 与 §3.3.1。
 
 ---
@@ -36,7 +36,7 @@
 | :--- | :--- | :--- | :--- |
 | 前端 i18n | `pnpm check:i18n` | 通过（1,207 键） | 仅检中英键对齐，无法检出后端直返中文 |
 | 文档自检 | `pnpm check:docs` | 通过（225 份基线文档） | 仅检链接存在性，不检行号漂移 |
-| TypeScript & Release 构建 | `pnpm exec tsc -b` + `pnpm tauri build --bundles app` | 通过（`HIVECAST.app` 36.53 MiB） | Vite 提醒 `index`（611.73 kB）与 `hls`（578.17 kB）偏大 |
+| TypeScript & Release 构建 | `pnpm exec tsc -b` + `pnpm tauri build --bundles app` | 通过（`OmniRec.app` 36.53 MiB） | Vite 提醒 `index`（611.73 kB）与 `hls`（578.17 kB）偏大 |
 | Rust 格式与 Clippy | `cargo fmt --check`（双 crate）+ `cargo clippy --all-targets --locked -- -D warnings` | 通过（0 警告） | — |
 | Rust 默认单测 | `cargo test --locked`（主库 + `ipc-types`） | 主库 **597 通过 / 0 失败 / 31 忽略**；IPC **73 通过** | **发现**：直接运行 `cargo test` 会让 `ts-rs` 给 `src/lib/bindings/*.ts` 47 个文件加上行尾空格（`scripts/check-deps.sh` 执行后工作区会变脏，须补跑 `pnpm gen:bindings`） |
 | 忽略的 FFmpeg/大数据专项 | 16 项本地忽略单测 | **15/16 通过** | `post::tests::burn_1080p_respects_display_matrix` 在 Homebrew FFmpeg 9.0.2 下因无 libass 失败；切至独立 libass FFmpeg 4.4 后因测试夹具硬编码 `-display_rotation:v:0`（FFmpeg 5.0+ 参数）报错 `Option not found` 而失败（见 §3.3 第 6 项） |
@@ -47,10 +47,10 @@
 | 组别 | 本次实机执行内容 | 实际结果与证据 | 结论 |
 | :--- | :--- | :--- | :--- |
 | **M01 · FFmpeg 选择** | 1) 默认 Homebrew FFmpeg 9.0.2（无 libass）打开烧录弹窗；2) 设置页改指独立 libass FFmpeg 4.4（同目录无 `ffprobe`）后重开烧录弹窗并实烧 | 1) 预检正确识别 `0:31 · 1280×720 · 4.3 MB`、`缺少 libass，无法烧录` 且禁用开始按钮；2) 切换后立刻回退到 `/opt/homebrew/bin/ffprobe` 并显示 `libass 可用`，8 秒完成实烧 | 通过（并发切换竞态另见 P2-01） |
-| **M02 · 真实主播分段录制** | 公开直播间 B 站 `545068`（老实憨厚的笑笑）：<br>• 场次 1：`auto_ass=false` 录 31s 后手动停录<br>• 场次 2：`auto_ass=true` + `split_max_duration_sec=60`，开录后将全局 `auto_ass` 改为 `false`，录约 100s 后手动停录 | • 场次 1：录制中落盘 `.part0000.hivecast-ts`，收尾后生成 `4,518,011 B` FLV（`31.433s`，1280×720 H.264+AAC）、6 条 JSONL、219 B Profile、无自动 ASS，全片严格解码退出码 `0`。<br>• 场次 2：写入 `.part0000/0001.hivecast-ts`，切分为 2 段：`c91f88f7`（`60.133s`，`6,691,950 B`，15 条弹幕 `t=462..53698`，220 B Profile，2,424 B 自动 ASS）与 `d2ea4a5b`（`39.899s`，`3,460,818 B`，4 条弹幕含 **1 条自然 ¥2 SC**，`t=952..25467`，220 B Profile，1,944 B 自动 ASS），两段严格解码退出码均为 `0`。<br>• **实机发现缺陷**：第二段 `d2ea4a5b` 库内 `auto_ass=0`（首段为 `1`），证实 `db::create_clip` 漏拷 `auto_ass`。 | 主流程通过；检出 `create_clip` 漏拷 `auto_ass` |
+| **M02 · 真实主播分段录制** | 公开直播间 B 站 `545068`（老实憨厚的笑笑）：<br>• 场次 1：`auto_ass=false` 录 31s 后手动停录<br>• 场次 2：`auto_ass=true` + `split_max_duration_sec=60`，开录后将全局 `auto_ass` 改为 `false`，录约 100s 后手动停录 | • 场次 1：录制中落盘 `.part0000.omnirec-ts`，收尾后生成 `4,518,011 B` FLV（`31.433s`，1280×720 H.264+AAC）、6 条 JSONL、219 B Profile、无自动 ASS，全片严格解码退出码 `0`。<br>• 场次 2：写入 `.part0000/0001.omnirec-ts`，切分为 2 段：`c91f88f7`（`60.133s`，`6,691,950 B`，15 条弹幕 `t=462..53698`，220 B Profile，2,424 B 自动 ASS）与 `d2ea4a5b`（`39.899s`，`3,460,818 B`，4 条弹幕含 **1 条自然 ¥2 SC**，`t=952..25467`，220 B Profile，1,944 B 自动 ASS），两段严格解码退出码均为 `0`。<br>• **实机发现缺陷**：第二段 `d2ea4a5b` 库内 `auto_ass=0`（首段为 `1`），证实 `db::create_clip` 漏拷 `auto_ass`。 | 主流程通过；检出 `create_clip` 漏拷 `auto_ass` |
 | **M03 · WKWebView 回放** | 1) 26s 5 张 SC 素材（¥30–¥1000）自然起播至第 8 秒截屏；<br>2) 10 分钟 `testsrc2` 带画面时码录像自然跨 `3:00`（180s）、自然跨 `5:15`（315s）并直跳至 `8:22`（502s），对比进度条与画面时码 | 1) 第 8 秒自然起播在右侧完整显示 5 张 SC 卡片；<br>2) **确认 macOS 27 arm64 WKWebView 支持 MSE，实际走 `hls.js` 引擎**（非 Safari 原生 HLS 兜底）：<br>  • 跨 `3:00`（`start_ms=135000`）：控件 `198000ms`（3:18）vs 画面 **`00:03:17.200`**<br>  • 跨 `5:15`（`start_ms=270000`）：控件 `318000ms`（5:18）vs 画面 **`00:05:18.333`**<br>  • 直跳 `8:22`（`position_ms=459770`, `start_ms=414770`）：控件 `502000ms` vs 画面 **`00:08:22.133`**<br>  • 原生 HLS 兜底分支（无 MSE 环境）仍存在 P1-08 缺陷。 | WKWebView/`hls.js` 主链路通过；原生 HLS 分支仍有 P1 缺陷 |
 | **M04 · 旋转与烧录** | 1) 实录 B 站 FLV 跟随源烧录；<br>2) `1920×1080` + 90° 显示矩阵素材选 `1080p` 实烧 | 1) 产出 `11,717,982 B`（`31.500s`，1280×720 H.264+AAC），全片严格解码通过；<br>2) 预检显示 `0:04 · 1080×1920 · 3.1 MB`，3 秒烧完，ffprobe 实测成品 **`1080×1920`** H.264+AAC（未退化为 608×1080） | 通过（浮点数 rotation 解析缺口见 P2-14） |
-| **M06 · IOKit 与退出** | 开启 `prevent_sleep=true` 后监测 `pmset -g assertions`（烧录中/录制中/结束后）；录制中点红叉关窗并取消；空闲时从设置页点红叉退出 | • 烧录与录制中均观测到 `PreventUserIdleSystemSleep named: "HIVECAST is recording or watching"`，结束后约 3 秒释放；<br>• 录制中关窗被任务拦截弹窗挡住，点取消后录制完整无损；<br>• 空闲在设置页关窗约 0.5 秒干净退出，零残留进程与断言，SQLite `integrity_check = ok`。 | 常规退出通过；长合并/重试退出死等见 P1-01 |
+| **M06 · IOKit 与退出** | 开启 `prevent_sleep=true` 后监测 `pmset -g assertions`（烧录中/录制中/结束后）；录制中点红叉关窗并取消；空闲时从设置页点红叉退出 | • 烧录与录制中均观测到 `PreventUserIdleSystemSleep named: "OmniRec is recording or watching"`，结束后约 3 秒释放；<br>• 录制中关窗被任务拦截弹窗挡住，点取消后录制完整无损；<br>• 空闲在设置页关窗约 0.5 秒干净退出，零残留进程与断言，SQLite `integrity_check = ok`。 | 常规退出通过；长合并/重试退出死等见 P1-01 |
 | **M07 · APFS 权限与字幕保全** | 首次手动导出 ASS → `stat` 检查权限 → 追加编辑标记取 SHA-256 → 第二次手动导出 ASS | 首次导出生成 `0644`（`-rw-r--r--`）`1407 B` `.ass`；追加标记后 SHA-256 `2b378b40...`；再次导出另存为 `0644` `1407 B` `.export-1.ass`，原 `.ass` SHA-256 逐字节不变 | APFS 通过；exFAT 外置盘回归见 P1-04 |
 | **M09 · 锁轨合并与重并** | 对实录双段的首段 JSONL 执行 `chmod 000`，界面点击「合并本场 2 段」；再 `chmod 644` 恢复权限后重并 | 锁轨合并弹窗警告 `已合并：9.7 MB · 部分弹幕或字幕未能合并`，成品 `10,139,613 B`（`99.922s`）保留第二段 4 条事件且时间轴正确偏移至 `61085ms`/`74196ms`；解锁重并得到完整 19 条弹幕 | 通过（合并半发布卡死边界见 P1-03） |
 | **M11 / M12 · 英语、任务中心与暗色外观** | 切换深色模式验证设置内嵌弹幕面板；快速连点 `右侧→左侧→右侧` 验证落库；切英文进任务中心核查 | 暗色内嵌面板选中态清晰可读；快切最终落库 `"scSide":"right"`；英文任务中心正常列出 12 条历史与 `ffmpeg ready` / `Disk free 137 GB` | 基础项通过（任务中心/i18n/动图边界见 §3） |
@@ -95,9 +95,9 @@
 #### P1-05 · `owned_files` 在 `source_deleted=true` 时漏清分片/旁挂，且保留策略会拆散多段录像组【部分新引入 / 既有未修完】
 - **位置**：[retention.rs](../src-tauri/src/retention.rs#L105-L147)、[retention.rs](../src-tauri/src/retention.rs#L200-L228)、[db.rs](../src-tauri/src/db.rs#L2045-L2076)
 - **根因**：
-  1. `owned_files` 在 `source_deleted == true` 时将 `original` 置 `None`，跳过清理 `split.json`、`ffmpeg.pid`、`split-src`、`.partNNNN.hivecast-ts` 以及无 `danmaku_path` 时的旁挂，导致孤儿文件永久残留并占死 `recording_stem_in_use`。
+  1. `owned_files` 在 `source_deleted == true` 时将 `original` 置 `None`，跳过清理 `split.json`、`ffmpeg.pid`、`split-src`、`.partNNNN.omnirec-ts` 以及无 `danmaku_path` 时的旁挂，导致孤儿文件永久残留并占死 `recording_stem_in_use`。
   2. `retention::enforce_from_settings` 仍按单条 `record_session` 行计算过期/超额。当时间或容量红线落在多段录像的 Clip 0 与 Clip 1 之间时，会**单独删除 Clip 0**，留下 `group_id` 指向已删行的残缺分组（而手动删除在 [commands.rs:4691-4694](../src-tauri/src/commands.rs#L4691-L4694) 明确禁止拆散分组）。此外若 Clip 1 有 `burn_receipt` 或 `post_state='posting'`，`retention_rows` 也不会排除 Clip 0。
-- **修复建议**：保留策略以整组（`COALESCE(group_id, id)`）为淘汰单位，并检查组内所有成员的活跃任务/`burn_receipt`；删源后仍从 `source_path` 仅追踪专属内部文件（`split.json`/`ffmpeg.pid`/`split-src`/`.hivecast-ts`）。
+- **修复建议**：保留策略以整组（`COALESCE(group_id, id)`）为淘汰单位，并检查组内所有成员的活跃任务/`burn_receipt`；删源后仍从 `source_path` 仅追踪专属内部文件（`split.json`/`ffmpeg.pid`/`split-src`/`.omnirec-ts`）。
 
 #### P1-06 · 烧录发布期取消竞态覆盖补登记诊断，且 `persist_noclobber` 失败遗留脏 `burn_receipt`【`d81fae6` 新引入】
 - **位置**：[post.rs](../src-tauri/src/post.rs#L346-L350)、[post.rs](../src-tauri/src/post.rs#L1303-L1337)、[burn_output.rs](../src-tauri/src/db/burn_output.rs#L52-L72)、[commands.rs](../src-tauri/src/commands.rs#L1804-L1815)
@@ -219,10 +219,10 @@
    - [db.rs:50](../src-tauri/src/db.rs#L50) 初始建表 DDL 漏列 `burn_receipt`（仅靠 `migrate` 补列）；
    - [post.rs:2203](../src-tauri/src/post.rs#L2203) 忽略单测 `burn_1080p_respects_display_matrix` 使用 FFmpeg 5.0+ 的 `-display_rotation:v:0` 造夹具，在带 libass 的 FFmpeg 4.4 上无法执行；
    - [ipc.ts:448-455](../src/lib/ipc.ts#L448-L455) 新增 `danmakuEmoteFrames` 插在 `danmakuProfileGet` 的 JSDoc 注释下方导致注释错挂；
-   - [commands.rs:2342-2350](../src-tauri/src/commands.rs#L2342-L2350) `pending-merges/<key>.lock` 永不清理，失败的 `.hivecast-merge-<uuid>/` 目录也不在 `cleanup_stale_temp_files` 清理范围内；
+   - [commands.rs:2342-2350](../src-tauri/src/commands.rs#L2342-L2350) `pending-merges/<key>.lock` 永不清理，失败的 `.omnirec-merge-<uuid>/` 目录也不在 `cleanup_stale_temp_files` 清理范围内；
    - [scripts/check-deps.sh](../scripts/check-deps.sh#L57) 跑完 `ipc-types` 单测后未重跑 `pnpm gen:bindings`，会给 47 个 TS 绑定文件引入行尾空格脏 diff。
 7. **筛选态卡片展示与长路径 Toast 细节**：[RoomRecordingsPage.tsx:1468-1472](../src/features/media/RoomRecordingsPage.tsx#L1468-L1472) 在「仅看有弹幕」筛选开启且禁用 `+N` 时仍显示 `已加载 X/Y 段`；[toast-stack.module.css:19, 36-39](../src/components/arc/toast-stack/toast-stack.module.css#L19-L39) 未设 `overflow-wrap: anywhere`，超长绝对路径导出提示与多行合并警告可能水平裁切。
-8. **开发期旧分片格式切换说明**：内部录制分片由 `.partNNNN.ts` 改为 `.partNNNN.hivecast-ts` 后，升级前异常崩溃遗留的旧 `.partNNNN.ts` 分片将不再被 `collect_parts` 恢复或 `owned_files` 清理（[224](224-录制与弹幕剩余问题修复及Windows验证.md) 已注明按开发期新格式，面向老内测用户升级时需注意兼容性提示）。
+8. **开发期旧分片格式切换说明**：内部录制分片由 `.partNNNN.ts` 改为 `.partNNNN.omnirec-ts` 后，升级前异常崩溃遗留的旧 `.partNNNN.ts` 分片将不再被 `collect_parts` 恢复或 `owned_files` 清理（[224](224-录制与弹幕剩余问题修复及Windows验证.md) 已注明按开发期新格式，面向老内测用户升级时需注意兼容性提示）。
 
 #### 3.3.1 P3 修复结果（2026-12-03 补记）
 

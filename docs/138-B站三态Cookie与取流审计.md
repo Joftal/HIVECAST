@@ -36,7 +36,7 @@
 - 房间：`room_id=6`（哔哩哔哩英雄联盟赛事，LPL 直播中）。
 - 三份凭据：
   - **扫码**：应用数据库 `credential` 表中的 B 站 Cookie（AES-256-GCM 加密，`secret.bin` 解密后使用）。
-  - **网页**：`/Library/dshproject/HIVECAST/Cookie.txt` 中「哔哩哔哩Cookie：」那一行（26 个键、1262 字符）。
+  - **网页**：`/Library/dshproject/OmniRec/Cookie.txt` 中「哔哩哔哩Cookie：」那一行（26 个键、1262 字符）。
   - **匿名**：`credential::remove("bilibili")` 后不注入任何 Cookie。
 - 三种验证手段：
   1. 直接 HTTP：`nav`、`cookie/info`、`getRoomPlayInfo`、CDN Range GET。
@@ -91,7 +91,7 @@
 
 ### 5.2 匿名“4K/原画可用”的展示错误（已修）
 
-原实现 `/Library/dshproject/HIVECAST/src-tauri/src/platform/bilibili.rs:300` 把所有 codec 的 `accept_qn` 求并集，`available: accepted.contains(qn)`（原 `:472`）直接当作“可用”。但 `accept_qn` 是编码能力清单，匿名也会列 15000/10000；实际只能拿到 250。结果是未登录用户看到 4K/原画可选，选中后平台悄悄回 250。
+原实现 `/Library/dshproject/OmniRec/src-tauri/src/platform/bilibili.rs:300` 把所有 codec 的 `accept_qn` 求并集，`available: accepted.contains(qn)`（原 `:472`）直接当作“可用”。但 `accept_qn` 是编码能力清单，匿名也会列 15000/10000；实际只能拿到 250。结果是未登录用户看到 4K/原画可选，选中后平台悄悄回 250。
 
 修复：
 
@@ -169,20 +169,20 @@ probe 10000:[(30000,false),(20000,false),(15000,false),(10000,false),(400,false)
 
 ### 8.1 注入边界
 
-- `/Library/dshproject/HIVECAST/src-tauri/src/credential.rs:51 cookie_for_url` 只按域名找 Cookie；`:57 platform_for_host` 只匹配 `bilibili.com`、`b23.tv`（以及斗鱼/虎牙/抖音自己的域名）。
-- `/Library/dshproject/HIVECAST/src-tauri/src/platform/http.rs:203 send` 在请求未显式带 Cookie 时注入；`:213` 调 `cookie_for_url`。
+- `/Library/dshproject/OmniRec/src-tauri/src/credential.rs:51 cookie_for_url` 只按域名找 Cookie；`:57 platform_for_host` 只匹配 `bilibili.com`、`b23.tv`（以及斗鱼/虎牙/抖音自己的域名）。
+- `/Library/dshproject/OmniRec/src-tauri/src/platform/http.rs:203 send` 在请求未显式带 Cookie 时注入；`:213` 调 `cookie_for_url`。
 - CDN `*.bilivideo.com` 不匹配，因此不会拿到登录 Cookie；适配器实测 `cookie_to_cdn=false`。
 - 扫码、续期、`cookie/info` 等账号接口显式带 Cookie，不走全局注入。
 
 ### 8.2 录制器请求头
 
-`/Library/dshproject/HIVECAST/src-tauri/src/recorder.rs:2643 build_command` 只把候选的 `Referer`、`Origin`、`User-Agent` 交给 ffmpeg，不传 Cookie。ffmpeg 直接访问 CDN，因此 CDN 节点看不到 SESSDATA/bili_jct。
+`/Library/dshproject/OmniRec/src-tauri/src/recorder.rs:2643 build_command` 只把候选的 `Referer`、`Origin`、`User-Agent` 交给 ffmpeg，不传 Cookie。ffmpeg 直接访问 CDN，因此 CDN 节点看不到 SESSDATA/bili_jct。
 
 ### 8.3 重定向与日志
 
 - reqwest 0.12.28 的 `remove_sensitive_headers` 在跨 host/port 重定向时删除 `COOKIE`；B 站接口本次没有跨站重定向。
 - `http.rs:167 redact_url` 把 query 值全部替换为 `***`，错误与 `tracing` 日志都用脱敏 URL。
-- 日志检索：`~/Library/Logs/com.hivecast.desktop` 中 `SESSDATA`、`bili_jct`、`ac_time_value` 出现次数均为 0；数据库文件 `grep SESSDATA` 为 0；日志里 13 条 `bilivideo` 记录只有 host，没有 URL/query/expires/token。
+- 日志检索：`~/Library/Logs/com.omnirec.desktop` 中 `SESSDATA`、`bili_jct`、`ac_time_value` 出现次数均为 0；数据库文件 `grep SESSDATA` 为 0；日志里 13 条 `bilivideo` 记录只有 host，没有 URL/query/expires/token。
 - DB 中 Cookie 是 AES-256-GCM 密文；`Set-Cookie` 只解析，不写日志。
 - 需要留意的本地暴露面：ffmpeg 进程 argv 里会有带签名参数的流 URL（不是 Cookie），同机同用户可通过进程列表看到；应用日志没有打印它。
 
@@ -239,7 +239,7 @@ curl -s 'https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo?r
 单测：
 
 ```bash
-cd /Library/dshproject/HIVECAST/src-tauri
+cd /Library/dshproject/OmniRec/src-tauri
 cargo test --lib
 ```
 

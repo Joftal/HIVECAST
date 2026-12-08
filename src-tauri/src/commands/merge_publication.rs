@@ -13,7 +13,7 @@ pub(super) enum Journal {
 
 fn write_journal(receipt: &Path, value: &impl serde::Serialize) -> Result<(), AppError> {
     let mut tmp = tempfile::Builder::new()
-        .prefix(".hivecast-merge-journal-")
+        .prefix(".omnirec-merge-journal-")
         .tempfile_in(
             receipt
                 .parent()
@@ -118,7 +118,7 @@ pub(super) fn discard(receipt: &Path, parent: &Path, session_id: &str) -> Result
 
 pub(super) fn work_dir(parent: &Path, id: &str) -> Result<PathBuf, AppError> {
     let id = uuid::Uuid::parse_str(id).map_err(|e| AppError::Internal(e.to_string()))?;
-    Ok(parent.join(format!(".hivecast-merge-{id}")))
+    Ok(parent.join(format!(".omnirec-merge-{id}")))
 }
 
 const EXTENSIONS: [&str; 5] = ["mp4", "concat.txt", "jsonl", "ass", "danmaku.profile.json"];
@@ -142,10 +142,10 @@ fn clear_interrupted_writes(dir: &Path) -> std::io::Result<()> {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let reserved = [
-            ".hivecast-merge-chat-",
-            ".hivecast-merge-journal-",
-            ".hivecast-copy-",
-            ".hivecast-ass-",
+            ".omnirec-merge-chat-",
+            ".omnirec-merge-journal-",
+            ".omnirec-copy-",
+            ".omnirec-ass-",
         ]
         .iter()
         .any(|prefix| {
@@ -348,10 +348,10 @@ mod tests {
         let dir = work_dir(root.path(), &uuid::Uuid::new_v4().to_string()).unwrap();
         prepare(&dir).unwrap();
         for prefix in [
-            ".hivecast-merge-chat-",
-            ".hivecast-copy-",
-            ".hivecast-ass-",
-            ".hivecast-merge-journal-",
+            ".omnirec-merge-chat-",
+            ".omnirec-copy-",
+            ".omnirec-ass-",
+            ".omnirec-merge-journal-",
         ] {
             let file = tempfile::Builder::new()
                 .prefix(prefix)
@@ -360,9 +360,9 @@ mod tests {
             let (file, _) = file.keep().unwrap();
             drop(file);
         }
-        let user_file = dir.join(".hivecast-ass-notes.txt");
-        let user_dir = dir.join(".hivecast-copy-abcdef");
-        let outside = root.path().join(".hivecast-ass-ABC123");
+        let user_file = dir.join(".omnirec-ass-notes.txt");
+        let user_dir = dir.join(".omnirec-copy-abcdef");
+        let outside = root.path().join(".omnirec-ass-ABC123");
         std::fs::write(&user_file, b"keep").unwrap();
         std::fs::create_dir(&user_dir).unwrap();
         std::fs::write(&outside, b"keep").unwrap();

@@ -1,5 +1,5 @@
    Compiling windows-sys v0.61.2
-   Compiling hivecast-ipc v0.1.0 (U:\HIVECAST\src-tauri\ipc-types)
+   Compiling omnirec-ipc v0.1.0 (U:\OmniRec\src-tauri\ipc-types)
    Compiling mio v1.2.4
    Compiling socket2 v0.6.5
    Compiling winapi-util v0.1.11
@@ -41,9 +41,9 @@
    Compiling tauri-plugin-fs v2.7.1
    Compiling tauri-plugin-notification v2.8.1
    Compiling tauri-plugin-dialog v2.8.4
-   Compiling hivecast v0.1.0 (U:\HIVECAST\src-tauri)
+   Compiling omnirec v0.1.0 (U:\OmniRec\src-tauri)
     Finished `test` profile [unoptimized + debuginfo] target(s) in 47.03s
-     Running unittests src\lib.rs (src-tauri\target\debug\build\hivecast/4a7157d177b36a99\out\hivecast_lib-4a7157d177b36a99.exe)
+     Running unittests src\lib.rs (src-tauri\target\debug\build\omnirec/4a7157d177b36a99\out\omnirec_lib-4a7157d177b36a99.exe)
 
 running 669 tests
 test account::tests::qr_generate_returns_svg ... ignored, 需要访问 B 站 passport 接口

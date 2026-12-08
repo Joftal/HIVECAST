@@ -73,9 +73,9 @@ const checks = [
   [pkgPath, readJson(pkgPath).version],
   [tauriPath, readJson(tauriPath).version],
   [cargoPath, updateCargoPackageVersion(cargoPath, version)],
-  [lockPath, updateCargoLockVersion(lockPath, "hivecast", version)],
+  [lockPath, updateCargoLockVersion(lockPath, "omnirec", version)],
   [winInstallerCargoPath, updateCargoPackageVersion(winInstallerCargoPath, version)],
-  [winInstallerLockPath, updateCargoLockVersion(winInstallerLockPath, "hivecast-installer", version)],
+  [winInstallerLockPath, updateCargoLockVersion(winInstallerLockPath, "omnirec-installer", version)],
 ];
 for (const [path, actual] of checks) {
   if (actual !== version) {

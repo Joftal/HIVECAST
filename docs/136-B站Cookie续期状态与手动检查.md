@@ -23,7 +23,7 @@
 
 ### 2.1 唤醒点
 
-`/Library/dshproject/HIVECAST/src-tauri/src/account.rs`：
+`/Library/dshproject/OmniRec/src-tauri/src/account.rs`：
 
 - `save_cookie` 成功落库后，如果平台是 `bilibili`，调用 `wake_refresh_loop("保存 Cookie")`；
 - 扫码 `poll` 确认登录、`store_account` 成功后，调用 `wake_refresh_loop("扫码登录")`。
@@ -59,7 +59,7 @@ tokio::select! {
 
 ### 3.1 表结构
 
-`/Library/dshproject/HIVECAST/src-tauri/src/db.rs`：
+`/Library/dshproject/OmniRec/src-tauri/src/db.rs`：
 
 ```sql
 CREATE TABLE IF NOT EXISTS credential_refresh (
@@ -94,9 +94,9 @@ CREATE TABLE IF NOT EXISTS credential_refresh (
 
 ### 3.3 IPC
 
-`RefreshStatus` 定义在 `ipc-types`，由 `CredentialInfo.refresh_status` 一起返回；前端绑定在 `/Library/dshproject/HIVECAST/src/lib/bindings/RefreshStatus.ts`。
+`RefreshStatus` 定义在 `ipc-types`，由 `CredentialInfo.refresh_status` 一起返回；前端绑定在 `/Library/dshproject/OmniRec/src/lib/bindings/RefreshStatus.ts`。
 
-手动检查命令在 `/Library/dshproject/HIVECAST/src-tauri/src/commands.rs`：
+手动检查命令在 `/Library/dshproject/OmniRec/src-tauri/src/commands.rs`：
 
 ```rust
 #[tauri::command]
@@ -114,7 +114,7 @@ pub async fn bilibili_refresh_now(
 
 ## 4. 账号卡
 
-`/Library/dshproject/HIVECAST/src/features/settings/AccountSection.tsx`：
+`/Library/dshproject/OmniRec/src/features/settings/AccountSection.tsx`：
 
 - 第二行仍是「自动续期可用 / 不可用」；
 - `refreshable` 时，左侧显示：
@@ -298,7 +298,7 @@ pnpm app:build                            bundle 30.65 MiB
 ## 11. 复现命令
 
 ```bash
-cd /Library/dshproject/HIVECAST
+cd /Library/dshproject/OmniRec
 cargo fmt --check
 cargo check --all-targets
 cargo test --lib

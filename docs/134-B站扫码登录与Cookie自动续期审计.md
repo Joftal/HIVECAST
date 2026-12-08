@@ -1,6 +1,6 @@
 # 134 · B 站扫码登录与 Cookie 自动续期审计
 
-> 适用范围：审计 HIVECAST 当前 B 站登录实现，判断扫码、Cookie 保存、自动续期是否完整，并给出可落地的实现方案。
+> 适用范围：审计 OmniRec 当前 B 站登录实现，判断扫码、Cookie 保存、自动续期是否完整，并给出可落地的实现方案。
 > 结论先行：**扫码主流程可用，但自动续期完全未实现；扫码成功时的取 Cookie 方式存在一个必须在真机确认的高风险疑点。**
 > 调研日期：2026-11-10。本文写作时只做审计与方案；对应实现已在同日落地，见 [135](135-B站扫码取态与Cookie自动续期实现.md)。
 
@@ -29,7 +29,7 @@
 
 ### 2.1 扫码
 
-实现集中在 `/Library/dshproject/HIVECAST/src-tauri/src/account.rs`：
+实现集中在 `/Library/dshproject/OmniRec/src-tauri/src/account.rs`：
 
 - `account.rs:99` `bilibili_qr_start()`：GET `https://passport.bilibili.com/x/passport-login/web/qrcode/generate?source=main-fe-header`，只反序列化 `url` 与 `qrcode_key`。
 - `account.rs:143` `bilibili_qr_poll()`：GET `/x/passport-login/web/qrcode/poll`，用 `get_json_with_headers` 同时拿 JSON 与 `Set-Cookie`。
@@ -194,7 +194,7 @@ GET cookie/info
 
 ### 5.2 参考项目对比
 
-| 项目 | 做了什么 | 能否直接用于 HIVECAST |
+| 项目 | 做了什么 | 能否直接用于 OmniRec |
 | --- | --- | --- |
 | `bililive-go` | poll 代理把 `refresh_token/timestamp` 透传给前端；`handler.go:4100-4116` 只保留 SESSDATA/bili_jct/DedeUserID 等 | ❌ 只保存，不自动刷新 |
 | `biliLive-tools` | `packages/shared/src/task/bili.ts:1199-1280` 用 `TvQrcodeLogin.refresh` 每 24h 检查、到期 <10 天刷新 | ❌ 这是 TV 端 OAuth（accessToken/refreshToken），不是 Web SESSDATA |
@@ -202,7 +202,7 @@ GET cookie/info
 | `pexcn/bilibili-cookie-refresher` | 脚本依赖 `bilibili_api` | ❌ 上游仓库已关停 |
 | `yumoii789/bilibili-cookie-login` | 浏览器扩展，同账号 Cookie 变化时同步 | ❌ 不调用刷新接口 |
 
-**结论**：没有成熟的 Rust 实现可以直接用；唯一完整的协议样本是 GPL 的 Python 包。HIVECAST 应当**独立实现**，只依据公开协议与自己的抓包结果，不移植其代码。
+**结论**：没有成熟的 Rust 实现可以直接用；唯一完整的协议样本是 GPL 的 Python 包。OmniRec 应当**独立实现**，只依据公开协议与自己的抓包结果，不移植其代码。
 
 ### 5.3 合规与风险
 
@@ -289,7 +289,7 @@ GET cookie/info
 
 ## 8. 参考
 
-- HIVECAST：`src-tauri/src/account.rs`、`credential.rs`、`secret.rs`、`db.rs`、`platform/http.rs`、`state.rs`。
+- OmniRec：`src-tauri/src/account.rs`、`credential.rs`、`secret.rs`、`db.rs`、`platform/http.rs`、`state.rs`。
 - `bilibili-api-python 17.4.1`（PyPI wheel，仅协议参考，GPL-3.0-or-later）：`bilibili_api/data/api/credential.json`、`bilibili_api/utils/network.py`、`bilibili_api/login_v2.py`。
 - `bililive-go`：`src/servers/handler.go:4100-4116`、`src/servers/bilibili_login_test.go:22`。
 - `biliLive-tools`：`packages/shared/src/task/bili.ts:1199-1280`。

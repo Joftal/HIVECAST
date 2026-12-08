@@ -59,14 +59,14 @@
 
 ### 3.1 IPC 与 DB
 
-- `/Library/dshproject/HIVECAST/src-tauri/ipc-types/src/lib.rs`
+- `/Library/dshproject/OmniRec/src-tauri/ipc-types/src/lib.rs`
   - `QualitySegment { at: i64, qn: u32, quality: String, line: String }`，camelCase，TS 导出。
   - `RecordSession.quality_history: Vec<QualitySegment>`，旧记录反序列化为空数组。
-- `/Library/dshproject/HIVECAST/src-tauri/src/db.rs`
+- `/Library/dshproject/OmniRec/src-tauri/src/db.rs`
   - SCHEMA 增加 `quality_history TEXT`；`migrate` 对旧库执行 `ALTER TABLE record_session ADD COLUMN quality_history TEXT`。
   - `create_session` / `create_clip` 写 JSON；`SESSION_SELECT`/ `map_session` 读第 20 列，解析失败退化为空数组。
   - 新增 `update_session_quality(id, quality, line, history)`，只更新这三列。
-- `/Library/dshproject/HIVECAST/src/lib/bindings/QualitySegment.ts`、`RecordSession.ts` 由 `pnpm gen:bindings` 生成。
+- `/Library/dshproject/OmniRec/src/lib/bindings/QualitySegment.ts`、`RecordSession.ts` 由 `pnpm gen:bindings` 生成。
 
 ### 3.2 录制器
 
@@ -89,15 +89,15 @@
 
 ### 3.4 凭据状态与 B 站画质
 
-- `/Library/dshproject/HIVECAST/src-tauri/src/credential.rs`
+- `/Library/dshproject/OmniRec/src-tauri/src/credential.rs`
   - 新增内存 `STATUS`，`load_from_db` 同步灌入；`set` 写 ok，`remove` 清除；新增 `set_status` / `is_ok`。
   - `is_ok` = 有 Cookie 且 status == "ok"。
-- `/Library/dshproject/HIVECAST/src-tauri/src/account.rs`：标记过期、复验成功、复验失败写 DB 成功后同步内存状态。
-- `/Library/dshproject/HIVECAST/src-tauri/src/platform/bilibili.rs`：`anonymous = !credential::is_ok("bilibili")`，过期态按匿名封顶 `granted_qn`。
+- `/Library/dshproject/OmniRec/src-tauri/src/account.rs`：标记过期、复验成功、复验失败写 DB 成功后同步内存状态。
+- `/Library/dshproject/OmniRec/src-tauri/src/platform/bilibili.rs`：`anonymous = !credential::is_ok("bilibili")`，过期态按匿名封顶 `granted_qn`。
 
 ### 3.5 文案
 
-`/Library/dshproject/HIVECAST/src/i18n/zh-CN.json` 与 `en-US.json` 的 `notice.qualityFallback` 改为中性：
+`/Library/dshproject/OmniRec/src/i18n/zh-CN.json` 与 `en-US.json` 的 `notice.qualityFallback` 改为中性：
 
 - zh：「录制画质已调整」/「{{host}} 的实际录制画质为 {{detail}}，录像不会中断」
 - en：「Recording quality changed」/「Recording for {{host}} is now at {{detail}}. The recording will continue」

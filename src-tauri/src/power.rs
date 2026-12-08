@@ -39,7 +39,7 @@ mod imp {
     const LEVEL_ON: c_uint = 255;
     const ASSERTION_TYPE: &str = "PreventUserIdleSystemSleep";
     // pmset 只认 ASCII 名称：用中文名创建断言，系统会显示成空字符串。
-    const ASSERTION_NAME: &str = "HIVECAST is recording or watching";
+    const ASSERTION_NAME: &str = "OmniRec is recording or watching";
 
     // IOPMAssertionID 是 UInt32，不能用 c_ulong（macOS 上是 64 位），否则会写坏栈。
     static ASSERTION: Mutex<Option<c_uint>> = Mutex::new(None);
@@ -137,7 +137,7 @@ mod imp {
             }
             let (tx, rx) = channel::<()>();
             std::thread::Builder::new()
-                .name("hivecast-wake".into())
+                .name("omnirec-wake".into())
                 .spawn(move || {
                     // ES_CONTINUOUS 让标记一直有效，直到本线程改成别的值或退出。
                     unsafe {

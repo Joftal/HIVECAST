@@ -9,7 +9,7 @@
 - Arc 是 **shadcn 兼容 registry**，不是 npm 组件库：组件源码装进仓库，样式走 **CSS Modules + CSS 变量**，不写 Tailwind 类。
 - 已装好 `components.json`（含 `@uiarc` registry）、`@/` 路径别名、`clsx` / `tailwind-merge` / `lucide-react` / `motion` 依赖。
 - 已装 `arc-foundation`（`src/components/arc/foundation.css`）与首个示例组件 `theme-switch`（连带 `button`、motion tokens）。
-- 新增 `src/styles/arc-bridge.css`，把 Arc 的语义 token 映射到 HIVECAST 的 `--c-*` 面板，并统一控制高度与控件字号。
+- 新增 `src/styles/arc-bridge.css`，把 Arc 的语义 token 映射到 OmniRec 的 `--c-*` 面板，并统一控制高度与控件字号。
 - 开发期预览台：`pnpm dev` 后访问 `http://localhost:1420/?arc-lab=1`，文件 `src/features/design/ArcLab.tsx`。
 - 未做：没有引入 Pro 组件，其余页面与控件仍是原实现。
 

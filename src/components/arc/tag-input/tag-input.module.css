@@ -1,5 +1,5 @@
 .field { display: grid; width: 100%; min-width: 0; }
-/* HIVECAST: 表格内联编辑的紧凑版本；隐藏可见 label，压缩标签和输入行高度。 */
+/* OmniRec: 表格内联编辑的紧凑版本；隐藏可见 label，压缩标签和输入行高度。 */
 .compact label { display: none; }
 .compact .content { min-height: 28px; padding: 3px; gap: 4px; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
 .compact .tag { min-height: 22px; flex: none; font-size: var(--text-xs); padding: 0 2px 0 7px; }

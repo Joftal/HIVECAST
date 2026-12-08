@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
-use hivecast_ipc::{AppNotice, QrPoll, QrTicket, RefreshStatus};
+use omnirec_ipc::{AppNotice, QrPoll, QrTicket, RefreshStatus};
 use rand::RngExt;
 use reqwest::header::{HeaderMap, ORIGIN, REFERER, SET_COOKIE};
 use reqwest::redirect::Policy;
@@ -1541,7 +1541,7 @@ async fn revalidate_inner(db: &Db, app: &AppHandle, force: bool) {
 }
 
 /// 登录确认后给命令层用：把刚写入的账号信息转成界面条目。
-fn credential_info(db: &Db, platform: &str) -> Option<hivecast_ipc::CredentialInfo> {
+fn credential_info(db: &Db, platform: &str) -> Option<omnirec_ipc::CredentialInfo> {
     let row = db
         .credentials()
         .ok()?

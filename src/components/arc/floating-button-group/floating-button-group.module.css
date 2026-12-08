@@ -30,7 +30,7 @@
 .highlight { position: absolute; z-index: 1; top: 0; left: 0; border-radius: var(--fbg-radius); background: var(--fbg-highlight); pointer-events: none; transition: background-color var(--duration-fast) var(--ease-standard); }
 .highlight[data-pressing] { background: var(--fbg-highlight-press); transition-duration: var(--duration-instant); }
 
-/* HIVECAST: 托盘内的静态状态文案（如「已选 3 个」），不参与共享高亮、焦点和方向键。 */
+/* OmniRec: 托盘内的静态状态文案（如「已选 3 个」），不参与共享高亮、焦点和方向键。 */
 .leading { position: relative; z-index: 2; flex: none; align-self: center; padding: 0 var(--fbg-pad-x); color: var(--text-secondary); font-size: var(--text-xs); font-weight: 500; letter-spacing: var(--tracking-body); white-space: nowrap; }
 
 /* Buttons are not positioned, so the highlight measures them against the tray and stacks above their background. */
@@ -40,7 +40,7 @@
 .item[data-icon-only] { width: var(--fbg-h); padding: 0; }
 .item[data-active], .item[aria-pressed="true"] { color: var(--foreground); }
 .item[aria-pressed="true"] { background: var(--fbg-on); }
-/* HIVECAST: 单条动作保留语义色，共享高亮仍用中性色，避免整组变成彩虹。 */
+/* OmniRec: 单条动作保留语义色，共享高亮仍用中性色，避免整组变成彩虹。 */
 .item[data-tone="accent"] { color: var(--accent-strong); }
 .item[data-tone="danger"] { color: var(--danger); }
 .item[data-loading] { cursor: progress; }

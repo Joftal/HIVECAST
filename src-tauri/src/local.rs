@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
 
-use hivecast_ipc::Playback;
+use omnirec_ipc::Playback;
 use tokio::process::Child;
 #[cfg(test)]
 use tokio::process::Command;

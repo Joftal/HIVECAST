@@ -1,8 +1,8 @@
-HIVECAST macOS 定向验收证据摘要
+OmniRec macOS 定向验收证据摘要
 ================================
 被测提交：64299216b06fa55ff3d5e40048771d0800331d01
 Actions 运行：47603318078（Build macOS-arm64 success）
-产物：hivecast-macos-arm64 / HIVECAST-v0.1.0-macOS-arm64.dmg（DMG 17,711,792 B；artifact ZIP 17,635,388 B）
+产物：omnirec-macos-arm64 / OmniRec-v0.1.0-macOS-arm64.dmg（DMG 17,711,792 B；artifact ZIP 17,635,388 B）
 DMG SHA-256：c1cdafbed63510f09dcd1444763a286e2f50958fef320bdf736b24a4a3b5fc35
 主程序 SHA-256：c863e06030f83d961145a93524bd1474704064f283d381aa60cfb5b516be6b2e
 应用版本：0.1.0（CFBundleShortVersionString / CFBundleVersion 均为 0.1.0）
@@ -12,9 +12,9 @@ FFmpeg / ffprobe：9.0.2（/opt/homebrew/bin）
 Gatekeeper：spctl 对 DMG 与 app 均 rejected（source=no usable signature）；按项目“不签名/不公证”发布策略记录，未计为失败
 DMG 校验：hdiutil verify VALID
 架构：lipo -archs 输出 arm64
-安装：DMG 挂载后复制到隔离安装目录；另复制到 /Applications 启动一次，随后删除 /Applications/HIVECAST.app
-首次启动：进入监控页，隔离数据根生成 hivecast.db，默认库未写入
-默认库备份：~/Library/Application Support/com.hivecast.desktop/hivecast.db 使用 SQLite .backup 备份，quick_check=ok；前后未写入默认库
+安装：DMG 挂载后复制到隔离安装目录；另复制到 /Applications 启动一次，随后删除 /Applications/OmniRec.app
+首次启动：进入监控页，隔离数据根生成 omnirec.db，默认库未写入
+默认库备份：~/Library/Application Support/com.omnirec.desktop/omnirec.db 使用 SQLite .backup 备份，quick_check=ok；前后未写入默认库
 
 一、录制中退出
 ----------------
@@ -30,7 +30,7 @@ DMG 校验：hdiutil verify VALID
 
 退出入口与取消：
 - Cmd+Q：11:54:43 出现“有任务正在进行”；取消后 part0000 从 6,029,312 B 增至 9,699,328 B，会话仍 recording。
-- 应用菜单 Quit HIVECAST：11:55:08 出现同一对话框；取消后 part0000 从 9,699,328 B 增至 17,301,504 B，会话仍 recording。
+- 应用菜单 Quit OmniRec：11:55:08 出现同一对话框；取消后 part0000 从 9,699,328 B 增至 17,301,504 B，会话仍 recording。
 - Dock 右键“退出”：通过 System Events 触发 Dock 菜单；11:56:56 出现同一对话框；取消后 part0000 从 17,301,504 B 增至 51,904,512 B，会话仍 recording。
 - 同一会话 PID 与录制 FFmpeg PID 全程未变。
 

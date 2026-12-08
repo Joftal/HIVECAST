@@ -1,17 +1,17 @@
 M16 补测读数
 
 DMG:
-- 文件：src-tauri/target/release/bundle/dmg/HIVECAST_0.1.0_arm64.dmg
+- 文件：src-tauri/target/release/bundle/dmg/OmniRec_0.1.0_arm64.dmg
 - SHA-256：110a16316aa77d20abb0d48b481ce0c8a897a8f5e3187760df4d558f427f44ec
 - hdiutil verify：VALID
 - DMG 签名：未签名；spctl rejected / no usable signature
-- 挂载点：/Volumes/HIVECAST；含 HIVECAST.app、Applications -> /Applications、背景与图标
+- 挂载点：/Volumes/OmniRec；含 OmniRec.app、Applications -> /Applications、背景与图标
 - app codesign --verify --deep --strict：通过（adhoc）
 - app spctl：rejected（无 Developer ID/公证）
-- 已 ditto 到 /Volumes/HIVECAST-QA/Applications/HIVECAST.app 并启动成功
+- 已 ditto 到 /Volumes/OmniRec-QA/Applications/OmniRec.app 并启动成功
 
 外置卷:
-- /Volumes/HIVECAST-QA，APFS，由 2 GB sparse image 挂载
+- /Volumes/OmniRec-QA，APFS，由 2 GB sparse image 挂载
 - 应用数据/缓存/日志/媒体/WebView 全部位于该卷
 - 哨兵 5 文件两次启动前后 SHA-256 一致
 - 合并输出 16.000 s、107,191 B、视频单轨、严格解码 rc=0；源散列不变；合并临时目录已清理
@@ -25,10 +25,10 @@ DMG:
 - 混合 2x/1x DPI 与屏幕移除恢复通过；物理第二屏未验证
 
 OS-007:
-- 录制中启动无关 ffmpeg 哨兵；SIGKILL HIVECAST 后重启
+- 录制中启动无关 ffmpeg 哨兵；SIGKILL OmniRec 后重启
 - 哨兵仍存活；录制 FFmpeg 被回收；会话恢复 aborted/app_exit 40.766 s / 5,840,143 B
 
 OS-008:
-- 录制中 pmset 断言：pid(hivecast) PreventUserIdleSystemSleep named "HIVECAST is recording or watching"
-- 录制结束/重启后无 HIVECAST 断言
+- 录制中 pmset 断言：pid(omnirec) PreventUserIdleSystemSleep named "OmniRec is recording or watching"
+- 录制结束/重启后无 OmniRec 断言
 - 未覆盖观看/后处理/关闭偏好/反复切换

@@ -11,7 +11,7 @@ import styles from "./checkbox.module.css";
 export interface CheckboxProps extends ComponentPropsWithoutRef<typeof CheckboxPrimitive.Root> {
   label?: string;
   description?: string;
-  /** HIVECAST: `overlay` 用在视频封面/缩略图上，给未选中方块加深色底和白色描边。 */
+  /** OmniRec: `overlay` 用在视频封面/缩略图上，给未选中方块加深色底和白色描边。 */
   tone?: "default" | "overlay";
 }
 

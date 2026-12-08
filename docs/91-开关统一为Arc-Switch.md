@@ -38,7 +38,7 @@
 
 - **尺寸**：轨道 42×24、圆角胶囊、内边距 3、thumb 18；外层保留 32px 最小点击高度，和 `row`、工具栏的 32px 控件同高。
 - **开启态**：轨道底色用 `--control-on`（本项目强调色），thumb 用 `--control-thumb-on`；浅色主题是蓝轨白 thumb，深色主题是琥珀轨暖黑 thumb。关闭态轨道用 `--control-track`，hover 时略深。
-- **深色桥接修正**：`arc-bridge.css` 从只写 `:root` 改为 `:root, :root[data-theme="dark"]`。foundation 的暗色块选择器权重更高，之前会盖掉桥接值，导致 Arc 开关在深色下用回中性白轨；现在开关和其它 Arc 控件都跟随 HIVECAST 的暖黑 + 琥珀。
+- **深色桥接修正**：`arc-bridge.css` 从只写 `:root` 改为 `:root, :root[data-theme="dark"]`。foundation 的暗色块选择器权重更高，之前会盖掉桥接值，导致 Arc 开关在深色下用回中性白轨；现在开关和其它 Arc 控件都跟随 OmniRec 的暖黑 + 琥珀。
 - **按压**：按住指针或 Space 时 thumb 向对侧加宽 5px，松开后回弹；状态切换后再叠加一次 1.16×/1× 的横向弹性，让 thumb 像一个有质量的滑块。
 - **减少动态效果**：取消按压拉伸与状态过渡，thumb 立即落到目标位置。
 - **焦点**：Arc 组件自身 `focus-visible` 不画 outline；桌面壳守卫已全局关闭蓝色焦点框，输入框仍靠边框提示焦点。

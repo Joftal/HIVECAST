@@ -6,7 +6,7 @@
 //! 折中方案：密钥放在数据目录下的 0600 文件里，Cookie 用 AES-256-GCM 加密后落库。
 //!
 //! 威胁模型（写清楚，别给人虚假安全感）：
-//! - 防：把 hivecast.db 拷走 / 云同步 / 备份时泄露 Cookie；
+//! - 防：把 omnirec.db 拷走 / 云同步 / 备份时泄露 Cookie；
 //! - 不防：同一用户下的恶意进程（它能读密钥文件，也就能解密）。
 //!   真要做到后者，需要系统钥匙串 + 签名，属于 v1.1 的事。
 
@@ -177,7 +177,7 @@ mod tests {
     fn temp_secret(tag: &str) -> (Secret, std::path::PathBuf) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static SEQ: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("hivecast-secret-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("omnirec-secret-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(format!(
             "secret-{tag}-{}.bin",

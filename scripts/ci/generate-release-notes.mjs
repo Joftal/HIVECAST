@@ -184,7 +184,7 @@ function formatCommitBullet(commit, repo) {
 export function buildReleaseNotes({
   version,
   signMacos = false,
-  repo = "Joftal/HIVECAST",
+  repo = "Joftal/OmniRec",
   prevTag = null,
   commits = [],
   totalCommits = commits.length,
@@ -227,8 +227,8 @@ export function buildReleaseNotes({
     "",
     "## 安装说明",
     "",
-    `- **macOS（Apple Silicon / arm64）**：打开 \`HIVECAST-v${cleanVersion}-macOS-arm64.dmg\`，将应用拖入「应用程序」（${macosSignNote}）。`,
-    `- **Windows（x64）**：运行 \`HIVECAST-v${cleanVersion}-Windows-x64-setup.exe\` 安装或覆盖升级（新安装优先使用安装目录，升级沿用已有档案；卸载保留录像，可选择清理此安装的账号设置），或解压 \`HIVECAST-v${cleanVersion}-Windows-x64-portable.zip\` 运行。`,
+    `- **macOS（Apple Silicon / arm64）**：打开 \`OmniRec-v${cleanVersion}-macOS-arm64.dmg\`，将应用拖入「应用程序」（${macosSignNote}）。`,
+    `- **Windows（x64）**：运行 \`OmniRec-v${cleanVersion}-Windows-x64-setup.exe\` 安装或覆盖升级（新安装优先使用安装目录，升级沿用已有档案；卸载保留录像，可选择清理此安装的账号设置），或解压 \`OmniRec-v${cleanVersion}-Windows-x64-portable.zip\` 运行。`,
     "- **使用提示**：录制需本机安装 FFmpeg；文件校验见 `SHA256SUMS.txt`；应用内「设置 → 关于」支持自动检测新版本。",
     "",
   );
@@ -277,7 +277,7 @@ function parseArgs(argv) {
     version: "",
     out: null,
     signMacos: false,
-    repo: process.env.GITHUB_REPOSITORY || "Joftal/HIVECAST",
+    repo: process.env.GITHUB_REPOSITORY || "Joftal/OmniRec",
     from: null,
     to: "HEAD",
     maxCommits: 80,

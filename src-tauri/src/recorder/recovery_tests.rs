@@ -253,14 +253,14 @@ async fn legacy_incomplete_subtitles_are_repaired_after_manifest_cleanup() {
         assert!(dir.path().read_dir().unwrap().flatten().any(|e| {
             e.file_name()
                 .to_string_lossy()
-                .starts_with(".hivecast-ass-backup-")
+                .starts_with(".omnirec-ass-backup-")
                 && std::fs::read(e.path().join("original.ass")).unwrap() == partial
         }));
     }
     // An older, intentionally shortened but valid subtitle has no ownership receipt.
     let export = std::fs::read_to_string(&ass)
         .unwrap()
-        .replace("; HIVECAST subtitle export\n", "");
+        .replace("; OmniRec subtitle export\n", "");
     let second = export.rfind("Dialogue: ").unwrap();
     let edited = &export[..second];
     std::fs::write(&ass, edited).unwrap();

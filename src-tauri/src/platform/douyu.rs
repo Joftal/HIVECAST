@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use hivecast_ipc::QualityInfo;
+use omnirec_ipc::QualityInfo;
 use serde::Deserialize;
 use serde_json::json;
 use url::Url;
@@ -65,7 +65,7 @@ fn device_id() -> String {
         .or_else(system_hostname)
         .or_else(|| std::env::var("USER").ok().filter(|s| !s.trim().is_empty()))
         .unwrap_or_default();
-    let material = format!("hivecast/douyu/{seed}");
+    let material = format!("omnirec/douyu/{seed}");
     md5::compute(material.as_bytes())
         .0
         .iter()

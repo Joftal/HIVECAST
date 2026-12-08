@@ -1,12 +1,12 @@
 /* Arc (uiarc.dev) 组件 token 桥接。
    Arc 的组件只认 --background / --surface / --foreground / --border / --accent 这一层语义变量，
-   这里把它们映射到 HIVECAST 的 --c-* 面板，让新引入的控件和现有界面同色、同圆角、同阴影。
+   这里把它们映射到 OmniRec 的 --c-* 面板，让新引入的控件和现有界面同色、同圆角、同阴影。
    组件自身的尺寸、字号不在这里统一，按引入的控件逐个调。
 
    导入顺序（main.tsx）：foundation.css → styles/index.css → 本文件。 */
 
 /* 同时写 :root[data-theme="dark"]：foundation.css 的暗色块选择器权重更高，
-   只写 :root 会让 Arc 组件在深色下退回它自己的中性色，而不是 HIVECAST 的暖黑+琥珀。 */
+   只写 :root 会让 Arc 组件在深色下退回它自己的中性色，而不是 OmniRec 的暖黑+琥珀。 */
 :root,
 :root[data-theme="dark"] {
   /* 表面与文字 */

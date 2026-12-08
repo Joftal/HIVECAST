@@ -1,6 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 
-use hivecast_ipc::RecordSession;
+use omnirec_ipc::RecordSession;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 

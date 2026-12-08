@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Deserializer};
 
-use hivecast_ipc::{DouyuFollowingPage, LiveStatus};
+use omnirec_ipc::{DouyuFollowingPage, LiveStatus};
 
 use super::http;
 use super::PlatformError;

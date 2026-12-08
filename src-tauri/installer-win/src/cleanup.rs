@@ -7,8 +7,8 @@ use std::{
     time::Duration,
 };
 
-const WEBVIEW_MARKER: &str = ".hivecast-webview";
-const WEBVIEW_MARKER_CONTENT: &[u8] = b"HIVECAST WebView2 v1";
+const WEBVIEW_MARKER: &str = ".omnirec-webview";
+const WEBVIEW_MARKER_CONTENT: &[u8] = b"OmniRec WebView2 v1";
 
 fn regular(path: &Path, directory: bool) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| {
@@ -126,7 +126,7 @@ fn is_merge_artifact(name: &str) -> bool {
 }
 
 pub fn product_db(dir: &Path) -> Option<Connection> {
-    let file = dir.join("hivecast.db");
+    let file = dir.join("omnirec.db");
     if !regular(dir, true) || !regular(&file, false) {
         return None;
     }
@@ -244,7 +244,7 @@ fn clean_runtime(root: &Path, protected: Option<&[PathBuf]>) -> io::Result<()> {
 
 fn is_app_log(name: &str) -> bool {
     let Some(stamp) = name
-        .strip_prefix("hivecast-")
+        .strip_prefix("omnirec-")
         .and_then(|s| s.strip_suffix(".log"))
     else {
         return false;
@@ -270,10 +270,10 @@ fn purge_profile(dir: &Path, protected: &[PathBuf]) -> io::Result<()> {
         "instance.lock",
         "secret.bin",
         "secret.bin.bak",
-        "hivecast.db-wal",
-        "hivecast.db-shm",
-        "hivecast.db-journal",
-        "hivecast.db",
+        "omnirec.db-wal",
+        "omnirec.db-shm",
+        "omnirec.db-journal",
+        "omnirec.db",
     ] {
         let src = dir.join(name);
         if !regular(&src, false) {
@@ -324,11 +324,11 @@ fn purge_profile(dir: &Path, protected: &[PathBuf]) -> io::Result<()> {
 pub fn clean(root: &Path, purge: bool) -> Result<(), String> {
     let fallback = std::env::var_os("APPDATA")
         .map(PathBuf::from)
-        .map(|p| p.join("com.hivecast.desktop"));
-    let override_dir = std::env::var_os("HIVECAST_DATA_DIR")
+        .map(|p| p.join("com.omnirec.desktop"));
+    let override_dir = std::env::var_os("OMNIREC_DATA_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    let media_override = std::env::var_os("HIVECAST_MEDIA_DIR")
+    let media_override = std::env::var_os("OMNIREC_MEDIA_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     clean_with_env(
@@ -350,7 +350,7 @@ fn clean_with_env(
     let data = root.join("data");
     let class = crate::install_receipt::read(root).and_then(|(_, class)| class);
     // 1) 解耦「只读核对受保护录像路径」与「是否允许 --purge-data 删除该档案」：
-    //    即使系统档案属于旧版 %APPDATA%、多安装共享或 HIVECAST_DATA_DIR，仍应只读查询录像路径
+    //    即使系统档案属于旧版 %APPDATA%、多安装共享或 OMNIREC_DATA_DIR，仍应只读查询录像路径
     //    并正常清理本安装目录下的 cache/logs/webview。
     let local_db =
         if override_dir.is_none() && !matches!(class.as_deref(), Some("system" | "external")) {
@@ -438,7 +438,7 @@ mod tests {
         fs::create_dir_all(historic.parent().unwrap()).unwrap();
         fs::write(&historic, b"old video").unwrap();
         fs::write(library.join("new.mp4"), b"new video").unwrap();
-        let db = Connection::open(dir.join("hivecast.db")).unwrap();
+        let db = Connection::open(dir.join("omnirec.db")).unwrap();
         db.execute_batch("CREATE TABLE app_setting(key TEXT,value TEXT);CREATE TABLE room(room_key TEXT);
             CREATE TABLE record_session(file_path TEXT,source_path TEXT,danmaku_path TEXT,split_manifest TEXT);
             CREATE TABLE credential(platform TEXT); CREATE TABLE media_file(path TEXT);").unwrap();
@@ -469,7 +469,7 @@ mod tests {
         assert_eq!(fs::read(library.join("new.mp4")).unwrap(), b"new video");
         assert_eq!(fs::read(dir.join("project.txt")).unwrap(), b"user");
         assert!(!dir.join("secret.bin").exists());
-        assert!(!dir.join("hivecast.db").exists());
+        assert!(!dir.join("omnirec.db").exists());
     }
 
     #[test]
@@ -546,13 +546,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("data");
         fs::create_dir(&dir).unwrap();
-        let file = dir.join("hivecast.db");
+        let file = dir.join("omnirec.db");
         let db = Connection::open(&file).unwrap();
         db.execute_batch("CREATE TABLE app_setting(key TEXT,value TEXT); CREATE TABLE room(room_key TEXT); CREATE TABLE credential(platform TEXT); CREATE TABLE record_session(file_path TEXT); INSERT INTO record_session VALUES('old/clip.mp4')").unwrap();
         drop(db);
         let logs = root.path().join("logs");
         fs::create_dir(&logs).unwrap();
-        let log = logs.join("hivecast-2026-12-06.log");
+        let log = logs.join("omnirec-2026-12-06.log");
         fs::write(&log, b"keep").unwrap();
         clean(root.path(), true).unwrap();
         assert!(file.is_file() && log.is_file());
@@ -605,7 +605,7 @@ mod tests {
         )
         .unwrap();
         fs::write(install_dir.join("webview/EBWebView/Default/Cache"), b"wv2").unwrap();
-        fs::write(install_dir.join("logs/hivecast-2026-12-07.log"), b"log").unwrap();
+        fs::write(install_dir.join("logs/omnirec-2026-12-07.log"), b"log").unwrap();
         fs::write(
             install_dir.join("cache/thumbs/12345678-1234-1234-1234-1234567890ab.jpg"),
             b"jpg",
@@ -613,7 +613,7 @@ mod tests {
         .unwrap();
 
         // 老版 %APPDATA% 数据库无 install.system_profile_owner
-        let db = Connection::open(system_dir.join("hivecast.db")).unwrap();
+        let db = Connection::open(system_dir.join("omnirec.db")).unwrap();
         db.execute_batch(
             "CREATE TABLE app_setting(key TEXT,value TEXT);
              CREATE TABLE room(room_key TEXT);
@@ -633,7 +633,7 @@ mod tests {
         assert!(!install_dir.join("logs").exists(), "logs 必须被清理");
         assert!(!install_dir.join("webview").exists(), "webview 必须被清理");
         assert!(
-            system_dir.join("hivecast.db").is_file(),
+            system_dir.join("omnirec.db").is_file(),
             "无归属标记的旧系统档案绝不能被 --purge-data 误删"
         );
     }
@@ -660,7 +660,7 @@ mod tests {
         let data = root.path().join("data");
         let pending = data.join("pending-merges");
         fs::create_dir_all(&pending).unwrap();
-        let db = Connection::open(data.join("hivecast.db")).unwrap();
+        let db = Connection::open(data.join("omnirec.db")).unwrap();
         db.execute_batch(
             "CREATE TABLE app_setting(key TEXT,value TEXT);
              CREATE TABLE room(room_key TEXT);
@@ -684,7 +684,7 @@ mod tests {
 
         // 若 pending-merges 内有用户外来文件，则仅清理白名单产物并保留外来文件。
         fs::create_dir_all(&pending).unwrap();
-        let db2 = Connection::open(data.join("hivecast.db")).unwrap();
+        let db2 = Connection::open(data.join("omnirec.db")).unwrap();
         db2.execute_batch(
             "CREATE TABLE app_setting(key TEXT,value TEXT);
              CREATE TABLE room(room_key TEXT);

@@ -235,7 +235,7 @@ mod tests {
         clear_cache();
         let dir = std::env::temp_dir();
         // 还不存在的子目录同样落在同一个卷上（首次开录前媒体目录尚未创建）。
-        let missing = dir.join("hivecast-disk-not-created");
+        let missing = dir.join("omnirec-disk-not-created");
         assert_eq!(volume_key(&dir), volume_key(&missing));
         let first = cached_free_bytes(&dir);
         let second = cached_free_bytes(&missing);
@@ -253,7 +253,7 @@ mod tests {
         assert!(!is_low(&dir));
 
         // 目录路径上压着一个普通文件：`create_dir_all` 必然失败，模拟外接盘拔掉。
-        let blocker = dir.join(format!("hivecast-disk-blocker-{}", std::process::id()));
+        let blocker = dir.join(format!("omnirec-disk-blocker-{}", std::process::id()));
         std::fs::write(&blocker, b"x").expect("建阻塞文件失败");
         let lost = blocker.join("Recording");
         assert!(!root_ready(&lost));

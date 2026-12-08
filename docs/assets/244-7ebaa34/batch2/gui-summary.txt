@@ -2,7 +2,7 @@
 === 1. D-03 IDLE QUIT ===
 STARTED HC_PID=42470
 DB_CREATED=OK
--rw------- 0600 <TMPDIR>//hivecast-243.kEuBY9/data/secret.bin
+-rw------- 0600 <TMPDIR>//omnirec-243.kEuBY9/data/secret.bin
 D03_IDLE_OSASCRIPT_RC=0
 PID 42470 EXITED CLEANLY
 D03_IDLE_FFMPEG_LEFT=NO
@@ -35,12 +35,12 @@ D04_PROBES_AFTER_REENTER=       5 at 16:21:06
 16:20:44
 16:20:44
 SETTINGS_FFMPEG_REF=@s3frv31xbq1o86:e41
-D04_DB_FFMPEG_PATH=<TMPDIR>//hivecast-243.kEuBY9/bin2/ffmpeg
+D04_DB_FFMPEG_PATH=<TMPDIR>//omnirec-243.kEuBY9/bin2/ffmpeg
 D04_PROBES2_COUNT=       6
 D04_STORAGE_FFMPEG_TEXT:
 statictext: ffmpeg 路径
 button: ffmpeg 路径说明
-statictext: <TMPDIR>//hivecast-243.kEuBY9/bin2/ffmpeg
+statictext: <TMPDIR>//omnirec-243.kEuBY9/bin2/ffmpeg
 statictext: · 9.0.2
 statictext: 弹幕烧录：当前 ffmpeg 缺少 libass。安装 ffmpeg-full，或在上方指定带 libass 的 ffmpeg。
 === 4. D-06 OFFLINE & STARTING PLACEHOLDERS (ZH-CN & EN-US) ===
@@ -66,8 +66,8 @@ statictext: 离线测试主播
 statictext: Offline
 === 5. D-03 RECORDING QUIT INTERCEPT (+ D-24 FOR BATCH 2/3) ===
 START_REC ref=@s2qzezozo2ept9:e21
-D03_REC_PART_BEFORE_QUIT=<TMPDIR>//hivecast-243.kEuBY9/media/哔哩哔哩/老实憨厚的笑笑/哔哩哔哩-老实憨厚的笑笑-德云色 上分如喝汤！-2026-12-06_16-21-25.part0000.hivecast-ts size1=1835008
-46:50: execution error: “HIVECAST”遇到一个错误：用户已取消。 (-128)
+D03_REC_PART_BEFORE_QUIT=<TMPDIR>//omnirec-243.kEuBY9/media/哔哩哔哩/老实憨厚的笑笑/哔哩哔哩-老实憨厚的笑笑-德云色 上分如喝汤！-2026-12-06_16-21-25.part0000.omnirec-ts size1=1835008
+46:50: execution error: “OmniRec”遇到一个错误：用户已取消。 (-128)
 D03_BUSY_OSASCRIPT_RC=1 PID_ALIVE=YES
 D03_BUSY_DIALOG_TEXTS:
 statictext: 有任务正在进行
@@ -90,7 +90,7 @@ WAITING_FOR_D24_AUTO_QUIT...
 PID 42510 EXITED CLEANLY
 D24_AUTO_QUIT_EXITED=0
 === 6. RECORDED MEDIA FFPROBE & DB CHECK ===
-07bd3440-71a1-44e9-941d-3d315dc12c87|finished|stopped|30166|4439202|<TMPDIR>/hivecast-243.kEuBY9/media/哔哩哔哩/老实憨厚的笑笑/哔哩哔哩-老实憨厚的笑笑-德云色 上分如喝汤！-2026-12-06_16-21-25.flv
+07bd3440-71a1-44e9-941d-3d315dc12c87|finished|stopped|30166|4439202|<TMPDIR>/omnirec-243.kEuBY9/media/哔哩哔哩/老实憨厚的笑笑/哔哩哔哩-老实憨厚的笑笑-德云色 上分如喝汤！-2026-12-06_16-21-25.flv
 {
     "programs": [
 
@@ -119,7 +119,7 @@ D24_AUTO_QUIT_EXITED=0
 FFMPEG_DECODE_OK=0
 === 7. ARCHIVE SANITIZED LOGS & CONVERT SCREENSHOTS ===
 === 8. POST-CHECK & CLEANUP ===
-CLEANUP_HIVECAST_LEFT=NO
+CLEANUP_OmniRec_LEFT=NO
 CLEANUP_FFMPEG_LEFT=NO
 DEFAULT_DB_SHA256=0a5b27aed491e2fa435fbac922f55ac5826ad25f8a0a333f4422dd59fe02c85f
 WORKTREE_AND_QA_CLEANED=OK

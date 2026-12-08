@@ -6,7 +6,7 @@
 //! 单独播放，也能按字节拼接，是「崩溃可救」的容器。
 //!
 //! 分片使用保留扩展名，用户自定义命名的 TS 成品也可安全地与分片放在同一目录。
-//! 命名约定：最终文件 [时间][主播][标题].mp4，分片 [时间][主播][标题].part0000.hivecast-ts，
+//! 命名约定：最终文件 [时间][主播][标题].mp4，分片 [时间][主播][标题].part0000.omnirec-ts，
 //! 合并在同一目录下完成，不额外建临时目录（用户能在 Finder 里一眼看出残留）。
 
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use crate::ffmpeg;
 /// 单片时长：1080p 约 250 MB，崩溃最多丢 5 分钟。
 pub const SEGMENT_SECONDS: u32 = 300;
 
-const PART_SUFFIX: &str = ".hivecast-ts";
+const PART_SUFFIX: &str = ".omnirec-ts";
 
 /// ffmpeg 的 segment 模板：把 %04d 交给 ffmpeg 展开。
 pub fn parts_pattern(final_path: &Path) -> String {
@@ -42,7 +42,7 @@ pub fn collect_parts(final_path: &Path) -> Vec<PathBuf> {
 
 /// 只收集编号在 `[start, end)` 里的分片：`end=None` 表示到末尾。
 ///
-/// 分割录制时同一个 ffmpeg 持续写 `partNNNN.hivecast-ts`，收尾按范围把不同的
+/// 分割录制时同一个 ffmpeg 持续写 `partNNNN.omnirec-ts`，收尾按范围把不同的
 /// 片段合并成各自的成品，因此不能再无脑合并全部。
 pub fn collect_parts_range(final_path: &Path, start: u32, end: Option<u32>) -> Vec<PathBuf> {
     let mut parts = collect_all_parts(final_path);
@@ -61,7 +61,7 @@ pub fn part_index(part: &Path) -> Option<u32> {
 }
 
 /// ffmpeg 的 `%04d` 只会写出 0000…9999，以及 10000 起的五位数字；
-/// `part1.hivecast-ts`、`part00001.hivecast-ts` 都不是本场产物，超过 u32 的编号也不能收。
+/// `part1.omnirec-ts`、`part00001.omnirec-ts` 都不是本场产物，超过 u32 的编号也不能收。
 fn parse_part_digits(digits: &str) -> Option<u32> {
     if digits.len() < 4 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -139,7 +139,7 @@ pub async fn merge(final_path: &Path) -> Result<u64, String> {
 
 /// 合并指定范围的分片到 `output`。
 ///
-/// `final_path` 是分片基名（决定 `partNNNN.hivecast-ts` 的查找位置），`output`
+/// `final_path` 是分片基名（决定 `partNNNN.omnirec-ts` 的查找位置），`output`
 /// 是这一段的成品路径。成功后保留输入分片，等待调用方登记成品。
 pub async fn merge_range(
     final_path: &Path,
@@ -179,14 +179,14 @@ async fn merge_parts(parts: &[PathBuf], output: &Path) -> Result<u64, String> {
         .map(|meta| meta.len())
         .sum();
     tracing::debug!(
-        target: "hivecast_lib::segment",
+        target: "omnirec_lib::segment",
         path = %output.display(),
         parts = parts.len(),
         bytes = total,
         "开始合并分片"
     );
     let scratch = tempfile::Builder::new()
-        .prefix(".hivecast-merge-")
+        .prefix(".omnirec-merge-")
         .tempdir_in(output.parent().unwrap_or(Path::new(".")))
         .map_err(|err| format!("创建合成临时目录失败：{err}"))?;
     let list = scratch.path().join("inputs.txt");
@@ -271,7 +271,7 @@ async fn merge_parts(parts: &[PathBuf], output: &Path) -> Result<u64, String> {
         .await
         .map_err(|err| format!("提交合成成品失败：{err}"))?;
     tracing::info!(
-        target: "hivecast_lib::segment",
+        target: "omnirec_lib::segment",
         path = %output.display(),
         parts = parts.len(),
         bytes = size,
@@ -305,7 +305,7 @@ async fn fallback_concat_parts(parts: &[PathBuf], output: &Path) -> Result<(Path
     }
     let target = output.with_extension("ts");
     tracing::warn!(
-        target: "hivecast_lib::segment",
+        target: "omnirec_lib::segment",
         path = %output.display(),
         parts = parts.len(),
         "改用字节拼接分片"
@@ -346,7 +346,7 @@ async fn fallback_concat_parts(parts: &[PathBuf], output: &Path) -> Result<(Path
     .map_err(|err| err.to_string())?
     .map_err(|err| err.to_string())?;
     tracing::info!(
-        target: "hivecast_lib::segment",
+        target: "omnirec_lib::segment",
         path = %target.display(),
         bytes = size,
         "字节拼接完成"
@@ -392,7 +392,7 @@ pub(crate) async fn recover_interrupted_range(
     let tail_path = parts.last().expect("分片列表非空").clone();
     if let Some(prefix_us) = damaged_tail_prefix_us(&ffmpeg, &tail_path).await? {
         let folder = tempfile::Builder::new()
-            .prefix(".hivecast-recovery-")
+            .prefix(".omnirec-recovery-")
             .tempdir_in(output.parent().unwrap_or(Path::new(".")))
             .map_err(|err| format!("无法创建恢复目录：{err}"))?;
         let repaired = folder.path().join("tail.ts");
@@ -665,11 +665,11 @@ mod tests {
         let path = Path::new("/tmp/lib/哔哩哔哩/主播/[2026-11-05 10-00-00][主播][标题].mp4");
         assert_eq!(
             parts_pattern(path),
-            "/tmp/lib/哔哩哔哩/主播/[2026-11-05 10-00-00][主播][标题].part%04d.hivecast-ts"
+            "/tmp/lib/哔哩哔哩/主播/[2026-11-05 10-00-00][主播][标题].part%04d.omnirec-ts"
         );
         assert_eq!(
             part_name(path, 3),
-            "/tmp/lib/哔哩哔哩/主播/[2026-11-05 10-00-00][主播][标题].part0003.hivecast-ts"
+            "/tmp/lib/哔哩哔哩/主播/[2026-11-05 10-00-00][主播][标题].part0003.omnirec-ts"
         );
     }
 
@@ -679,25 +679,25 @@ mod tests {
         let path = Path::new("/tmp/100%媒体/[100%][a][b].mp4");
         assert_eq!(
             parts_pattern(path),
-            "/tmp/100%%媒体/[100%%][a][b].part%04d.hivecast-ts",
+            "/tmp/100%%媒体/[100%%][a][b].part%04d.omnirec-ts",
             "百分号必须转义，否则 ffmpeg 会把它当模板"
         );
     }
 
     #[test]
     fn collect_parts_rejects_nested_partial_names_and_sorts_by_number() {
-        let dir = std::env::temp_dir().join(format!("hivecast-seg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-seg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let final_path = dir.join("[t][a][b].mp4");
         std::fs::write(part_name(&final_path, 9999), b"a").unwrap();
         std::fs::write(part_name(&final_path, 10_000), b"b").unwrap();
         // 前缀相同但编号不是纯数字：上一场的分片，不能并进这一场。
-        std::fs::write(dir.join("[t][a][b].part2.part0001.hivecast-ts"), b"x").unwrap();
+        std::fs::write(dir.join("[t][a][b].part2.part0001.omnirec-ts"), b"x").unwrap();
         std::fs::write(dir.join("[t][a][b].partial.ts"), b"y").unwrap();
         // 非 %04d 产物、前导零多于四位、u32 溢出：都不能当成本场分片。
-        std::fs::write(dir.join("[t][a][b].part1.hivecast-ts"), b"p").unwrap();
-        std::fs::write(dir.join("[t][a][b].part00001.hivecast-ts"), b"q").unwrap();
-        std::fs::write(dir.join("[t][a][b].part99999999999.hivecast-ts"), b"r").unwrap();
+        std::fs::write(dir.join("[t][a][b].part1.omnirec-ts"), b"p").unwrap();
+        std::fs::write(dir.join("[t][a][b].part00001.omnirec-ts"), b"q").unwrap();
+        std::fs::write(dir.join("[t][a][b].part99999999999.omnirec-ts"), b"r").unwrap();
 
         let parts = collect_parts(&final_path);
         let names: Vec<String> = parts
@@ -707,8 +707,8 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "[t][a][b].part9999.hivecast-ts",
-                "[t][a][b].part10000.hivecast-ts"
+                "[t][a][b].part9999.omnirec-ts",
+                "[t][a][b].part10000.omnirec-ts"
             ],
             "必须按数字排序，且只收本场分片"
         );
@@ -717,7 +717,7 @@ mod tests {
 
     #[test]
     fn collect_parts_sorts_and_ignores_other_files() {
-        let dir = std::env::temp_dir().join(format!("hivecast-seg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-seg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let final_path = dir.join("[t][a][b].mp4");
         std::fs::write(part_name(&final_path, 10), b"c").unwrap();
@@ -733,9 +733,9 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "[t][a][b].part0000.hivecast-ts",
-                "[t][a][b].part0002.hivecast-ts",
-                "[t][a][b].part0010.hivecast-ts"
+                "[t][a][b].part0000.omnirec-ts",
+                "[t][a][b].part0002.omnirec-ts",
+                "[t][a][b].part0010.omnirec-ts"
             ]
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -743,7 +743,7 @@ mod tests {
 
     #[test]
     fn parts_total_sums_every_remaining_part() {
-        let dir = std::env::temp_dir().join(format!("hivecast-seg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-seg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let final_path = dir.join("[t][a][b].mp4");
         std::fs::write(part_name(&final_path, 0), vec![0u8; 128]).unwrap();
@@ -754,7 +754,7 @@ mod tests {
 
     #[test]
     fn next_part_index_continues_after_the_highest_remaining_part() {
-        let dir = std::env::temp_dir().join(format!("hivecast-seg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-seg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let final_path = dir.join("[t][a][b].mp4");
         assert_eq!(next_part_index(&final_path), 0, "没有分片时从 0 开始");
@@ -767,7 +767,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_refuses_to_overwrite_a_complete_output() {
-        let dir = std::env::temp_dir().join(format!("hivecast-seg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-seg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let final_path = dir.join("[t][a][b].mp4");
         let output = dir.join("clip.mp4");
@@ -788,7 +788,7 @@ mod tests {
 
     #[tokio::test]
     async fn fallback_concat_joins_bytes_in_order() {
-        let dir = std::env::temp_dir().join(format!("hivecast-seg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-seg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let final_path = dir.join("[t][a][b].mp4");
         std::fs::write(part_name(&final_path, 0), b"AAA").unwrap();
@@ -808,7 +808,7 @@ mod tests {
 
     #[tokio::test]
     async fn fallback_concat_keeps_an_existing_target() {
-        let dir = std::env::temp_dir().join(format!("hivecast-seg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-seg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let final_path = dir.join("[t][a][b].mp4");
         // 上一场兜底留下的同名 .ts：不能被这一场截断覆盖（H5）。
@@ -827,7 +827,7 @@ mod tests {
     #[test]
     fn last_data_at_uses_the_newest_artifact() {
         use std::time::{Duration, UNIX_EPOCH};
-        let dir = std::env::temp_dir().join(format!("hivecast-seg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-seg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let final_path = dir.join("[t][a][b].mp4");
         let old = part_name(&final_path, 0);
@@ -854,7 +854,7 @@ mod tests {
         );
 
         // 全都不存在时返回 None，让调用方退回 now。
-        assert_eq!(last_data_at("/tmp/definitely-missing-hivecast.mp4"), None);
+        assert_eq!(last_data_at("/tmp/definitely-missing-omnirec.mp4"), None);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -863,7 +863,7 @@ mod tests {
     #[ignore = "需要本机 ffmpeg"]
     async fn merge_makes_playable_mp4() {
         // 目录与文件名都带 %：验证 ffmpeg 模板转义在完整路径上生效。
-        let dir = std::env::temp_dir().join(format!("hivecast-100%seg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-100%seg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let final_path = dir.join("[t][100%][b].mp4");
         let status = tokio::process::Command::new(ffmpeg::binary())
@@ -1133,8 +1133,8 @@ mod tests {
 
         // 1) 健康 part0000 + 0 字节 part0001：删除空尾片并合并 part0000 产出成品。
         let base_empty = dir.path().join("empty_tail.flv");
-        let p0 = base_empty.with_extension("part0000.hivecast-ts");
-        let p1 = base_empty.with_extension("part0001.hivecast-ts");
+        let p0 = base_empty.with_extension("part0000.omnirec-ts");
+        let p1 = base_empty.with_extension("part0001.omnirec-ts");
         let status = tokio::process::Command::new(&ffmpeg)
             .args([
                 "-hide_banner",
@@ -1174,8 +1174,8 @@ mod tests {
 
         // 2) 健康 part0000 + 非空缺头损坏 part0001：保留 .recovery-source.ts 并合并 part0000。
         let base_bad = dir.path().join("corrupt_tail.flv");
-        let b0 = base_bad.with_extension("part0000.hivecast-ts");
-        let b1 = base_bad.with_extension("part0001.hivecast-ts");
+        let b0 = base_bad.with_extension("part0000.omnirec-ts");
+        let b1 = base_bad.with_extension("part0001.omnirec-ts");
         std::fs::copy(&p0, &b0).unwrap();
         std::fs::write(&b1, vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11, 0x22, 0x33]).unwrap();
 

@@ -4,7 +4,7 @@ use std::time::Instant;
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
-use hivecast_ipc::{
+use omnirec_ipc::{
     ActiveTask, AddRoomResult, AppInfo, BurnOptions, BurnPreflight, CredentialInfo, DanmakuMessage,
     DanmakuProfile, DouyinFollow, DouyinFollowingPage, DouyinPoolAddResult, DouyuFollowingPage,
     FfmpegStatus, FilenamePreview, FollowingPage, HuyaFollowingPage, ImportFailure,
@@ -27,7 +27,7 @@ use crate::state::AppState;
 #[cfg(debug_assertions)]
 use crate::stream::demo;
 #[cfg(debug_assertions)]
-use hivecast_ipc::StreamDescriptor;
+use omnirec_ipc::StreamDescriptor;
 
 #[tauri::command]
 pub async fn app_info(state: State<'_, AppState>) -> Result<AppInfo, AppError> {
@@ -110,7 +110,7 @@ pub async fn room_restore(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<RoomView, AppError> {
-    tracing::info!(target: "hivecast_lib::commands", room_id = %id, "恢复房间");
+    tracing::info!(target: "omnirec_lib::commands", room_id = %id, "恢复房间");
     state.db.restore_room(&id)?;
     let room = state
         .db
@@ -302,7 +302,7 @@ pub async fn room_add(
 
     let room = state.db.insert_room(&draft, &info)?;
     tracing::info!(
-        target: "hivecast_lib::commands",
+        target: "omnirec_lib::commands",
         room_id = %room.id,
         platform = %room.platform,
         room_key = %room.room_key,
@@ -314,7 +314,7 @@ pub async fn room_add(
 
     if room.is_live && room.auto_record {
         if let Err(err) = state.recorder.start(&app, &state.broker, &room).await {
-            tracing::warn!(target: "hivecast_lib::commands", room_id = %room.id, error = %err, "添加房间后自动开录失败");
+            tracing::warn!(target: "omnirec_lib::commands", room_id = %room.id, error = %err, "添加房间后自动开录失败");
             state.recorder.set_error(&room.id, err.localized_message());
         }
     }
@@ -449,7 +449,7 @@ pub fn douyin_pool_add(
         state.db.upsert_douyin_follow(&item, monitor, auto_record)?;
     }
     tracing::info!(
-        target: "hivecast_lib::commands",
+        target: "omnirec_lib::commands",
         added,
         updated,
         monitor,
@@ -551,7 +551,7 @@ fn fold_import_alias(
             db.merge_room(&keep.id, &drop.id)?;
             merged = 1;
             tracing::info!(
-                target: "hivecast_lib::commands",
+                target: "omnirec_lib::commands",
                 keep = %keep.id,
                 keep_key = %keep.room_key,
                 drop = %drop.id,
@@ -683,7 +683,7 @@ pub async fn rooms_import(
                             state.db.rekey_room(&alias.id, room_id, &canonical_url)?;
                             rekeyed += 1;
                             tracing::info!(
-                                target: "hivecast_lib::commands",
+                                target: "omnirec_lib::commands",
                                 room_id = %alias.id,
                                 room_key = room_id,
                                 uid,
@@ -704,7 +704,7 @@ pub async fn rooms_import(
                             state.db.merge_room(&keep.id, &drop.id)?;
                             merged += 1;
                             tracing::info!(
-                                target: "hivecast_lib::commands",
+                                target: "omnirec_lib::commands",
                                 keep = %keep.id,
                                 keep_key = %keep.room_key,
                                 drop = %drop.id,
@@ -750,7 +750,7 @@ pub async fn rooms_import(
                         added += 1;
                         restored += 1;
                         tracing::info!(
-                            target: "hivecast_lib::commands",
+                            target: "omnirec_lib::commands",
                             room_id = %restored_room.id,
                             room_key = %restored_room.room_key,
                             uid,
@@ -787,7 +787,7 @@ pub async fn rooms_import(
                                     Ok(()) => {
                                         upgraded += 1;
                                         tracing::info!(
-                                            target: "hivecast_lib::commands",
+                                            target: "omnirec_lib::commands",
                                             room_id = %room.id,
                                             room_key = room_id,
                                             uid,
@@ -796,7 +796,7 @@ pub async fn rooms_import(
                                         );
                                     }
                                     Err(err) => tracing::warn!(
-                                        target: "hivecast_lib::commands",
+                                        target: "omnirec_lib::commands",
                                         room_id = %room.id,
                                         error = %err,
                                         "导入关注：补写批量标记失败"
@@ -816,7 +816,7 @@ pub async fn rooms_import(
                                 Ok(()) => {
                                     upgraded += 1;
                                     tracing::info!(
-                                        target: "hivecast_lib::commands",
+                                        target: "omnirec_lib::commands",
                                         room_id = %room.id,
                                         room_key = room_id,
                                         uid,
@@ -824,7 +824,7 @@ pub async fn rooms_import(
                                     );
                                 }
                                 Err(err) => tracing::warn!(
-                                    target: "hivecast_lib::commands",
+                                    target: "omnirec_lib::commands",
                                     room_id = %room.id,
                                     error = %err,
                                     "导入关注：补写虎牙批量标记失败"
@@ -837,14 +837,14 @@ pub async fn rooms_import(
                                 Ok(()) => {
                                     upgraded += 1;
                                     tracing::info!(
-                                        target: "hivecast_lib::commands",
+                                        target: "omnirec_lib::commands",
                                         room_id = %room.id,
                                         room_key = room_id,
                                         "导入关注：已有斗鱼房间加入批量状态"
                                     );
                                 }
                                 Err(err) => tracing::warn!(
-                                    target: "hivecast_lib::commands",
+                                    target: "omnirec_lib::commands",
                                     room_id = %room.id,
                                     error = %err,
                                     "导入关注：补写斗鱼批量标记失败"
@@ -911,7 +911,7 @@ pub async fn rooms_import(
             Ok(room) => {
                 added += 1;
                 tracing::debug!(
-                    target: "hivecast_lib::commands",
+                    target: "omnirec_lib::commands",
                     room_id = %room.id,
                     room_key = %room.room_key,
                     platform,
@@ -932,7 +932,7 @@ pub async fn rooms_import(
 
     let _ = app.emit(EVENT_ROOMS_CHANGED, ());
     tracing::info!(
-        target: "hivecast_lib::commands",
+        target: "omnirec_lib::commands",
         total,
         added,
         existing,
@@ -948,7 +948,7 @@ pub async fn rooms_import(
     );
     for failure in &failed {
         tracing::warn!(
-            target: "hivecast_lib::commands",
+            target: "omnirec_lib::commands",
             uid = %failure.uid,
             uname = %failure.uname,
             error = %failure.message,
@@ -961,7 +961,7 @@ pub async fn rooms_import(
             .start_checked(&app, &state.broker, &room)
             .await
         {
-            tracing::warn!(target: "hivecast_lib::commands", room_id = %room.id, error = %err, "导入后自动开录失败");
+            tracing::warn!(target: "omnirec_lib::commands", room_id = %room.id, error = %err, "导入后自动开录失败");
             state.recorder.set_error(&room.id, err.localized_message());
         }
     }
@@ -979,12 +979,12 @@ pub async fn room_remove(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), AppError> {
-    tracing::info!(target: "hivecast_lib::commands", room_id = %id, "移除房间");
+    tracing::info!(target: "omnirec_lib::commands", room_id = %id, "移除房间");
     // 先使正在取流或排队的旧开录失效。已实际启动的录制再走正常停录收尾。
     let follow_removed = state.recorder.mark_room_removed(&id).await?;
     if state.recorder.is_recording(&id) {
         if let Err(err) = state.recorder.stop(&app, &id, "stopped").await {
-            tracing::warn!(target: "hivecast_lib::commands", room_id = %id, error = %err, "移除房间时停止录制失败");
+            tracing::warn!(target: "omnirec_lib::commands", room_id = %id, error = %err, "移除房间时停止录制失败");
         }
     }
     state.view.close_room(&app, &id).await;
@@ -994,7 +994,7 @@ pub async fn room_remove(
     // 用户想恢复关注批量，重新导入关注即可。
     if follow_removed > 0 {
         tracing::info!(
-            target: "hivecast_lib::commands",
+            target: "omnirec_lib::commands",
             room_id = %id,
             follow_removed,
             "移除房间：同时删除关注池项"
@@ -1011,7 +1011,7 @@ pub async fn room_refresh(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<RoomView, AppError> {
-    tracing::info!(target: "hivecast_lib::commands", room_id = %id, "手动刷新房间");
+    tracing::info!(target: "omnirec_lib::commands", room_id = %id, "手动刷新房间");
     let room = state
         .db
         .get_room(&id)?
@@ -1019,7 +1019,7 @@ pub async fn room_refresh(
     let reference = room_ref(&room);
     state.broker.invalidate(&reference);
     let info = state.broker.room_info(&reference).await?;
-    tracing::debug!(target: "hivecast_lib::commands", room_id = %id, live = info.is_live, "房间刷新完成");
+    tracing::debug!(target: "omnirec_lib::commands", room_id = %id, live = info.is_live, "房间刷新完成");
     state.db.update_room_info(&room.id, &info)?;
 
     state.recorder.clear_detect_error(&room.id);
@@ -1086,7 +1086,7 @@ pub async fn room_set_auto_record(
     id: String,
     enabled: bool,
 ) -> Result<(), AppError> {
-    tracing::info!(target: "hivecast_lib::commands", room_id = %id, enabled, "设置自动录制");
+    tracing::info!(target: "omnirec_lib::commands", room_id = %id, enabled, "设置自动录制");
     let room = state
         .db
         .get_room(&id)?
@@ -1114,7 +1114,7 @@ pub async fn room_set_auto_record(
             .start_checked(&app, &state.broker, &room)
             .await
         {
-            tracing::warn!(target: "hivecast_lib::commands", room_id = %id, error = %err, "开启自动录制后开录失败");
+            tracing::warn!(target: "omnirec_lib::commands", room_id = %id, error = %err, "开启自动录制后开录失败");
             state.recorder.set_error(&id, err.localized_message());
         }
     } else if !enabled {
@@ -1122,7 +1122,7 @@ pub async fn room_set_auto_record(
         state.recorder.cancel_start(&id);
         if state.recorder.is_recording(&id) {
             if let Err(err) = state.recorder.stop(&app, &id, "stopped").await {
-                tracing::warn!(target: "hivecast_lib::commands", room_id = %id, error = %err, "关闭自动录制时停止录制失败");
+                tracing::warn!(target: "omnirec_lib::commands", room_id = %id, error = %err, "关闭自动录制时停止录制失败");
             }
         }
     }
@@ -1138,7 +1138,7 @@ pub async fn room_set_monitor(
     id: String,
     paused: bool,
 ) -> Result<(), AppError> {
-    tracing::info!(target: "hivecast_lib::commands", room_id = %id, paused, "设置房间监控");
+    tracing::info!(target: "omnirec_lib::commands", room_id = %id, paused, "设置房间监控");
     state.db.set_monitor_paused(&id, paused)?;
     state.recorder.broadcast_room(&app, &id);
     Ok(())
@@ -1152,7 +1152,7 @@ pub async fn room_set_quality(
     record_qn: u32,
     view_qn: u32,
 ) -> Result<(), AppError> {
-    tracing::info!(target: "hivecast_lib::commands", room_id = %id, record_qn, view_qn, "设置房间画质");
+    tracing::info!(target: "omnirec_lib::commands", room_id = %id, record_qn, view_qn, "设置房间画质");
     state.db.set_quality(&id, record_qn, view_qn)?;
     state.recorder.broadcast_room(&app, &id);
     Ok(())
@@ -1214,7 +1214,7 @@ pub async fn room_lines(
         None => crate::settings::effective_record_qn(settings.default_record_qn, room.record_qn),
     };
     let plan = state.broker.plan(&room_ref(&room), requested_qn).await?;
-    tracing::debug!(target: "hivecast_lib::commands", room_id = %id, groups = plan.groups.len(), "查询房间线路");
+    tracing::debug!(target: "omnirec_lib::commands", room_id = %id, groups = plan.groups.len(), "查询房间线路");
     Ok(line_infos(&plan.groups))
 }
 
@@ -1236,7 +1236,7 @@ pub async fn room_stream_options(
     };
     let plan = state.broker.plan(&room_ref(&room), requested_qn).await?;
     tracing::debug!(
-        target: "hivecast_lib::commands",
+        target: "omnirec_lib::commands",
         room_id = %id,
         groups = plan.groups.len(),
         qualities = plan.qualities.len(),
@@ -1273,7 +1273,7 @@ pub async fn room_set_line(
     id: String,
     line: Option<String>,
 ) -> Result<(), AppError> {
-    tracing::info!(target: "hivecast_lib::commands", room_id = %id, line = ?line, "设置录制线路");
+    tracing::info!(target: "omnirec_lib::commands", room_id = %id, line = ?line, "设置录制线路");
     state.db.set_record_line(&id, line.as_deref())?;
     state.recorder.broadcast_room(&app, &id);
     Ok(())
@@ -1290,10 +1290,10 @@ pub async fn record_start(
         .get_room(&id)?
         .ok_or_else(|| AppError::Internal("房间不存在".into()))?;
     if !room.is_live {
-        tracing::warn!(target: "hivecast_lib::commands", room_id = %id, "手动开录被拒绝：房间未开播");
+        tracing::warn!(target: "omnirec_lib::commands", room_id = %id, "手动开录被拒绝：房间未开播");
         return Err(AppError::Internal("房间未开播".into()));
     }
-    tracing::info!(target: "hivecast_lib::commands", room_id = %id, "手动开始录制");
+    tracing::info!(target: "omnirec_lib::commands", room_id = %id, "手动开始录制");
     // 手动开录视为用户重新授权自动录制。
     state.recorder.resume_auto(&id);
     match state.recorder.start(&app, &state.broker, &room).await {
@@ -1312,7 +1312,7 @@ pub async fn record_stop(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), AppError> {
-    tracing::info!(target: "hivecast_lib::commands", room_id = %id, "手动停止录制");
+    tracing::info!(target: "omnirec_lib::commands", room_id = %id, "手动停止录制");
     state.recorder.stop(&app, &id, "stopped").await?;
     Ok(())
 }
@@ -1356,7 +1356,7 @@ pub async fn recording_usage(
     let path = session.file_path.map(std::path::PathBuf::from);
     let fallback_root = state.recorder.media_root();
     tokio::task::spawn_blocking(move || {
-        // 录制中 ffmpeg 用 segment 封装，落盘的是 .partNNNN.hivecast-ts，主文件要等收尾合并后才出现；
+        // 录制中 ffmpeg 用 segment 封装，落盘的是 .partNNNN.omnirec-ts，主文件要等收尾合并后才出现；
         // 只 stat 主文件会让详情抽屉在整场录制期间一直显示「已写入 —」。两边取较大值，收尾后互不重复。
         let bytes = path
             .as_deref()
@@ -1398,7 +1398,7 @@ pub async fn view_open(
         .get_room(&room_id)?
         .ok_or_else(|| AppError::Internal("房间不存在".into()))?;
     if !room.is_live {
-        tracing::warn!(target: "hivecast_lib::commands", room_id = %room_id, "观看请求被拒绝：房间未开播");
+        tracing::warn!(target: "omnirec_lib::commands", room_id = %room_id, "观看请求被拒绝：房间未开播");
         return Err(AppError::User("房间未开播".into()));
     }
     if let Some(qn) = qn {
@@ -1410,9 +1410,9 @@ pub async fn view_open(
         .db
         .get_room(&room_id)?
         .ok_or_else(|| AppError::Internal("房间不存在".into()))?;
-    tracing::info!(target: "hivecast_lib::commands", room_id = %room_id, qn = ?qn, "打开观看");
+    tracing::info!(target: "omnirec_lib::commands", room_id = %room_id, qn = ?qn, "打开观看");
     let slot = state.view.open(&app, state.broker.clone(), &room).await?;
-    tracing::info!(target: "hivecast_lib::commands", room_id = %room_id, slot = slot.slot, "观看已打开");
+    tracing::info!(target: "omnirec_lib::commands", room_id = %room_id, slot = slot.slot, "观看已打开");
     Ok(slot)
 }
 
@@ -1422,7 +1422,7 @@ pub async fn view_close(
     state: State<'_, AppState>,
     slot: u8,
 ) -> Result<(), AppError> {
-    tracing::debug!(target: "hivecast_lib::commands", slot, "关闭观看槽位");
+    tracing::debug!(target: "omnirec_lib::commands", slot, "关闭观看槽位");
     state.view.close(&app, slot).await
 }
 
@@ -1439,10 +1439,10 @@ pub async fn view_replace(
         .get_room(&room_id)?
         .ok_or_else(|| AppError::Internal("房间不存在".into()))?;
     if !room.is_live {
-        tracing::warn!(target: "hivecast_lib::commands", room_id = %room_id, slot, "替换观看被拒绝：房间未开播");
+        tracing::warn!(target: "omnirec_lib::commands", room_id = %room_id, slot, "替换观看被拒绝：房间未开播");
         return Err(AppError::User("房间未开播".into()));
     }
-    tracing::info!(target: "hivecast_lib::commands", room_id = %room_id, slot, "替换观看槽位");
+    tracing::info!(target: "omnirec_lib::commands", room_id = %room_id, slot, "替换观看槽位");
     state
         .view
         .replace(&app, state.broker.clone(), slot, &room)
@@ -1452,7 +1452,7 @@ pub async fn view_replace(
 /// 离开观看页：停掉全部观看管道，保留房间与布局，回来时再按布局恢复。
 #[tauri::command]
 pub async fn view_suspend(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
-    tracing::info!(target: "hivecast_lib::commands", "离开观看页，挂起全部观看");
+    tracing::info!(target: "omnirec_lib::commands", "离开观看页，挂起全部观看");
     state.view.suspend_all(&app).await;
     Ok(())
 }
@@ -1465,7 +1465,7 @@ pub async fn view_set_quality(
     slot: u8,
     qn: u32,
 ) -> Result<ViewSlotInfo, AppError> {
-    tracing::info!(target: "hivecast_lib::commands", slot, qn, "切换观看画质");
+    tracing::info!(target: "omnirec_lib::commands", slot, qn, "切换观看画质");
     state.view.set_quality(&app, state.broker.clone(), slot, qn)
 }
 
@@ -1476,7 +1476,7 @@ pub fn view_set_line(
     slot: u8,
     line: Option<String>,
 ) -> Result<ViewSlotInfo, AppError> {
-    tracing::info!(target: "hivecast_lib::commands", slot, line = ?line, "切换观看线路");
+    tracing::info!(target: "omnirec_lib::commands", slot, line = ?line, "切换观看线路");
     state.view.set_line(&app, state.broker.clone(), slot, line)
 }
 
@@ -1486,7 +1486,7 @@ pub async fn view_retry(
     state: State<'_, AppState>,
     slot: u8,
 ) -> Result<ViewSlotInfo, AppError> {
-    tracing::info!(target: "hivecast_lib::commands", slot, "重试观看");
+    tracing::info!(target: "omnirec_lib::commands", slot, "重试观看");
     state.view.retry(&app, state.broker.clone(), slot).await
 }
 
@@ -1561,7 +1561,7 @@ pub async fn session_remux(
     let session = session_file(&state, &session_id)?;
     let path = session_video(&session, session.status == "recording")?;
     // 任务由 post::run 统一登记到任务中心，命令层不再重复登记。
-    tracing::info!(target: "hivecast_lib::commands", session_id = %session_id, file = %path.display(), "开始转封装");
+    tracing::info!(target: "omnirec_lib::commands", session_id = %session_id, file = %path.display(), "开始转封装");
     // 手动转封装与自动后处理走同一条 convert 实现：临时文件、ffprobe 校验、
     // 进度、取消、磁盘预检都一致；唯一区别是手动永远保留源封装。
     let settings = crate::settings::load(&state.db);
@@ -1591,7 +1591,7 @@ pub async fn session_remux(
         });
     }
     tracing::info!(
-        target: "hivecast_lib::commands",
+        target: "omnirec_lib::commands",
         session_id = %session_id,
         out = %outcome.path.display(),
         source = %path.display(),
@@ -1835,7 +1835,7 @@ async fn run_burn_session(
         .db
         .begin_session_burn(&session.id, &selected, &task_id)?;
     tracing::info!(
-        target: "hivecast_lib::commands",
+        target: "omnirec_lib::commands",
         session_id = %session.id,
         source = %source.display(),
         options = %selected.summary(),
@@ -1858,7 +1858,7 @@ async fn run_burn_session(
     }
     let burned = outcome.path;
     tracing::info!(
-        target: "hivecast_lib::commands",
+        target: "omnirec_lib::commands",
         session_id = %session.id,
         out = %burned.display(),
         source = %source.display(),
@@ -2156,7 +2156,7 @@ pub async fn media_delete_source(
         .await
         .map_err(AppError::Internal)?;
     state.db.set_source_deleted(&session_id, true)?;
-    tracing::info!(target: "hivecast_lib::commands", session_id = %session_id, source, "已把源封装移入回收站");
+    tracing::info!(target: "omnirec_lib::commands", session_id = %session_id, source, "已把源封装移入回收站");
     let _ = app.emit(EVENT_ROOMS_CHANGED, ());
     Ok(())
 }
@@ -3544,7 +3544,7 @@ mod tests {
             .unwrap();
         let marker = path.with_extension("ffmpeg.pid");
         std::fs::write(&marker, "unknown").unwrap();
-        let part = path.with_extension("part0000.hivecast-ts");
+        let part = path.with_extension("part0000.omnirec-ts");
         std::fs::write(&part, b"still writing").unwrap();
         db.set_setting(crate::settings::KEY_RETENTION_DAYS, "1")
             .unwrap();
@@ -3682,7 +3682,7 @@ mod tests {
 
     #[test]
     fn merge_order_follows_start_time_and_reports_missing() {
-        let dir = std::env::temp_dir().join(format!("hivecast-merge-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-merge-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let a = dir.join("a.mp4");
         let b = dir.join("b.mp4");
@@ -3710,7 +3710,7 @@ mod tests {
 
     #[test]
     fn merge_order_uses_clip_index_even_after_clock_rollback() {
-        let dir = std::env::temp_dir().join(format!("hivecast-merge-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-merge-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let a = dir.join("a.mp4");
         let b = dir.join("b.mp4");
@@ -4061,7 +4061,7 @@ mod tests {
     async fn deleting_a_burned_recording_clears_original_stem_sidecars() {
         let db = crate::db::Db::open(Path::new(":memory:")).unwrap();
         let dir =
-            std::env::temp_dir().join(format!("hivecast-burn-sidecars-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("omnirec-burn-sidecars-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let main = dir.join("旧录像.danmaku.mp4");
         let source = dir.join("旧录像.flv");
@@ -4096,7 +4096,7 @@ mod tests {
     #[test]
     fn danmaku_replay_streams_only_the_requested_window() {
         let dir =
-            std::env::temp_dir().join(format!("hivecast-danmaku-window-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("omnirec-danmaku-window-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("track.jsonl");
         let lines = [
@@ -4211,9 +4211,9 @@ mod tests {
 
     #[test]
     fn merged_session_registers_danmaku_and_media_track() {
-        let dir = std::env::temp_dir().join(format!("hivecast-merge-reg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-merge-reg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::Db::open(&dir.join("hivecast.db")).unwrap();
+        let db = crate::db::Db::open(&dir.join("omnirec.db")).unwrap();
         db.exec_batch_for_test(
             "INSERT INTO room (id, platform, room_key, canonical_url, title, host_name, created_at, updated_at) \
              VALUES ('room-merge', 'bilibili', '6', 'https://live.bilibili.com/6', '标题', '主播', 1, 1)",
@@ -4292,7 +4292,7 @@ mod tests {
     #[test]
     fn csv_export_retries_with_the_current_query_when_fts_disappears() {
         let folder = tempfile::tempdir().unwrap();
-        let db = crate::db::Db::open(&folder.path().join("hivecast.db")).unwrap();
+        let db = crate::db::Db::open(&folder.path().join("omnirec.db")).unwrap();
         db.exec_batch_for_test(
             "INSERT INTO task_event (task_id, kind, stage, state, message, at)
              VALUES ('phase:a', 'post', 'thumbnail', 'failed', 'alpha only', 10),
@@ -4321,7 +4321,7 @@ mod tests {
     #[test]
     fn csv_export_validates_target_and_localizes_burn_messages_in_english() {
         let folder = tempfile::tempdir().unwrap();
-        let db = crate::db::Db::open(&folder.path().join("hivecast.db")).unwrap();
+        let db = crate::db::Db::open(&folder.path().join("omnirec.db")).unwrap();
         db.exec_batch_for_test(
             "INSERT INTO task_event (task_id, kind, stage, state, message, at)
              VALUES ('burn:s1', 'burn', 'burn', 'failed', '磁盘空间不足', 100);",
@@ -4557,7 +4557,7 @@ pub async fn settings_update(
     {
         Ok(saved) => saved,
         Err(err) => {
-            tracing::warn!(target: "hivecast_lib::settings", error = %err, "设置保存被拒绝");
+            tracing::warn!(target: "omnirec_lib::settings", error = %err, "设置保存被拒绝");
             return Err(err);
         }
     };
@@ -4589,8 +4589,8 @@ pub async fn settings_update(
             .notification()
             .builder()
             .title(crate::i18n::text(
-                "HIVECAST 日志目录已切换",
-                "HIVECAST log folder changed",
+                "OmniRec 日志目录已切换",
+                "OmniRec log folder changed",
             ))
             .body(body)
             .show()
@@ -4599,7 +4599,7 @@ pub async fn settings_update(
         }
     }
     tracing::info!(
-        target: "hivecast_lib::settings",
+        target: "omnirec_lib::settings",
         log_dir = %saved.log_dir,
         log_retention_days = saved.log_retention_days,
         "设置已保存"
@@ -4625,10 +4625,10 @@ pub fn logs_status(state: State<'_, AppState>) -> Result<LogStatus, AppError> {
 pub fn logs_open() -> Result<(), AppError> {
     let dir = std::path::PathBuf::from(crate::logging::status().dir);
     std::fs::create_dir_all(&dir).map_err(|err| {
-        tracing::warn!(target: "hivecast_lib::commands", dir = %dir.display(), error = %err, "创建日志目录失败");
+        tracing::warn!(target: "omnirec_lib::commands", dir = %dir.display(), error = %err, "创建日志目录失败");
         AppError::from_io(err, &dir)
     })?;
-    tracing::info!(target: "hivecast_lib::commands", dir = %dir.display(), "打开日志目录");
+    tracing::info!(target: "omnirec_lib::commands", dir = %dir.display(), "打开日志目录");
     open_directory(&dir)
 }
 
@@ -4639,16 +4639,16 @@ pub fn ui_log(level: String, message: String, context: Option<String>) -> Result
     let context: String = context.unwrap_or_default().chars().take(4096).collect();
     match level.as_str() {
         "error" => {
-            tracing::error!(target: "hivecast_lib::ui", context = %context, message = %message, "界面错误")
+            tracing::error!(target: "omnirec_lib::ui", context = %context, message = %message, "界面错误")
         }
         "warn" => {
-            tracing::warn!(target: "hivecast_lib::ui", context = %context, message = %message, "界面警告")
+            tracing::warn!(target: "omnirec_lib::ui", context = %context, message = %message, "界面警告")
         }
         "debug" => {
-            tracing::debug!(target: "hivecast_lib::ui", context = %context, message = %message, "界面调试")
+            tracing::debug!(target: "omnirec_lib::ui", context = %context, message = %message, "界面调试")
         }
         _ => {
-            tracing::info!(target: "hivecast_lib::ui", context = %context, message = %message, "界面日志")
+            tracing::info!(target: "omnirec_lib::ui", context = %context, message = %message, "界面日志")
         }
     }
     Ok(())
@@ -4766,10 +4766,10 @@ pub fn layout_get(state: State<'_, AppState>) -> Result<Option<String>, AppError
 #[tauri::command]
 pub fn layout_set(state: State<'_, AppState>, layout: String) -> Result<(), AppError> {
     if layout.len() > 64 * 1024 {
-        tracing::warn!(target: "hivecast_lib::commands", bytes = layout.len(), "观看布局被拒绝：数据过大");
+        tracing::warn!(target: "omnirec_lib::commands", bytes = layout.len(), "观看布局被拒绝：数据过大");
         return Err(AppError::User("布局数据过大".into()));
     }
-    tracing::debug!(target: "hivecast_lib::commands", bytes = layout.len(), "保存观看布局");
+    tracing::debug!(target: "omnirec_lib::commands", bytes = layout.len(), "保存观看布局");
     state.db.set_setting("view.layout", &layout)
 }
 
@@ -4789,7 +4789,7 @@ pub async fn credential_save(
     platform: String,
     cookie: String,
 ) -> Result<CredentialInfo, AppError> {
-    tracing::debug!(target: "hivecast_lib::commands", platform = %platform, "保存平台登录凭据");
+    tracing::debug!(target: "omnirec_lib::commands", platform = %platform, "保存平台登录凭据");
     let info = crate::account::save_cookie(&state.db, &platform, &cookie).await?;
     state.broker.clear_platform_groups(&platform);
     state
@@ -4803,7 +4803,7 @@ pub async fn credential_delete(
     state: State<'_, AppState>,
     platform: String,
 ) -> Result<(), AppError> {
-    tracing::info!(target: "hivecast_lib::commands", platform = %platform, "删除平台登录凭据");
+    tracing::info!(target: "omnirec_lib::commands", platform = %platform, "删除平台登录凭据");
     crate::account::delete(&state.db, &platform)?;
     state.broker.clear_platform_groups(&platform);
     Ok(())
@@ -4974,7 +4974,7 @@ pub async fn media_list(
             pending.push((item.id.clone(), item.path.clone(), item.duration_ms));
         }
     }
-    tracing::debug!(target: "hivecast_lib::commands", total, page = items.len(), thumbs_queued = pending.len(), "媒体库列表");
+    tracing::debug!(target: "omnirec_lib::commands", total, page = items.len(), thumbs_queued = pending.len(), "媒体库列表");
     state.thumbs.ensure(app, pending);
     Ok(MediaPage {
         items,
@@ -5003,7 +5003,7 @@ pub async fn media_group_clips(
             pending.push((item.id.clone(), item.path.clone(), item.duration_ms));
         }
     }
-    tracing::debug!(target: "hivecast_lib::commands", group_id = %group_id, clips = items.len(), "补齐整场片段");
+    tracing::debug!(target: "omnirec_lib::commands", group_id = %group_id, clips = items.len(), "补齐整场片段");
     state.thumbs.ensure(app, pending);
     Ok(items)
 }
@@ -5029,7 +5029,7 @@ pub async fn session_export_danmaku(
         Some(session_id.clone()),
         Some(session.room_id.clone()),
     );
-    tracing::info!(target: "hivecast_lib::commands", session_id = %session_id, file = %path, "导出弹幕为 ASS");
+    tracing::info!(target: "omnirec_lib::commands", session_id = %session_id, file = %path, "导出弹幕为 ASS");
     // ASS 画布按录像实际显示尺寸生成；4:3/竖屏不再套 16:9，避免滚动弹幕
     // 没滚完就消失、SC 卡片正文溢出。探测失败时退回 1280×720。
     let canvas = match session.file_path.as_deref() {
@@ -5085,7 +5085,7 @@ pub async fn media_danmaku(
         tokio::task::spawn_blocking(move || crate::replay_index::read(&track, from_ms, to_ms))
             .await
             .map_err(|err| AppError::Internal(err.to_string()))??;
-    tracing::debug!(target: "hivecast_lib::commands", session_id = %session_id, count = messages.len(), from_ms, to_ms, "读取录像弹幕窗口");
+    tracing::debug!(target: "omnirec_lib::commands", session_id = %session_id, count = messages.len(), from_ms, to_ms, "读取录像弹幕窗口");
     Ok(messages)
 }
 
@@ -5162,7 +5162,7 @@ pub async fn media_delete(
         delete_recording_files(&state.db, &session).await?;
     }
 
-    tracing::info!(target: "hivecast_lib::commands", session_id = %session_id, delete_file, "删除录像");
+    tracing::info!(target: "omnirec_lib::commands", session_id = %session_id, delete_file, "删除录像");
     state.thumbs.remove(&session_id);
     state.db.delete_session(&session_id)?;
     let _ = app.emit(EVENT_ROOMS_CHANGED, ());
@@ -5228,7 +5228,7 @@ pub async fn media_delete_group(
         }
         state.thumbs.remove(&session.id);
         if let Err(err) = state.db.delete_session(&session.id) {
-            tracing::warn!(target: "hivecast_lib::commands", session_id = %session.id, error = %err, "删除录像记录失败");
+            tracing::warn!(target: "omnirec_lib::commands", session_id = %session.id, error = %err, "删除录像记录失败");
             if first_error.is_none() {
                 first_error = Some(err);
             }
@@ -5237,7 +5237,7 @@ pub async fn media_delete_group(
         removed += 1;
     }
 
-    tracing::info!(target: "hivecast_lib::commands", group_id = %group_id, clips = removed, total = sessions.len(), delete_file, "删除整场录像");
+    tracing::info!(target: "omnirec_lib::commands", group_id = %group_id, clips = removed, total = sessions.len(), delete_file, "删除整场录像");
     let _ = app.emit(EVENT_ROOMS_CHANGED, ());
     match first_error {
         Some(err) => Err(err),
@@ -5256,7 +5256,7 @@ pub async fn media_reveal(state: State<'_, AppState>, session_id: String) -> Res
         .file_path
         .filter(|p| Path::new(p).is_absolute() && Path::new(p).is_file())
         .ok_or_else(|| AppError::User("录像文件已不存在".into()))?;
-    tracing::debug!(target: "hivecast_lib::commands", session_id = %session_id, file = %path, "在文件管理器中定位录像");
+    tracing::debug!(target: "omnirec_lib::commands", session_id = %session_id, file = %path, "在文件管理器中定位录像");
     reveal_in_file_manager(std::path::Path::new(&path))
 }
 
@@ -5274,7 +5274,7 @@ pub async fn media_reveal_source(
         .source_path
         .filter(|p| Path::new(p).is_absolute() && Path::new(p).is_file())
         .ok_or_else(|| AppError::User("源封装文件已不存在".into()))?;
-    tracing::debug!(target: "hivecast_lib::commands", session_id = %session_id, file = %path, "在文件管理器中定位源封装");
+    tracing::debug!(target: "omnirec_lib::commands", session_id = %session_id, file = %path, "在文件管理器中定位源封装");
     reveal_in_file_manager(std::path::Path::new(&path))
 }
 
@@ -5293,7 +5293,7 @@ pub async fn media_reveal_file(
     if !Path::new(&target.path).is_absolute() || !Path::new(&target.path).is_file() {
         return Err(AppError::User("文件已不存在".into()));
     }
-    tracing::debug!(target: "hivecast_lib::commands", session_id = %session_id, file = %target.path, "在文件管理器中定位媒体文件");
+    tracing::debug!(target: "omnirec_lib::commands", session_id = %session_id, file = %target.path, "在文件管理器中定位媒体文件");
     reveal_in_file_manager(std::path::Path::new(&target.path))
 }
 
@@ -5306,7 +5306,7 @@ pub async fn media_play(
     source: Option<bool>,
 ) -> Result<Playback, AppError> {
     let variant = crate::local::PlaybackVariant::parse(variant.as_deref(), source);
-    tracing::info!(target: "hivecast_lib::commands", session_id = %session_id, position_ms = ?position_ms, variant = ?variant, "本地回放");
+    tracing::info!(target: "omnirec_lib::commands", session_id = %session_id, position_ms = ?position_ms, variant = ?variant, "本地回放");
     state
         .local
         .open(&state.db, &session_id, position_ms, variant)
@@ -5316,7 +5316,7 @@ pub async fn media_play(
 /// 停止一条回放；只影响这一条，其余各格继续放。
 #[tauri::command]
 pub async fn media_stop(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
-    tracing::debug!(target: "hivecast_lib::commands", session_id = %session_id, "停止本地回放");
+    tracing::debug!(target: "omnirec_lib::commands", session_id = %session_id, "停止本地回放");
     state.local.stop(&session_id).await;
     Ok(())
 }
@@ -5329,7 +5329,7 @@ pub async fn media_stop_variant(
     variant: String,
 ) -> Result<(), AppError> {
     let variant = crate::local::PlaybackVariant::parse(Some(&variant), None);
-    tracing::debug!(target: "hivecast_lib::commands", session_id = %session_id, variant = ?variant, "停止本地回放版本");
+    tracing::debug!(target: "omnirec_lib::commands", session_id = %session_id, variant = ?variant, "停止本地回放版本");
     state.local.stop_variant(&session_id, variant).await;
     Ok(())
 }
@@ -5479,7 +5479,7 @@ pub fn task_run_events(
     before_id: Option<i64>,
     after_id: Option<i64>,
     limit: Option<usize>,
-) -> Result<hivecast_ipc::TaskEventPage, AppError> {
+) -> Result<omnirec_ipc::TaskEventPage, AppError> {
     let mut event_run_ids = vec![run_id.clone()];
     if let Some(group_id) = run_id.strip_prefix("session:") {
         for member in state.db.session_group_ids(group_id)? {
@@ -5567,7 +5567,7 @@ pub async fn task_events_export(
     only_failed: Option<bool>,
     platform: Option<String>,
     lang: Option<String>,
-) -> Result<hivecast_ipc::TaskEventExport, AppError> {
+) -> Result<omnirec_ipc::TaskEventExport, AppError> {
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || {
         write_task_events_csv(&db, path, query, only_failed, platform, lang)
@@ -5583,7 +5583,7 @@ fn write_task_events_csv(
     only_failed: Option<bool>,
     platform: Option<String>,
     lang: Option<String>,
-) -> Result<hivecast_ipc::TaskEventExport, AppError> {
+) -> Result<omnirec_ipc::TaskEventExport, AppError> {
     use std::io::{BufWriter, Write};
 
     let target = PathBuf::from(path.trim());
@@ -5683,7 +5683,7 @@ fn write_task_events_csv(
         );
     }
     tracing::info!(path = %target.display(), count = result.hits.len(), total = result.total, "任务事件已导出");
-    Ok(hivecast_ipc::TaskEventExport {
+    Ok(omnirec_ipc::TaskEventExport {
         written: result.hits.len() as i64,
         total: result.total,
     })
@@ -5808,7 +5808,7 @@ pub fn active_tasks(state: State<'_, AppState>) -> Vec<ActiveTask> {
 /// 用户确认「现在就退出」；只有任务清空后前端才会走到这里。
 #[tauri::command]
 pub fn close_quit_now(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
-    tracing::info!(target: "hivecast_lib::commands", "用户确认立即退出");
+    tracing::info!(target: "omnirec_lib::commands", "用户确认立即退出");
     if crate::lifecycle::commit_idle_quit(&state, || true) {
         crate::lifecycle::quit_now(&app);
         return Ok(());
@@ -5821,13 +5821,13 @@ pub fn close_quit_now(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
 /// 用户勾了「任务完成后自动退出」。
 #[tauri::command]
 pub fn close_arm_quit(app: AppHandle) {
-    tracing::info!(target: "hivecast_lib::commands", "用户选择任务完成后自动退出");
+    tracing::info!(target: "omnirec_lib::commands", "用户选择任务完成后自动退出");
     crate::lifecycle::arm_auto_quit(&app);
 }
 
 /// 撤销「任务完成后自动退出」，应用继续留着。
 #[tauri::command]
 pub fn close_cancel_quit() {
-    tracing::info!(target: "hivecast_lib::commands", "用户取消任务完成后自动退出");
+    tracing::info!(target: "omnirec_lib::commands", "用户取消任务完成后自动退出");
     crate::lifecycle::cancel_auto_quit();
 }

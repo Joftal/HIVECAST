@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use hivecast_ipc::{DanmakuProfile, PostProgress, PostResult};
+use omnirec_ipc::{DanmakuProfile, PostProgress, PostResult};
 use tauri::{AppHandle, Emitter};
 #[cfg(test)]
 use tokio::process::Command;
@@ -133,7 +133,7 @@ fn copy_profile_sidecar(source: &Path, out: &Path) -> std::io::Result<()> {
         Ok(meta) if meta.is_file() => {
             let mut input = input;
             let mut staged = tempfile::Builder::new()
-                .prefix(".hivecast-copy-")
+                .prefix(".omnirec-copy-")
                 .tempfile_in(to.parent().unwrap_or(Path::new(".")))?;
             std::io::copy(&mut input, staged.as_file_mut())?;
             staged.as_file().sync_all()?;
@@ -608,7 +608,7 @@ async fn merge_into_until(
             shortfall_ms = Some(gap);
             let shortfall_sec = gap as f64 / 1000.0;
             tracing::warn!(
-                target: "hivecast_lib::postprocess",
+                target: "omnirec_lib::postprocess",
                 task = "merge",
                 out = %out.display(),
                 sources = sources.len(),
@@ -627,7 +627,7 @@ async fn merge_into_until(
     let _ = std::fs::remove_file(&list_path);
     artifacts.keep = true;
     tracing::info!(
-        target: "hivecast_lib::postprocess",
+        target: "omnirec_lib::postprocess",
         task = "merge",
         sources = sources.len(),
         out = %out.display(),
@@ -667,7 +667,7 @@ pub(crate) fn merge_danmaku(
     let out = out_video.with_extension("jsonl");
     let dir = out.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     let mut temp = tempfile::Builder::new()
-        .prefix(".hivecast-merge-chat-")
+        .prefix(".omnirec-merge-chat-")
         .tempfile_in(dir)?;
     let mut writer = std::io::BufWriter::new(temp.as_file_mut());
     let mut offset = 0i64;
@@ -766,7 +766,7 @@ pub fn slice_danmaku(
     }
     let parent = out.parent().unwrap_or_else(|| Path::new("."));
     let mut staged = tempfile::Builder::new();
-    staged.prefix(".hivecast-copy-");
+    staged.prefix(".omnirec-copy-");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -858,7 +858,7 @@ struct AssLine {
     user: String,
     colour: u32,
     position: String,
-    sc: Option<hivecast_ipc::SuperChatInfo>,
+    sc: Option<omnirec_ipc::SuperChatInfo>,
 }
 
 /// ASS 颜色不把 0x000000 当默认白色，SC 卡片里的纯黑文字要原样保留。
@@ -1146,7 +1146,7 @@ fn render_sc_card(
     end: i64,
     y: i64,
     line: &AssLine,
-    card: &hivecast_ipc::SuperChatInfo,
+    card: &omnirec_ipc::SuperChatInfo,
     paint: &ScPaint<'_>,
 ) -> String {
     let ScPaint {
@@ -1311,9 +1311,9 @@ fn render_danmaku_ass(jsonl: &Path, canvas: AssCanvas) -> Result<String, AppErro
         let colour = value["col"].as_u64().unwrap_or(0) as u32;
         let kind = value["k"].as_str().unwrap_or("chat");
         let user = value["u"].as_str().unwrap_or("").trim().to_string();
-        let sc = value.get("sc").and_then(|raw| {
-            serde_json::from_value::<hivecast_ipc::SuperChatInfo>(raw.clone()).ok()
-        });
+        let sc = value
+            .get("sc")
+            .and_then(|raw| serde_json::from_value::<omnirec_ipc::SuperChatInfo>(raw.clone()).ok());
         // 礼物/上舰在实时浮层里是「发送者：内容」，字幕也保持一致；
         // 聊天保持纯文本，避免每条滚动弹幕都顶一个名字。SC 由卡片自己排版。
         let text = if kind != "chat" && sc.is_none() {
@@ -1557,7 +1557,7 @@ fn render_danmaku_ass(jsonl: &Path, canvas: AssCanvas) -> Result<String, AppErro
 // files written by the old direct-copy fallback without scanning their contents.
 const ASS_INFO: &[u8] = b"[Script Info]\n";
 const LEGACY_HEADER: &[u8] = b"[Script Info]\nScriptType: v4.00+\n";
-const ATOMIC_EXPORT_COMMENT: &[u8] = b"; HIVECAST subtitle export\n";
+const ATOMIC_EXPORT_COMMENT: &[u8] = b"; OmniRec subtitle export\n";
 
 #[derive(PartialEq)]
 enum AssName {
@@ -1577,7 +1577,7 @@ fn write_danmaku_ass(
     }
     let ass = render_danmaku_ass(jsonl, canvas)?;
     let mut file = tempfile::Builder::new()
-        .prefix(".hivecast-ass-")
+        .prefix(".omnirec-ass-")
         .tempfile_in(jsonl.parent().unwrap_or(Path::new(".")))?;
     file.write_all(ASS_INFO)?;
     file.write_all(ATOMIC_EXPORT_COMMENT)?;
@@ -1620,7 +1620,7 @@ fn write_danmaku_ass(
         let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644));
     }
     tracing::info!(
-        target: "hivecast_lib::postprocess",
+        target: "omnirec_lib::postprocess",
         task = "ass",
         src = %jsonl.display(),
         out = %out.display(),
@@ -1717,7 +1717,7 @@ pub(crate) fn recover_danmaku_ass(track: &Path, count: i64) -> Result<(), AppErr
         // Pre-fix exports carried no ownership receipt. Preserve the original
         // bytes even if an edited subtitle happens to be a prefix of our export.
         let backup = tempfile::Builder::new()
-            .prefix(".hivecast-ass-backup-")
+            .prefix(".omnirec-ass-backup-")
             .tempdir_in(path.parent().unwrap_or(Path::new(".")))?;
         let saved = backup.path().join("original.ass");
         if !std::fs::symlink_metadata(&path)?.is_file() {
@@ -1859,7 +1859,7 @@ mod tests {
     async fn p1_01_shutdown_cancels_a_hanging_merge() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("hivecast-p1-merge-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-p1-merge-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let first = dir.join("a.mp4");
         let second = dir.join("b.mp4");
@@ -1960,7 +1960,7 @@ mod tests {
     #[test]
     fn failed_merge_cleanup_removes_output_and_list() {
         let dir =
-            std::env::temp_dir().join(format!("hivecast-merge-guard-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("omnirec-merge-guard-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("merge.mp4");
         let list = dir.join("merge.concat.txt");
@@ -1996,7 +1996,7 @@ mod tests {
 
     #[test]
     fn burn_ass_uses_profile_snapshot_and_sc_card() {
-        let dir = std::env::temp_dir().join(format!("hivecast-burn-ass-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-burn-ass-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let jsonl = dir.join("live.jsonl");
         std::fs::write(
@@ -2032,7 +2032,7 @@ mod tests {
         // scSide=right：1280 - 25 - 465（Canvas 1.55× 卡片 + 16px 边距）。
         assert!(text.contains("\\pos(790,"));
         assert!(text.contains("\\b0"));
-        assert!(!text.contains("HIVECAST subtitle export"));
+        assert!(!text.contains("OmniRec subtitle export"));
         assert_eq!(text.matches("Dialogue: 2,").count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2059,7 +2059,7 @@ mod tests {
 
     #[test]
     fn slices_jsonl_and_rebases_time() {
-        let dir = std::env::temp_dir().join(format!("hivecast-slice-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-slice-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("full.jsonl");
         std::fs::write(
@@ -2084,7 +2084,7 @@ mod tests {
 
     #[test]
     fn merges_danmaku_with_cumulative_offsets() {
-        let dir = std::env::temp_dir().join(format!("hivecast-merge-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-merge-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let first = dir.join("a.jsonl");
         let third = dir.join("c.jsonl");
@@ -2173,7 +2173,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "需要本机 ffmpeg"]
     async fn ffmpeg_pipeline_on_synthetic_clips() {
-        let dir = std::env::temp_dir().join(format!("hivecast-post-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-post-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let first = dir.join("a.flv");
         let second = dir.join("b.flv");
@@ -2241,7 +2241,7 @@ mod tests {
 
     #[test]
     fn merge_outputs_never_share_a_name_in_the_same_second() {
-        let dir = std::env::temp_dir().join(format!("hivecast-merge-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-merge-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let first = dir.join("a.flv");
         let one = reserve_merge_output(&first, "20261125-010203").unwrap();
@@ -2396,7 +2396,7 @@ mod tests {
 
     #[test]
     fn writes_ass_for_sample_danmaku() {
-        let dir = std::env::temp_dir().join(format!("hivecast-ass-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-ass-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("demo.jsonl");
         std::fs::write(
@@ -2464,8 +2464,7 @@ mod tests {
 
     #[test]
     fn ass_fixed_danmaku_keep_a_lane_for_the_full_hold() {
-        let dir =
-            std::env::temp_dir().join(format!("hivecast-fixed-lane-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-fixed-lane-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let jsonl = dir.join("fixed.jsonl");
         std::fs::write(
@@ -2497,8 +2496,7 @@ mod tests {
 
     #[test]
     fn ass_fixed_danmaku_drop_when_half_screen_is_full() {
-        let dir =
-            std::env::temp_dir().join(format!("hivecast-fixed-full-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-fixed-full-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let jsonl = dir.join("full.jsonl");
         let mut lines = String::new();
@@ -2550,8 +2548,7 @@ mod tests {
 
     #[test]
     fn slice_copies_profile_sidecar() {
-        let dir =
-            std::env::temp_dir().join(format!("hivecast-sc-profile-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-sc-profile-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("src.jsonl");
         std::fs::write(&src, "{\"t\":100,\"k\":\"chat\",\"c\":\"x\",\"col\":0}\n").unwrap();
@@ -2574,7 +2571,7 @@ mod tests {
     #[test]
     fn ass_reads_profile_sidecar_for_style_and_sc_side() {
         let dir =
-            std::env::temp_dir().join(format!("hivecast-sc-ass-profile-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("omnirec-sc-ass-profile-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("danmaku.jsonl");
         std::fs::write(
@@ -2612,7 +2609,7 @@ mod tests {
     #[test]
     fn ass_scale_with_screen_false_uses_300px_card() {
         let dir =
-            std::env::temp_dir().join(format!("hivecast-sc-ass-fixed-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("omnirec-sc-ass-fixed-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("danmaku.jsonl");
         std::fs::write(
@@ -2637,7 +2634,7 @@ mod tests {
     #[test]
     fn ass_scroll_mode_renders_sc_as_scroll_text() {
         let dir =
-            std::env::temp_dir().join(format!("hivecast-sc-ass-scroll-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("omnirec-sc-ass-scroll-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("danmaku.jsonl");
         std::fs::write(
@@ -2671,7 +2668,7 @@ mod tests {
 
     #[test]
     fn writes_super_chat_card_with_classic_tier_colours() {
-        let dir = std::env::temp_dir().join(format!("hivecast-sc-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-sc-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("sc.jsonl");
         std::fs::write(
@@ -2701,7 +2698,7 @@ mod tests {
 
     #[test]
     fn three_long_super_chat_slots_do_not_overlap() {
-        let dir = std::env::temp_dir().join(format!("hivecast-sc-slots-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-sc-slots-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("sc.jsonl");
         let long = "这是一条三行长留言，用来验证多个醒目留言同时出现时卡片不会互相覆盖。中文标点、英文单词和数字 12345 混排时，卡片高度必须按实际行数计算。";
@@ -2760,7 +2757,7 @@ mod tests {
     #[test]
     fn slice_danmaku_same_profile_path_keeps_sidecar() {
         let dir =
-            std::env::temp_dir().join(format!("hivecast-slice-profile-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("omnirec-slice-profile-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("clip.split-src");
         let out = dir.join("clip.jsonl");
@@ -2791,7 +2788,7 @@ mod tests {
     #[test]
     fn ass_export_for_portrait_uses_aspect_playres() {
         let dir =
-            std::env::temp_dir().join(format!("hivecast-portrait-ass-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("omnirec-portrait-ass-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("portrait.jsonl");
         std::fs::write(
@@ -2810,7 +2807,7 @@ mod tests {
 
     #[test]
     fn ass_lane_gap_matches_canvas_matrix() {
-        let dir = std::env::temp_dir().join(format!("hivecast-lane-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-lane-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let cases = [
             (1280u32, 720u32, 31),
@@ -2852,7 +2849,7 @@ mod tests {
 
     #[test]
     fn ass_geometry_matrix_matches_canvas() {
-        let dir = std::env::temp_dir().join(format!("hivecast-geo-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-geo-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         // (canvas_w, canvas_h, PlayResX, Danmaku font, fixed top y, SC x, SC card width)
         let cases = [

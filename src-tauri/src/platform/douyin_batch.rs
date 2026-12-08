@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use hivecast_ipc::LiveStatus;
+use omnirec_ipc::LiveStatus;
 
 use super::{abogus, http, PlatformError};
 use crate::credential;
@@ -34,7 +34,7 @@ pub struct BatchStatuses {
 
 /// 批量查一组已导入的抖音关注房状态。
 ///
-/// room_ids 是内部 19 位 room_id，不是 HIVECAST 的 room_key（web_rid）。
+/// room_ids 是内部 19 位 room_id，不是 OmniRec 的 room_key（web_rid）。
 /// 只返回接口里出现的房间；调用方必须自己决定缺失项怎么处理。
 pub async fn fetch_live_statuses(room_ids: &[String]) -> Result<BatchStatuses, PlatformError> {
     let cookie = credential::cookie_for_url(REFERER)

@@ -13,7 +13,7 @@
 | 复核基线 | `eae04085e6cd3b7ee29f08c889f507bf766f6575`（`fix: 防止 Windows 卸载误删数据，修复旧库搬迁、窗口状态与设置竞态`） |
 | 操作系统与架构 | macOS `27.2.1`（`26B131`），`arm64`（单块 Retina 2x 显示器，逻辑 `1408×881`，左侧 Dock 宽 `53pt`） |
 | 工具链 | Node `v24.22.3` · pnpm `12.23.0` · Rust `1.100.0`（Homebrew，仅含 `aarch64-apple-darwin` 目标） · FFmpeg `9.0.2` |
-| 隔离与数据保护 | 全部 macOS 实机验收均通过独立临时 `HOME`、`HIVECAST_DATA_DIR`、`HIVECAST_CACHE_DIR`、`HIVECAST_LOG_DIR` 运行；未触碰本机 `~/Library/Application Support/com.hivecast.desktop/hivecast.db`，测试结束后无残留 `hivecast` 进程 |
+| 隔离与数据保护 | 全部 macOS 实机验收均通过独立临时 `HOME`、`OMNIREC_DATA_DIR`、`OMNIREC_CACHE_DIR`、`OMNIREC_LOG_DIR` 运行；未触碰本机 `~/Library/Application Support/com.omnirec.desktop/omnirec.db`，测试结束后无残留 `omnirec` 进程 |
 
 ---
 
@@ -24,7 +24,7 @@ Windows 侧已标记通过的修复项按源码核对跨平台逻辑与边界条
 | 对应原项 | 源码位置与逻辑核对结论 | 判定 |
 | --- | --- | --- |
 | **P1-1 · 损坏安装包误入卸载** | [installer-win/src/install.rs](../src-tauri/installer-win/src/install.rs#L40-L65)、[payload.rs](../src-tauri/installer-win/src/payload.rs)：仅当无载荷且为正式卸载体（文件名 + 专用尾标 `UNINSTALL_TRAILER`）时进入卸载；载荷缺失/截断或改名副本显式报错返回，不再误触卸载路径。 | 逻辑通过 |
-| **P1-2 / P3-1 · 目录归属认领与手输提示** | [installer-win/src/install.rs](../src-tauri/installer-win/src/install.rs#L217-L333)、[win_os.rs](../src-tauri/installer-win/src/win_os.rs#L63-L109)、[gui.rs](../src-tauri/installer-win/src/gui.rs#L206-L258)、[ui.html](../src-tauri/installer-win/src/ui.html#L1000-L1067)：通过 PE `VERSIONINFO`（`ProductName` + `FileDescription`）、安装回执 SHA-256（`.hivecast-install`）及产品数据库四表结构校验归属，拒绝普通 `data/` 与无身份同名 EXE，绿色版与其他文件混放时拒绝覆盖；手输目录防抖 150ms 触发 `inspect` 同步更新按钮与完成页状态。 | 逻辑通过 |
+| **P1-2 / P3-1 · 目录归属认领与手输提示** | [installer-win/src/install.rs](../src-tauri/installer-win/src/install.rs#L217-L333)、[win_os.rs](../src-tauri/installer-win/src/win_os.rs#L63-L109)、[gui.rs](../src-tauri/installer-win/src/gui.rs#L206-L258)、[ui.html](../src-tauri/installer-win/src/ui.html#L1000-L1067)：通过 PE `VERSIONINFO`（`ProductName` + `FileDescription`）、安装回执 SHA-256（`.omnirec-install`）及产品数据库四表结构校验归属，拒绝普通 `data/` 与无身份同名 EXE，绿色版与其他文件混放时拒绝覆盖；手输目录防抖 150ms 触发 `inspect` 同步更新按钮与完成页状态。 | 逻辑通过 |
 | **P1-3 / P2-1 · 卸载录像保护与文件占用恢复** | [settings.rs](../src-tauri/src/settings.rs#L327-L338)、[cleanup.rs](../src-tauri/installer-win/src/cleanup.rs#L36-L145)、[session_cache.rs](../src-tauri/src/session_cache.rs)、[state.rs](../src-tauri/src/state.rs#L272-L298)：保存媒体目录时阻止与 `cache/logs/webview/data` 重叠；卸载核对 `media.root`、历史 `media_root_history`、会话四类路径与 `media_file`（遇到未迁移的相对路径时 fail-closed 中止卸载，宁可保留也不误删）；运行期缓存与历史录像重叠时自动切临时目录；先清理运行文件再删主程序，文件被占时保留原程序和登记支持解除占用后原位修复。 | 逻辑通过 |
 | **P1-4 · 卸载清配置误删旧档案** | [install_receipt.rs](../src-tauri/src/install_receipt.rs)、[cleanup.rs](../src-tauri/installer-win/src/cleanup.rs#L300-L394)：安装回执记录 `local` / `system` / `external` 档案类别；清理系统库时额外校验 `install.system_profile_owner` 与当前安装路径一致，且只按白名单成组原子暂存并移除本产品 DB/密钥文件（回滚保护），`EBWebView` 需同时带创建标记且不含未知用户文件才清理。 | 逻辑通过 |
 | **P1-5 / 历史兼容 · 旧 Windows 布局与旧库迁移** | [paths.rs](../src-tauri/src/paths.rs#L92-L134)、[db.rs](../src-tauri/src/db.rs#L304-L350)：启动选库优先沿用已有用户数据的旧系统库（若旧版已误建空便携库则自动切回有数据的系统库，保留两份文件）；恢复旧表缺列补齐、`media_file` 回填、多片段首片段 `group_id` 回填、`task_event_fts` 回填（失败安全降级 LIKE）、历史明文 Cookie 就地 `enc:v1:` 加密迁移。已在 macOS 实机复测旧库迁移闭环。 | 逻辑通过（macOS 实测通过） |
@@ -52,21 +52,21 @@ Windows 侧已标记通过的修复项按源码核对跨平台逻辑与边界条
 | --- | --- |
 | 前端与静态校验 | `pnpm build` 通过（862ms）；`pnpm check:i18n` 通过（1085 键中英一致）；`node --test scripts/ci/release-regression.test.mjs` 6/6 通过；`pnpm check:docs` 通过 |
 | Rust 格式与 Clippy | 主 crate 与 `installer-win` 的 `cargo fmt --check`、`cargo clippy --all-targets --locked -- -D warnings` 均 0 警告通过 |
-| Rust 单元测试 | 主库 `cargo test --locked --lib`：**516 passed / 0 failed / 29 ignored**（含 `window_state` 11/11、`settings` 19/19）；从忽略项选跑 `local_hls_lifecycle`、`ffmpeg_pipeline_on_synthetic_clips`、`real_ffmpeg_source_convert_and_custom_are_playable`：**3/3 通过**；`hivecast-ipc`：**67/67 通过**；`installer-win`：**11/11 通过** |
-| 构建产物（含 M-F1 修复） | `HIVECAST.app`：`35.69 MiB`（`lipo -archs` 为 `arm64`），主程序 SHA-256 `6ac8f59b4212bfcd5ef29051a2a14ae1dfc61221144c1b4ffe2af45547a6a966`；<br>`HIVECAST_0.1.0_arm64.dmg`：`17 MiB`，SHA-256 `32d434d0f819e9560985057162be98e29fddecbb0738e4363c41b5ed91a650a2` |
-| DMG 与内部签名校验 | `hdiutil verify` 返回 `VALID`；只读挂载后目录包含 `HIVECAST.app`、`Applications -> /Applications`、`.background/bg.tiff`（840,404 B）；`codesign --verify --deep --strict --verbose=2` 返回 `valid on disk` / `satisfies its Designated Requirement`；无 Developer ID 证书故 `spctl` 仍为 `rejected`（符合内部 ad-hoc 预期） |
+| Rust 单元测试 | 主库 `cargo test --locked --lib`：**516 passed / 0 failed / 29 ignored**（含 `window_state` 11/11、`settings` 19/19）；从忽略项选跑 `local_hls_lifecycle`、`ffmpeg_pipeline_on_synthetic_clips`、`real_ffmpeg_source_convert_and_custom_are_playable`：**3/3 通过**；`omnirec-ipc`：**67/67 通过**；`installer-win`：**11/11 通过** |
+| 构建产物（含 M-F1 修复） | `OmniRec.app`：`35.69 MiB`（`lipo -archs` 为 `arm64`），主程序 SHA-256 `6ac8f59b4212bfcd5ef29051a2a14ae1dfc61221144c1b4ffe2af45547a6a966`；<br>`OmniRec_0.1.0_arm64.dmg`：`17 MiB`，SHA-256 `32d434d0f819e9560985057162be98e29fddecbb0738e4363c41b5ed91a650a2` |
+| DMG 与内部签名校验 | `hdiutil verify` 返回 `VALID`；只读挂载后目录包含 `OmniRec.app`、`Applications -> /Applications`、`.background/bg.tiff`（840,404 B）；`codesign --verify --deep --strict --verbose=2` 返回 `valid on disk` / `satisfies its Designated Requirement`；无 Developer ID 证书故 `spctl` 仍为 `rejected`（符合内部 ad-hoc 预期） |
 
 ---
 
 ## 五、macOS arm64 专机实机验收记录（对照 209 第五、六节）
 
-| 验收项 | 实机操作与证据（隔离环境运行真实 `HIVECAST.app`） | 结果 |
+| 验收项 | 实机操作与证据（隔离环境运行真实 `OmniRec.app`） | 结果 |
 | --- | --- | --- |
-| **默认与自定义媒体目录** | ① 空白隔离 `HOME` 首次启动：自动创建 `<HOME>/Movies/HIVECAST`，确认 `HIVECAST.app` 包内无 `Recording/` 残留；② 预置自定义 `media.root` 启动后原样保留，未改写或回退。 | 通过 |
-| **旧格式数据库完整迁移** | 构造含明文 Cookie（`SESSDATA=plain_legacy`）、多片段旧相对路径（`s1: bilibili/part1.mp4, group_id=NULL`、`s2: bilibili/part2.mp4, group_id='s1'`）、未索引 `task_event`（`legacyMarker209`）的旧库并启动真实 `HIVECAST.app`：启动后 `credential.cookie` 转为 `enc:v1:` 且生成 `secret.bin`；`s1.file_path` 重写为自定义媒体根下的绝对路径且 `s1.group_id` 回填为 `'s1'`；`media_file` 回填 2 条绝对路径登记；`room.last_session_id` 回填为 `'s1'`；`db.task_event_fts_v1` 置为 `'1'`（FTS 检索由主库单测与 SQLite 触发器同步保障）。 | 通过 |
+| **默认与自定义媒体目录** | ① 空白隔离 `HOME` 首次启动：自动创建 `<HOME>/Movies/omnirec`，确认 `OmniRec.app` 包内无 `Recording/` 残留；② 预置自定义 `media.root` 启动后原样保留，未改写或回退。 | 通过 |
+| **旧格式数据库完整迁移** | 构造含明文 Cookie（`SESSDATA=plain_legacy`）、多片段旧相对路径（`s1: bilibili/part1.mp4, group_id=NULL`、`s2: bilibili/part2.mp4, group_id='s1'`）、未索引 `task_event`（`legacyMarker209`）的旧库并启动真实 `OmniRec.app`：启动后 `credential.cookie` 转为 `enc:v1:` 且生成 `secret.bin`；`s1.file_path` 重写为自定义媒体根下的绝对路径且 `s1.group_id` 回填为 `'s1'`；`media_file` 回填 2 条绝对路径登记；`room.last_session_id` 回填为 `'s1'`；`db.task_event_fts_v1` 置为 `'1'`（FTS 检索由主库单测与 SQLite 触发器同步保障）。 | 通过 |
 | **窗口快速最大化（P2-6）** | Retina 2x 屏幕下将窗口调至 `1240×740 @ (96, 60)`，仅间隔 **120ms**（小于 350ms 防抖期）即执行最大化至 `1356×851`：库内 `ui.window_state` 准确记录 `width=1240, height=740, maximized=true`（未丢失正常尺寸）；退出重启后以最大化（`1355×851`）恢复且正常尺寸保持不变。 | 通过 |
 | **临时写库失败后退出补写（P2-7 + M-F1）** | 正常落盘 `1195×700` 后挂 SQLite `BEFORE UPDATE/INSERT` 触发器阻断 `ui.window_state` 写入，调整窗口至 `1255×745` 并等待防抖失败（日志确认写入报错、库中仍为 `1195×700`）；删除触发器后不再拖动直接 `close-app`：经 `RunEvent::Exit` 补写成功落盘 `1255×745`，重启实窗精确还原为 `1255×745`。 | 通过 |
-| **关闭隐藏后台与 Dock 唤回** | 保持后台运行（`tray`）模式下将窗口改为 `1220×720` 后 100ms 内点击原生红灯关闭按钮（`AXCloseButton`）：窗口隐藏（`list-windows` 为空）、进程保持存活（PID `87006`）、库中立即补写 `1220×720`；随后执行 `open HIVECAST.app` 触发 `RunEvent::Reopen`，同一进程原窗口立即回到前台并保持 `1220×720`。 | 通过 |
+| **关闭隐藏后台与 Dock 唤回** | 保持后台运行（`tray`）模式下将窗口改为 `1220×720` 后 100ms 内点击原生红灯关闭按钮（`AXCloseButton`）：窗口隐藏（`list-windows` 为空）、进程保持存活（PID `87006`）、库中立即补写 `1220×720`；随后执行 `open OmniRec.app` 触发 `RunEvent::Reopen`，同一进程原窗口立即回到前台并保持 `1220×720`。 | 通过 |
 | **设置竞态（P2-3）** | 数据库预置失效 `ffmpeg.path = /nonexistent/bad-ffmpeg` 后实窗进入设置：在系统页点击「直接退出程序」、开启「阻止系统休眠」并点击顶栏「切换到深色模式」，数据库原子更新为 `app.close_action=quit`、`app.prevent_sleep=true`、`ui.theme=dark`，原失效 `ffmpeg.path` 保持未篡改、无保存失败拦截。 | 通过 |
 | **无障碍字段说明名称（P3-2）** | macOS Accessibility 树（VoiceOver 底层数据源）读取存储页全部 9 个帮助按钮，名称依次为：`媒体库目录说明`、`自动清理旧录像说明`、`删除文件先移入回收站说明`、`文件名模板说明`、`去掉 emoji 与特殊符号说明`、`按平台与主播分目录说明`、`日志目录说明`、`日志保留说明`、`ffmpeg 路径说明`，9/9 互不重复。 | 通过 |
 
@@ -78,7 +78,7 @@ Windows 侧已标记通过的修复项按源码核对跨平台逻辑与边界条
 
 | 编号 | 所需环境 | 验证目标与操作步骤 | 通过标准 |
 | --- | --- | --- | --- |
-| **V-1 · macOS Universal 双架构构建与验证** | GitHub Actions `macos-15`（或已安装 `rustup` 双目标 `aarch64-apple-darwin` + `x86_64-apple-darwin` 的 macOS） | 按 [build-release.yml](../.github/workflows/build-release.yml) 构建 `universal-apple-darwin` 与 DMG，记录文件名和 SHA-256；挂载后执行 `hdiutil verify`、`lipo -archs HIVECAST.app/Contents/MacOS/HIVECAST`、`codesign --verify --deep --strict`。 | `lipo -archs` 同时包含 `x86_64` 与 `arm64`；DMG 校验和与验签通过。 |
+| **V-1 · macOS Universal 双架构构建与验证** | GitHub Actions `macos-15`（或已安装 `rustup` 双目标 `aarch64-apple-darwin` + `x86_64-apple-darwin` 的 macOS） | 按 [build-release.yml](../.github/workflows/build-release.yml) 构建 `universal-apple-darwin` 与 DMG，记录文件名和 SHA-256；挂载后执行 `hdiutil verify`、`lipo -archs OmniRec.app/Contents/MacOS/OmniRec`、`codesign --verify --deep --strict`。 | `lipo -archs` 同时包含 `x86_64` 与 `arm64`；DMG 校验和与验签通过。 |
 | **V-2 · Intel macOS 原生运行** | Intel x86_64 物理 Mac（若仅在 Apple Silicon 上用 Rosetta 运行须单独标注为转译覆盖） | 使用同一 Universal DMG 拖入 `/Applications` 后启动，检查「关于」页架构展示、FFmpeg 探测、短录制 10–30 秒及本地回放、窗口缩放与重启记忆。 | 架构显示 `x86_64`，录制与回放正常，窗口记忆与退出无异常。 |
 | **V-3 · Apple 公证与下载隔离首开** | 具备 `Developer ID Application` 证书与 Notary 凭据的发布环境 | 开启 `sign_macos=true` 构建并公证 DMG；验证 `xcrun stapler validate` 与 `spctl --assess --type execute --verbose=4`；给 DMG 添加 `com.apple.quarantine` 后模拟浏览器下载、拖入应用程序并首次打开。 | Gatekeeper 放行（`accepted`），无“已损坏/无法验证开发者”拦截，正常首开并退出。 |
 | **V-4 · macOS 多显示器异缩放与小工作区** | 连接外接显示器（与内屏不同缩放比例，且支持配置在主屏左侧形成负坐标）的 Mac | ① 将窗口拖至外屏（含左侧负坐标）调整大小并快速最大化，退出重启核对恢复位置与还原后尺寸；② 断开外屏后重启，核对自动回落主屏居中；③ 在逻辑尺寸小于 `1180×680` 的工作区核对控件可达性。 | 跨屏位置和尺寸无翻倍/缩水，断屏自动回落主屏居中，操作控件不越界。 |

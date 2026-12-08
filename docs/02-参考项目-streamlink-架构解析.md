@@ -1,7 +1,7 @@
 # 02 · 参考项目 streamlink 架构解析
 
 > 源码位置：`streamlink/`，包根 `streamlink/src/streamlink/`，CLI 在 `streamlink/src/streamlink_cli/`。
-> 与 bililive-go 相反，streamlink 是"库 + CLI"：它不关心持续监听，只负责"给一个 URL，吐出可读的字节流"。这恰好是 HIVECAST 录制引擎应当学习的那一半。
+> 与 bililive-go 相反，streamlink 是"库 + CLI"：它不关心持续监听，只负责"给一个 URL，吐出可读的字节流"。这恰好是 OmniRec 录制引擎应当学习的那一半。
 
 ## 1. 分层
 
@@ -55,7 +55,7 @@ class Streamlink:
 5. 按 `stream_weight` 排序，生成 `best`/`worst` 别名（全被过滤时给 `best-unfiltered`/`worst-unfiltered`）。
 6. `stream_weight` 解析 `1080p60+` 这类名字：以分辨率像素数为主权重，fps 加成，`+` 与 bitrate 做微调。
 
-> HIVECAST 的"清晰度选择器"应直接复用这套权重模型：平台给的 `Quality` 字符串五花八门（"原画"/"蓝光4M"/"1080p60"），统一折算成分数才能跨平台比较。
+> OmniRec 的"清晰度选择器"应直接复用这套权重模型：平台给的 `Quality` 字符串五花八门（"原画"/"蓝光4M"/"1080p60"），统一折算成分数才能跨平台比较。
 
 ### 3.2 插件元数据的懒加载（`session/plugins.py`，366 行）
 
@@ -85,7 +85,7 @@ class StreamIO(io.IOBase): ...
 | `StreamWrapper` | `stream/wrappers.py` | 只读包装（如限制时长/前缀） |
 | `FileStream` | `stream/file.py` | 本地文件（测试用） |
 
-统一契约是 `open() → StreamIO`，上层（CLI 的 `streamrunner`）只做 `read()` 写文件/管道。**这就是 HIVECAST 录制核心应有的形状**：所有下载器最终都返回一个 `AsyncRead`。
+统一契约是 `open() → StreamIO`，上层（CLI 的 `streamrunner`）只做 `read()` 写文件/管道。**这就是 OmniRec 录制核心应有的形状**：所有下载器最终都返回一个 `AsyncRead`。
 
 ## 5. 分段流框架（`stream/segmented/segmented.py`，361 行）
 
@@ -107,7 +107,7 @@ SegmentedStreamReader   StreamIO，读写之间是 RingBuffer(默认 16MiB)
 - `check_queue_deadline`：超过 `max(5, targetduration * stream-segmented-queue-deadline)` 秒没有新分片即停止（默认 deadline=3），日志 `No new segments for more than X s. Stopping...`。
 - Worker 负责 `check_sequence_gap`（序列号断档检测）与 `duration_limit` 提前停止。
 
-> 这三个角色的拆分比"一个循环下载 + 一个管道"要健壮得多：**拉取（决定要什么）、下载（并发/重试）、输出（顺序/背压）各自独立**。HIVECAST 应保留这个分层，即使换成 async Rust。
+> 这三个角色的拆分比"一个循环下载 + 一个管道"要健壮得多：**拉取（决定要什么）、下载（并发/重试）、输出（顺序/背压）各自独立**。OmniRec 应保留这个分层，即使换成 async Rust。
 
 ## 6. HLS 实现要点（`stream/hls/`）
 
@@ -148,7 +148,7 @@ SegmentedStreamReader   StreamIO，读写之间是 RingBuffer(默认 16MiB)
 2. **HLS/DASH**：`hls-live-edge`(3)、`hls-live-restart`(False)、`hls-start-offset`(0)、`hls-playlist-reload-attempts`(3)、`hls-playlist-reload-time`("default")、`hls-segment-stream-data`(False)、`hls-segment-ignore-names`([])、`hls-segment-key-uri`(None)、`hls-audio-select`([])、`dash-manifest-reload-attempts`(3)。
 3. **HTTP/外部**：`http-proxy`、`http-cookies`、`http-headers`、`http-query-params`、`http-ssl-verify`、`http-timeout`(20s)、`ffmpeg-*`、`webbrowser-*`。
 
-> HIVECAST 配置应把这些"引擎级参数"与"业务配置"分开：引擎参数（缓冲大小、并发数、超时）通常按设备性能调，业务配置（房间、清晰度、命名）按用户习惯调。
+> OmniRec 配置应把这些"引擎级参数"与"业务配置"分开：引擎参数（缓冲大小、并发数、超时）通常按设备性能调，业务配置（房间、清晰度、命名）按用户习惯调。
 
 ## 10. CLI 层值得抄的交互细节（`streamlink_cli/`）
 

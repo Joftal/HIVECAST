@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn reserve_unique_path_is_atomic() {
-        let dir = std::env::temp_dir().join(format!("hivecast-reserve-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-reserve-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let base = dir.join("a.mp4");
         let first = reserve_unique_path(&base).expect("第一个");
@@ -389,7 +389,7 @@ mod tests {
         // 旁挂文件存在时也要让开。
         std::fs::write(dir.join("a (3).jsonl"), "x").expect("write");
         std::fs::write(dir.join("a (4).split.json"), "pending").unwrap();
-        std::fs::write(dir.join("a (5).part0003.hivecast-ts"), b"pending").unwrap();
+        std::fs::write(dir.join("a (5).part0003.omnirec-ts"), b"pending").unwrap();
         let third = reserve_unique_path(&base).expect("第三个");
         assert_eq!(third, dir.join("a (6).mp4"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -398,8 +398,7 @@ mod tests {
     #[test]
     #[ignore = "P2-12 性能模拟，按需运行"]
     fn p2_12_stem_scan_with_ten_thousand_files() {
-        let dir =
-            std::env::temp_dir().join(format!("hivecast-stem-bench-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-stem-bench-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         for index in 0..10_000 {
             std::fs::write(dir.join(format!("other-{index}.mp4")), b"x").unwrap();

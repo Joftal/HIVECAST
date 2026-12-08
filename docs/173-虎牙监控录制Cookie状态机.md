@@ -58,7 +58,7 @@
 
 ## 4. 真机证据
 
-环境：macOS，release bundle，RUST_LOG=hivecast_lib=debug，日志 /tmp/hc-huya-cookie.log；测试库备份 /tmp/hivecast-before-huya-cookie-audit.db。
+环境：macOS，release bundle，RUST_LOG=omnirec_lib=debug，日志 /tmp/hc-huya-cookie.log；测试库备份 /tmp/omnirec-before-huya-cookie-audit.db。
 
 - 匿名开录：11336726 于 09:03:30「开始录制 ... quality=蓝光4M · FLV requested_qn=40000 actual_qn=10000 line=华为云」。
 - 录制中补 Cookie：09:17:32 保存 36 个 Cookie 的网页虎牙 Cookie。日志只有虎牙重检：

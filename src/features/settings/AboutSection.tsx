@@ -33,10 +33,10 @@ import {
 } from "../../lib/ipc";
 import { useNotify } from "../../lib/notify";
 
-const GITHUB_REPO_URL = "https://github.com/Joftal/HIVECAST";
-const GITHUB_RELEASES_URL = "https://github.com/Joftal/HIVECAST/releases";
-const GITHUB_ISSUES_URL = "https://github.com/Joftal/HIVECAST/issues";
-const CHANGELOG_SITE_URL = "https://joftal.github.io/HIVECAST/";
+const GITHUB_REPO_URL = "https://github.com/Joftal/OmniRec";
+const GITHUB_RELEASES_URL = "https://github.com/Joftal/OmniRec/releases";
+const GITHUB_ISSUES_URL = "https://github.com/Joftal/OmniRec/issues";
+const CHANGELOG_SITE_URL = "https://joftal.github.io/OmniRec/";
 
 // 会话级缓存：切换设置子页时不重复发起远端请求，点击「检查更新」仍强制刷新。
 let cachedUpdateResult: UpdateCheckResult | null = null;
@@ -156,7 +156,7 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
       : ffmpegFound
         ? "FFmpeg detected"
         : "FFmpeg missing";
-    const summary = `HIVECAST v${version} | ${platformLabel}${archLabel ? " " + archLabel : ""} | ${ffText}`;
+    const summary = `OmniRec v${version} | ${platformLabel}${archLabel ? " " + archLabel : ""} | ${ffText}`;
     try {
       await navigator.clipboard.writeText(summary);
       notify.success(t("settings.aboutCopiedEnv"));
@@ -362,13 +362,13 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
                 src={appIcon}
                 srcSet={`${appIcon} 48w, ${appIconLarge} 64w`}
                 sizes="44px"
-                alt="HIVECAST"
+                alt="OmniRec"
                 width={44}
                 height={44}
                 draggable={false}
                 className="h-11 w-11 shrink-0 select-none rounded-[11px] shadow-[0_6px_16px_-6px_rgba(47,107,255,0.35)]"
               />
-              <span className="text-[20px] font-bold tracking-[-0.02em] text-ink">HIVECAST</span>
+              <span className="text-[20px] font-bold tracking-[-0.02em] text-ink">OmniRec</span>
               <span className="rounded-full border border-accent-line bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-text">
                 {t("settings.aboutOssBadge")}
               </span>
@@ -845,8 +845,8 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
           </div>
         </div>
         <div className="text-right">
-          <div>Copyright © 2026 HIVECAST</div>
-          <div className="opacity-80">HIVECAST · Capture Every Live Moment</div>
+          <div>Copyright © 2026 OmniRec</div>
+          <div className="opacity-80">OmniRec · Capture Every Live Moment</div>
         </div>
       </footer>
 

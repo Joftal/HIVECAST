@@ -6,9 +6,9 @@ fn main() {
         println!("cargo:rerun-if-changed={icon}");
         let mut res = tauri_winres::WindowsResource::new();
         res.set_icon(icon);
-        res.set("ProductName", "HIVECAST");
-        res.set("FileDescription", "HIVECAST Setup");
-        res.set("CompanyName", "HIVECAST");
+        res.set("ProductName", "OmniRec");
+        res.set("FileDescription", "OmniRec Setup");
+        res.set("CompanyName", "OmniRec");
         if let Err(err) = res.compile() {
             panic!("failed to embed Windows installer resources: {err}");
         }

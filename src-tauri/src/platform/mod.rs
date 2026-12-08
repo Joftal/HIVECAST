@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
-use hivecast_ipc::QualityInfo;
+use omnirec_ipc::QualityInfo;
 use serde::Serialize;
 use url::Url;
 

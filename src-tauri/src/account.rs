@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use hivecast_ipc::{AppNotice, CredentialInfo, QrPoll, QrTicket, RefreshStatus};
+use omnirec_ipc::{AppNotice, CredentialInfo, QrPoll, QrTicket, RefreshStatus};
 use rsa::pkcs8::DecodePublicKey;
 use rsa::PublicKey;
 use serde::Deserialize;
@@ -1658,7 +1658,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir =
-            std::env::temp_dir().join(format!("hivecast-refresh-{}-{stamp}", std::process::id()));
+            std::env::temp_dir().join(format!("omnirec-refresh-{}-{stamp}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = Db::open(&dir.join("refresh.db")).unwrap();
 
@@ -1749,14 +1749,14 @@ mod tests {
     }
 
     fn test_db() -> Db {
-        let dir = std::env::temp_dir().join(format!("hivecast-qr-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("omnirec-qr-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         Db::open(&dir.join("qr.db")).unwrap()
     }
 
     #[test]
     fn rejects_unknown_platform() {
-        let dir = std::env::temp_dir().join(format!("hivecast-account-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("omnirec-account-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let db = Db::open(&dir.join("t.db")).unwrap();
         let err = tauri::async_runtime::block_on(save_cookie(&db, "twitch", "a=1")).unwrap_err();

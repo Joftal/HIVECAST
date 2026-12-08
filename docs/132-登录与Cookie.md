@@ -1,6 +1,6 @@
 # 132 · 登录、Cookie 与续期
 
-> 适用范围：账号如何进入 HIVECAST、如何被使用、何时失效、如何不泄露。
+> 适用范围：账号如何进入 OmniRec、如何被使用、何时失效、如何不泄露。
 > 参考：bililive-go 的 B 站/斗鱼扫码与 LTP0 续期、biliLive-tools 的登录路由、streamlink 的「无登录」反例。
 > 核心原则：**登录态只用于平台 API 与明确需要的 CDN；按域名注入，绝不全局透传。**
 
@@ -17,7 +17,7 @@
 | 关键 Cookie | `SESSDATA / bili_jct / DedeUserID / sid` | `acf_auth / acf_uid / acf_stk / acf_ltkid / dy_did` | `yyuid / udb_uid` | `ttwid / sessionid / passport_csrf_token` |
 | 过期表现 | `-101` 未登录、画质降档 | 匿名流约 5 分钟被切 | 403/降档 | 签名失败/无 stream |
 
-**streamlink 的定位**：四家插件都只解析公开页面，没有扫码、没有登录态。它证明了「无登录也能取到低画质」，但也解释了为什么 HIVECAST 需要自己的账号层——高画质、付费场、弹幕身份都依赖登录。
+**streamlink 的定位**：四家插件都只解析公开页面，没有扫码、没有登录态。它证明了「无登录也能取到低画质」，但也解释了为什么 OmniRec 需要自己的账号层——高画质、付费场、弹幕身份都依赖登录。
 
 ---
 

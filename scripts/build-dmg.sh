@@ -60,10 +60,10 @@ case "$TARGET" in
     ;;
 esac
 
-APP="$TARGET_BASE/bundle/macos/HIVECAST.app"
+APP="$TARGET_BASE/bundle/macos/OmniRec.app"
 OUT_DIR="$TARGET_BASE/bundle/dmg"
 VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
-DMG="$OUT_DIR/HIVECAST_${VERSION}_${ARCH}.dmg"
+DMG="$OUT_DIR/OmniRec_${VERSION}_${ARCH}.dmg"
 
 if [[ "$NO_BUILD" != true ]]; then
   build_args=(tauri build --bundles app)
@@ -75,10 +75,10 @@ fi
 
 [[ -d "$APP" ]] || { echo "找不到 $APP，先跑一次构建" >&2; exit 1; }
 
-PUBLIC="${HIVECAST_PUBLIC_MACOS:-false}"
+PUBLIC="${OMNIREC_PUBLIC_MACOS:-false}"
 case "$PUBLIC" in
   true|false) ;;
-  *) echo "HIVECAST_PUBLIC_MACOS 必须是 true 或 false" >&2; exit 1 ;;
+  *) echo "OMNIREC_PUBLIC_MACOS 必须是 true 或 false" >&2; exit 1 ;;
 esac
 source "$ROOT/scripts/detach-dmg.sh"
 
@@ -103,11 +103,11 @@ require_env() {
 }
 
 if [[ "$PUBLIC" == false ]] && ! codesign --verify --deep --strict "$APP" 2>/dev/null; then
-  # 确保原始构建产物 HIVECAST.app 与 DMG 内副本一致完成 ad-hoc 重签。
+  # 确保原始构建产物 OmniRec.app 与 DMG 内副本一致完成 ad-hoc 重签。
   codesign --force --deep --sign - "$APP"
 fi
 
-APP_COPY="$STAGE/payload/HIVECAST.app"
+APP_COPY="$STAGE/payload/OmniRec.app"
 mkdir -p "$STAGE/payload"
 ditto "$APP" "$APP_COPY"
 
@@ -147,7 +147,7 @@ if [[ "$PUBLIC" == true ]]; then
       security unlock-keychain -p "$pass" "$KEYCHAIN"
       security set-keychain-settings -lut 3600 "$KEYCHAIN"
     fi
-    notary_profile="hivecast-notary-$$"
+    notary_profile="omnirec-notary-$$"
     # 通过伪终端写入临时钥匙串配置，避免在命令行参数中暴露 APPLE_PASSWORD。
     NOTARY_PROFILE="$notary_profile" NOTARY_KEYCHAIN="$KEYCHAIN" python3 - <<'PY'
 import os, pty, select, subprocess, sys
@@ -218,7 +218,7 @@ MOUNT_DIR="$STAGE/mnt"
 mkdir -p "$MOUNT_DIR"
 # 保留 hdiutil 以兼容 GitHub Actions macos-15 runner（macOS 26/27 才提供 diskutil image）。
 # 先建 HFS+ 读写镜像，无 Finder / 无 AppleScript 直接写入 .DS_Store 与视网膜背景，再压成 UDZO。
-hdiutil create -volname HIVECAST -fs HFS+ -srcfolder "$STAGE/payload" -ov -format UDRW "$RW_DMG" >/dev/null
+hdiutil create -volname OmniRec -fs HFS+ -srcfolder "$STAGE/payload" -ov -format UDRW "$RW_DMG" >/dev/null
 hdiutil attach -readwrite -noverify -noautoopen -nobrowse -mountpoint "$MOUNT_DIR" "$RW_DMG" >/dev/null
 if command -v SetFile >/dev/null 2>&1; then
   SetFile -a V "$MOUNT_DIR/.background" || true
@@ -229,7 +229,7 @@ if command -v SetFile >/dev/null 2>&1; then
 fi
 python3 "$DS_GEN" \
   --volume "$MOUNT_DIR" \
-  --name HIVECAST \
+  --name OmniRec \
   --bg-dir .background \
   --bg-file bg.tiff \
   --width 680 \

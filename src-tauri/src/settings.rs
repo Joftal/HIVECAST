@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hivecast_ipc::{
+use omnirec_ipc::{
     BurnOptions, DanmakuProfile, Settings, BURN_AUDIOS, BURN_CRF_MAX, BURN_CRF_MIN, BURN_PRESETS,
     BURN_RESOLUTIONS,
 };
@@ -749,7 +749,7 @@ fn validate_log_dir(raw: &str) -> Result<String, AppError> {
         .unwrap_or_default()
         .as_nanos();
     let probe = path.join(format!(
-        ".hivecast-write-test-{}-{stamp}",
+        ".omnirec-write-test-{}-{stamp}",
         std::process::id()
     ));
     let file = std::fs::OpenOptions::new()
@@ -875,7 +875,7 @@ mod tests {
 
     #[test]
     fn validate_log_dir_accepts_a_writable_directory() {
-        let dir = std::env::temp_dir().join(format!("hivecast-logs-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-logs-{}", uuid::Uuid::new_v4()));
         let accepted = validate_log_dir(&dir.display().to_string()).expect("可写目录应当通过");
         assert_eq!(accepted, dir.display().to_string());
         assert!(dir.is_dir());
@@ -886,7 +886,7 @@ mod tests {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with(".hivecast-write-test")
+                    .starts_with(".omnirec-write-test")
             })
             .collect();
         assert!(leftovers.is_empty(), "探测文件必须清理");
@@ -902,7 +902,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
-            let dir = std::env::temp_dir().join(format!("hivecast-logs-{}", uuid::Uuid::new_v4()));
+            let dir = std::env::temp_dir().join(format!("omnirec-logs-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&dir).unwrap();
             let link = dir.join("root-link");
             symlink("/", &link).unwrap();
@@ -914,7 +914,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn validate_log_dir_rejects_app_bundle_paths() {
-        let dir = std::env::temp_dir().join(format!("hivecast-logs-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-logs-{}", uuid::Uuid::new_v4()));
         let inside = dir.join("Foo.app").join("Contents").join("logs");
         assert!(validate_log_dir(&inside.display().to_string()).is_err());
         assert!(!dir.exists(), "被拒绝的 .app 路径不应被创建");
@@ -922,7 +922,7 @@ mod tests {
 
     #[test]
     fn danmaku_defaults_to_on_for_missing_keys() {
-        let dir = std::env::temp_dir().join(format!("hivecast-settings-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-settings-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let db = Db::open(&dir.join("test.db")).expect("open db");
 
@@ -942,7 +942,7 @@ mod tests {
     #[test]
     fn burn_settings_clamp_and_roundtrip() {
         let dir =
-            std::env::temp_dir().join(format!("hivecast-burn-settings-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("omnirec-burn-settings-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let db = Db::open(&dir.join("test.db")).expect("open db");
         let media = dir.join("media");
@@ -981,7 +981,7 @@ mod tests {
 
     #[test]
     fn monitor_interval_floor_keeps_zero_as_disabled() {
-        let dir = std::env::temp_dir().join(format!("hivecast-settings-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-settings-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let db = Db::open(&dir.join("test.db")).expect("open db");
         let media = dir.join("media");
@@ -1027,7 +1027,7 @@ mod tests {
 
     #[test]
     fn save_clamps_and_roundtrips() {
-        let dir = std::env::temp_dir().join(format!("hivecast-settings-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-settings-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let db = Db::open(&dir.join("test.db")).expect("open db");
         let media = dir.join("media");
@@ -1134,7 +1134,7 @@ mod tests {
 
     #[test]
     fn absolute_media_root_strips_windows_verbatim_prefix() {
-        let stripped = absolute_media_root(r"\\?\D:\HIVECAST\Recording");
+        let stripped = absolute_media_root(r"\\?\D:\OmniRec\Recording");
         assert!(
             !stripped.starts_with(r"\\?\"),
             "媒体目录不应保留 Windows 逐字路径前缀：{stripped}"
@@ -1143,7 +1143,7 @@ mod tests {
 
     #[test]
     fn save_rejects_empty_media_root() {
-        let dir = std::env::temp_dir().join(format!("hivecast-settings-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-settings-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let db = Db::open(&dir.join("test.db")).expect("open db");
         let mut input = defaults();
@@ -1165,7 +1165,7 @@ mod tests {
 
     #[test]
     fn load_accepts_numeric_booleans() {
-        let dir = std::env::temp_dir().join(format!("hivecast-bool-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-bool-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let db = Db::open(&dir.join("test.db")).expect("open db");
         db.set_setting(KEY_SPLIT_ON_TITLE, "1").expect("设置");
@@ -1177,7 +1177,7 @@ mod tests {
 
     #[test]
     fn custom_mode_rejects_shell_syntax() {
-        let dir = std::env::temp_dir().join(format!("hivecast-post-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-post-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let db = Db::open(&dir.join("test.db")).expect("open db");
         let mut input = defaults();

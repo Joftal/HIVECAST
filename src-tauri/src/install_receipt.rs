@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-pub const MARKER: &str = ".hivecast-install";
+pub const MARKER: &str = ".omnirec-install";
 
 pub fn read(root: &Path) -> Option<(String, Option<String>)> {
     let path = root.join(MARKER);

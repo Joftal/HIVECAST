@@ -2,7 +2,7 @@
 
 > 参考仓库：`/Library/dshproject/biliLive-tools`（v4.0.0，GPL-3.0-only，Electron + Vue3 + TypeScript，pnpm monorepo）
 > 官方文档：<https://docs.irenmu.com>
-> 与另外两个参考项目的定位差异：bililive-go 是"服务端式录制器"，streamlink 是"取流库"，**biliLive-tools 是三者中唯一一个已经把「桌面端 + 多平台录制 + 弹幕 + 后处理 + 上传」全部做完的产品**。做 HIVECAST 时，它的**分层形状**比它的具体实现更值得抄。
+> 与另外两个参考项目的定位差异：bililive-go 是"服务端式录制器"，streamlink 是"取流库"，**biliLive-tools 是三者中唯一一个已经把「桌面端 + 多平台录制 + 弹幕 + 后处理 + 上传」全部做完的产品**。做 OmniRec 时，它的**分层形状**比它的具体实现更值得抄。
 
 ---
 
@@ -123,7 +123,7 @@ app.whenReady()
 1. `StreamGet.PlatformParser` —— **只负责"这个 URL 的直播间现在是什么状态、有哪些流"**，无状态、可独立测试、可单独发布。
 2. `liveManager.RecorderProvider` + `Recorder` —— **负责"这个频道要不要录、录成什么样、什么时候停"**，有状态、挂在 manager 的轮询循环里。
 
-HIVECAST 的 `PlatformAdapter` 如果只做一层，很快就会变成"取流 + 录制状态 + UI 字段"全塞一个类；这里的分层值得直接沿用。
+OmniRec 的 `PlatformAdapter` 如果只做一层，很快就会变成"取流 + 录制状态 + UI 字段"全塞一个类；这里的分层值得直接沿用。
 
 ---
 
@@ -228,7 +228,7 @@ StreamGetError(message, platform?, code?)
 └─ ParseError                code = 'PARSE_ERROR'
 ```
 
-**用 `code` 而不是靠 message 字符串判断**——上层 UI 要给"房间不存在/未开播/风控"不同文案与重试策略时，这非常关键。HIVECAST 的平台层从第一天就该有这套错误码。
+**用 `code` 而不是靠 message 字符串判断**——上层 UI 要给"房间不存在/未开播/风控"不同文案与重试策略时，这非常关键。OmniRec 的平台层从第一天就该有这套错误码。
 
 ### 5.5 B 站解析器（`src/bilibili/parser.ts` + `api.ts`）
 
@@ -272,7 +272,7 @@ export interface RecorderProvider<E extends AnyObject = UnknownObject> {
 }
 ```
 
-`RecorderCreateOpts` 全字段（`recorder.ts:13`，**这张表就是"频道录制配置"的完整需求清单，HIVECAST 可以直接对照着设计自己的 schema**）：
+`RecorderCreateOpts` 全字段（`recorder.ts:13`，**这张表就是"频道录制配置"的完整需求清单，OmniRec 可以直接对照着设计自己的 schema**）：
 
 ```ts
 {
@@ -324,7 +324,7 @@ type RecorderState =
 | `DebugLog` | 文本 | 调试日志 |
 | `ChargeLive` | liveTypeDesc | 付费直播提示 |
 
-`Proxy + set trap` 这个技巧很实用：几十个字段的 `recorder` 不需要手写 setter，任何赋值都会 emit `Updated`，前端就能统一做增量刷新。缺点是**性能与调试体验**（每次赋值一次事件），HIVECAST 若字段不多，用显式 setter 或 `update(patch)` 更稳。
+`Proxy + set trap` 这个技巧很实用：几十个字段的 `recorder` 不需要手写 setter，任何赋值都会 emit `Updated`，前端就能统一做增量刷新。缺点是**性能与调试体验**（每次赋值一次事件），OmniRec 若字段不多，用显式 setter 或 `update(patch)` 更稳。
 
 ### 6.3 单次检查流程（以 BilibiliRecorder 为例）
 
@@ -389,7 +389,7 @@ startCheckLoop(providerId)
 // 重名：extraMs 追加 '_' + ms
 ```
 
-先 ejs 再 formatTemplate 的顺序是有意的：ejs 处理条件逻辑（`<% if (title) { %>`），formatTemplate 处理 `{year}` 这类占位符。HIVECAST 若只做一套模板，建议直接上 `{platform}/{owner}/{yyyy}-{MM}-{dd} {HH}-{mm}-{ss} {title}` 单层占位符 + 一个可选的 `{if}` 语法，别引两套。
+先 ejs 再 formatTemplate 的顺序是有意的：ejs 处理条件逻辑（`<% if (title) { %>`），formatTemplate 处理 `{year}` 这类占位符。OmniRec 若只做一套模板，建议直接上 `{platform}/{owner}/{yyyy}-{MM}-{dd} {HH}-{mm}-{ss} {title}` 单层占位符 + 一个可选的 `{if}` 语法，别引两套。
 
 ### 6.6 下载器层
 
@@ -457,7 +457,7 @@ handleSegmentEnd: rename → flush xml → emit videoFileCompleted
       bililive→ 无 PART
 ```
 
-**"先写临时名，段结束再 rename"** 是必须的：否则文件监听/后处理/云同步会读到写了一半的文件。HIVECAST 的 `videoFileCompleted` 语义应当严格定义为"rename 之后"。
+**"先写临时名，段结束再 rename"** 是必须的：否则文件监听/后处理/云同步会读到写了一半的文件。OmniRec 的 `videoFileCompleted` 语义应当严格定义为"rename 之后"。
 
 ---
 
@@ -487,7 +487,7 @@ xml_stream_controller.ts（335 行）createRecordExtraDataController(savePath)
   └─ getStats(): danmaNum / uniqMember / scNum / guardNum / 10s 分桶 timeline
 ```
 
-**为什么是"每 10 秒追加"而不是"录完一次性写"**：注释写得很直白——降低内存占用、降低数据丢失风险。对动辄 4~8 小时的直播，一次性在内存里攒几万条消息再序列化，OOM 风险实在太高。HIVECAST 的弹幕落盘应当照做（10s 或 5s 一批，强制 flush on stop）。
+**为什么是"每 10 秒追加"而不是"录完一次性写"**：注释写得很直白——降低内存占用、降低数据丢失风险。对动辄 4~8 小时的直播，一次性在内存里攒几万条消息再序列化，OOM 风险实在太高。OmniRec 的弹幕落盘应当照做（10s 或 5s 一批，强制 flush on stop）。
 
 **转 ASS**：`DanmakuFactory(execPath).convertXml2Ass(input, output, config)`（`shared/src/danmu/danmakuFactory.ts`，138 行）拼命令行：
 
@@ -501,7 +501,7 @@ xml_stream_controller.ts（335 行）createRecordExtraDataController(savePath)
 - `fontname` 要加引号；
 - `fontSizeResponsive` 用 `getFontSize(heightMap, height)` 线性插值/外推（斜率 0.03）。
 
-**外部二进制 + 命令行参数拼接**是这套方案最脆的地方（路径含空格/中文、参数转义）。HIVECAST 若自己写 ASS 渲染器（而不是调 DanmakuFactory），能省掉一个 GPL 依赖和一类现场问题；若确实要调，用 `spawn(exe, argsArray)` 而不是拼字符串。
+**外部二进制 + 命令行参数拼接**是这套方案最脆的地方（路径含空格/中文、参数转义）。OmniRec 若自己写 ASS 渲染器（而不是调 DanmakuFactory），能省掉一个 GPL 依赖和一类现场问题；若确实要调，用 `spawn(exe, argsArray)` 而不是拼字符串。
 
 **解析**（`shared/src/danmu/index.ts`，296 行）：`>400MB` 的 XML 用 `readline` 逐行删 `raw="..."` 流式处理，小文件读全文 replace；`fast-xml-parser` 配 `isArray: ['d','gift','guard','sc']`。
 
@@ -529,7 +529,7 @@ abstract class AbstractTask {          // AbstractTask.ts:1
 - 队列长度上限 `maxNum` 默认 300，超出时**移除最老的 completed**（不是拒绝新任务）；
 - `on('task-end'|'task-error'|'task-pause'|'task-cancel')` 触发补位。
 
-**"按类型分别限流 + 全局队列上限 + 结束事件补位"** 是后处理流水线的标准骨架，HIVECAST 的 `10-后处理流水线` 可以直接按这个形状实现。
+**"按类型分别限流 + 全局队列上限 + 结束事件补位"** 是后处理流水线的标准骨架，OmniRec 的 `10-后处理流水线` 可以直接按这个形状实现。
 
 ---
 
@@ -562,7 +562,7 @@ export const appConfig = new AppConfig();   // config.ts:137 单例
 - `BaseModel<T>(db, tableName)`（`baseModel.ts`，480 行）提供 `createTable/insert/upsert/insertMany(显式 BEGIN/COMMIT/ROLLBACK)/query/findOne/findMany/complexQuery(where/orWhere/groupBy/having/orderBy/limit/offset)/paginate/findBy/first/last/exists/count/update/updateMany/list/delete/deleteBy/softDelete/transaction`。
 - `record_history` 表（`model/recordHistory.ts`，372 行）：`STRICT` 表，字段 `id, created_at, streamer_id, live_id, live_start_time, record_start_time, record_end_time, title, video_file, video_filename, video_duration, danma_num, interact_num, danma_stats_json, quick_hash`；zod schema 校验；`migrate()` 用 `PRAGMA table_info` 判断列存在后 `ALTER TABLE ADD COLUMN`。
 
-**`STRICT` 表 + zod 双保险**、**`PRAGMA table_info` 手工迁移**（不引 ORM 迁移框架）这两点，对"单机应用、表不多、要能降级回滚"的 HIVECAST 是合理取舍。
+**`STRICT` 表 + zod 双保险**、**`PRAGMA table_info` 手工迁移**（不引 ORM 迁移框架）这两点，对"单机应用、表不多、要能降级回滚"的 OmniRec 是合理取舍。
 
 ---
 
@@ -591,11 +591,11 @@ SSE 端点（`routes/sse.ts`，197 行，基于 `koa-sse-stream`）：
 
 客户端断开时 `off` 监听（否则泄漏）。
 
-**SSE 而不是 WebSocket** 做单向推送：实现简单、自动重连、能过大多数代理；只有"录像流"这种双向/二进制场景才用 WS。HIVECAST 的 IPC 事件若用 `webContents.send`，本质也是同构的单向推送，不需要 EventSource。
+**SSE 而不是 WebSocket** 做单向推送：实现简单、自动重连、能过大多数代理；只有"录像流"这种双向/二进制场景才用 WS。OmniRec 的 IPC 事件若用 `webContents.send`，本质也是同构的单向推送，不需要 EventSource。
 
 Webhook（`routes/webhook.ts`，316 行）：`POST /webhook/bililiverecorder`、`/webhook/blrec`（订阅 `VideoFileCreatedEvent`/`VideoFileCompletedEvent`）、`/webhook/oneliverec`（`video_transmux_finish`）、`/webhook/ddtv`、`/webhook/custom`；`GET /bili/stream` 返回 B 站拉流地址（给外部播放器/联调）。
 
-**被动接收其他录制器的 webhook** 是个很聪明的功能：用户不必二选一，bililive-go/blrec/DDTV 录完的文件可以送进 biliLive-tools 做后处理与上传。HIVECAST 若要抢存量用户，这条"互操作入口"成本低、收益高。
+**被动接收其他录制器的 webhook** 是个很聪明的功能：用户不必二选一，bililive-go/blrec/DDTV 录完的文件可以送进 biliLive-tools 做后处理与上传。OmniRec 若要抢存量用户，这条"互操作入口"成本低、收益高。
 
 ---
 
@@ -611,15 +611,15 @@ IPC handler 分三个文件（`handlers.ts` / `common.ts` / `cookie.ts`）：
 | `common:relaunch` / `setOpenAtLogin` / `setTheme` / `setMenuBarVisible` / `createSubWindow` / `checkUpdate` | 应用级操作 |
 | `cookie:*` | 平台 Cookie 读写 |
 
-子窗口用 **Hash 路由**（`#/route`）—— 打包后 `file://` 协议下 BrowserRouter 会 404，Hash 最省事。HIVECAST 若用自定义协议（`hivecast://`）则可以避免这个限制。
+子窗口用 **Hash 路由**（`#/route`）—— 打包后 `file://` 协议下 BrowserRouter 会 404，Hash 最省事。OmniRec 若用自定义协议（`omnirec://`）则可以避免这个限制。
 
 **长任务一律走队列 + 返回 taskId**，IPC 只做"提交 + 订阅进度"。这是桌面端不卡 UI 的关键。
 
 ---
 
-## 12. 映射到 HIVECAST
+## 12. 映射到 OmniRec
 
-| biliLive-tools | HIVECAST 对应 | 是否直接沿用 |
+| biliLive-tools | OmniRec 对应 | 是否直接沿用 |
 | --- | --- | --- |
 | `StreamGet.PlatformParser` | `PlatformAdapter`（`04-平台适配层设计`） | ✅ 契约形状几乎可照搬（含错误码） |
 | `RecorderProvider` | 与 Adapter 合并，或拆成 `RecordingProfile` | ⚠️ 建议合并——我们没有"外部注入 provider"的需求 |

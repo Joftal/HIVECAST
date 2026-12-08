@@ -47,7 +47,7 @@ Arc 原组件只有按钮和分隔线，没有放「已选 N 个」这类静态�
 - 外层带 `aria-live="polite"`，选中数量变化时读屏可感知。
 - `.leading` 使用小号次要文字、`z-index: 2`，位于共享高亮之上，但不拦截指针（纯文本）。
 
-这是 HIVECAST 对 vendored Arc 组件的本地扩展；上游无此 prop，升级组件时需保留。
+这是 OmniRec 对 vendored Arc 组件的本地扩展；上游无此 prop，升级组件时需保留。
 
 ## 3. 交互与可访问性
 

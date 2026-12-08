@@ -286,7 +286,7 @@ async fn send_inner(
         }
     }
 
-    tracing::debug!(target: "hivecast_lib::platform", url = %redact_url(url), "请求平台接口");
+    tracing::debug!(target: "omnirec_lib::platform", url = %redact_url(url), "请求平台接口");
     let response = client()
         .execute(request)
         .await
@@ -300,7 +300,7 @@ async fn send_inner(
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse::<u64>().ok());
         tracing::warn!(
-            target: "hivecast_lib::platform",
+            target: "omnirec_lib::platform",
             url = %redact_url(url),
             status = status.as_u16(),
             retry_after = retry_after.unwrap_or_default(),

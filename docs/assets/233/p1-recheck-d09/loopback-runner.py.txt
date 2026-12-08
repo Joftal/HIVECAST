@@ -21,7 +21,7 @@ class Feed(BaseHTTPRequestHandler):
 with ThreadingHTTPServer(("127.0.0.1",0),Feed) as server:
     Thread(target=server.serve_forever,daemon=True).start()
     trial=Path(tempfile.mkdtemp(prefix="run-",dir=temp))
-    env={**os.environ, "D09_ROOT":str(trial),"D09_FEED":f"http://127.0.0.1:{server.server_port}/local.flv","CARGO_TARGET_DIR":str(temp/"target"),"NO_PROXY":"127.0.0.1,localhost",**{"HIVECAST_"+k+"_DIR":str(trial/k.lower()) for k in ("DATA","CACHE","LOG","MEDIA","WEBVIEW")}}
+    env={**os.environ, "D09_ROOT":str(trial),"D09_FEED":f"http://127.0.0.1:{server.server_port}/local.flv","CARGO_TARGET_DIR":str(temp/"target"),"NO_PROXY":"127.0.0.1,localhost",**{"OmniRec_"+k+"_DIR":str(trial/k.lower()) for k in ("DATA","CACHE","LOG","MEDIA","WEBVIEW")}}
     print("QA profile "+str(trial.name),flush=True)
     result=subprocess.run(["cargo","test","--offline","--locked","--lib","broker::d09_check::room_remove_while_starting","--","--exact","--nocapture","--test-threads=1"],env=env,cwd=src/"src-tauri")
     server.shutdown()

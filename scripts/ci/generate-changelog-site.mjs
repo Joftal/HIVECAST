@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Generate the static HIVECAST changelog website (`index.html`, `icon.png`),
+ * Generate the static OmniRec changelog website (`index.html`, `icon.png`),
  * structured feed (`changelog.json` — consumed by desktop app via jsDelivr / GitHub Pages),
  * and minimal version descriptor (`latest.json`).
  *
@@ -12,7 +12,7 @@
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-const REPO = process.env.GITHUB_REPOSITORY || "Joftal/HIVECAST";
+const REPO = process.env.GITHUB_REPOSITORY || "Joftal/OmniRec";
 const API_URL = `https://api.github.com/repos/${REPO}/releases?per_page=100`;
 const REPO_URL = `https://github.com/${REPO}`;
 const RELEASES_URL = `${REPO_URL}/releases`;
@@ -131,7 +131,7 @@ function normalizeReleases(rawReleases) {
         : [];
       return {
         version,
-        name: String(r.name || `HIVECAST v${version}`),
+        name: String(r.name || `OmniRec v${version}`),
         publishedAt,
         url: String(r.html_url || RELEASES_URL),
         prerelease: Boolean(r.prerelease),
@@ -172,7 +172,7 @@ async function fetchReleases(inputFile) {
   }
   const headers = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "HIVECAST-Changelog-Generator",
+    "User-Agent": "OmniRec-Changelog-Generator",
   };
   if (process.env.GITHUB_TOKEN) {
     headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
@@ -202,8 +202,8 @@ function renderHtml(feed) {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>HIVECAST Changelog · 更新日志</title>
-<meta name="description" content="HIVECAST 多平台直播录制与弹幕同步桌面端更新日志与版本发布记录" />
+<title>OmniRec Changelog · 更新日志</title>
+<meta name="description" content="OmniRec 多平台直播录制与弹幕同步桌面端更新日志与版本发布记录" />
 <link rel="icon" href="./favicon.ico" sizes="any" />
 <link rel="icon" type="image/png" href="./favicon-16x16.png" sizes="16x16" />
 <link rel="icon" type="image/png" href="./favicon-32x32.png" sizes="32x32" />
@@ -313,7 +313,7 @@ function renderHtml(feed) {
     transition: background-color 200ms ease, color 200ms ease;
   }
 
-  /* Sticky Top Navigation (aligned with HIVECAST app topbar) */
+  /* Sticky Top Navigation (aligned with OmniRec app topbar) */
   .topbar {
     position: sticky;
     top: 0;
@@ -398,7 +398,7 @@ function renderHtml(feed) {
     padding: 28px 24px 64px;
   }
 
-  /* Hero Card (matches HIVECAST About page Hero) */
+  /* Hero Card (matches OmniRec About page Hero) */
   .hero {
     position: relative;
     overflow: hidden;
@@ -560,7 +560,7 @@ function renderHtml(feed) {
     flex-shrink: 0;
   }
 
-  /* Hero 6-Capability Strip (1:1 aligned with HIVECAST AboutSection) */
+  /* Hero 6-Capability Strip (1:1 aligned with OmniRec AboutSection) */
   .cap-strip {
     position: relative;
     z-index: 1;
@@ -910,7 +910,7 @@ function renderHtml(feed) {
     font-size: 13px;
   }
 
-  /* Footer (matches HIVECAST About page footer) */
+  /* Footer (matches OmniRec About page footer) */
   footer {
     margin-top: 40px;
     padding-top: 18px;
@@ -958,8 +958,8 @@ function renderHtml(feed) {
 <header class="topbar">
   <div class="topbar-inner">
     <a class="nav-brand" href="./">
-      <img src="./icon.png" alt="HIVECAST" />
-      <span class="nav-brand-name">HIVECAST</span>
+      <img src="./icon.png" alt="OmniRec" />
+      <span class="nav-brand-name">OmniRec</span>
       <span class="nav-pill" data-i18n="navPill">更新日志</span>
     </a>
     <div class="nav-actions">
@@ -983,9 +983,9 @@ function renderHtml(feed) {
     <div class="hero-main">
       <div>
         <div class="brand-row">
-          <img class="hero-icon" src="./icon.png" alt="HIVECAST" />
+          <img class="hero-icon" src="./icon.png" alt="OmniRec" />
           <div class="hero-title-group">
-            <h1>HIVECAST</h1>
+            <h1>OmniRec</h1>
             <div class="badge-row">
               <span class="badge" data-i18n="ossBadge">自由 · 开源</span>
               ${latestVer ? '<span class="badge ok">v' + escapeHtml(latestVer) + '</span>' : ''}
@@ -1062,8 +1062,8 @@ function renderHtml(feed) {
       </div>
     </div>
     <div style="text-align:right;">
-      <div>Copyright © 2026 HIVECAST</div>
-      <div style="opacity:0.8;">HIVECAST · Capture Every Live Moment</div>
+      <div>Copyright © 2026 OmniRec</div>
+      <div style="opacity:0.8;">OmniRec · Capture Every Live Moment</div>
     </div>
   </footer>
 </div>
@@ -1148,8 +1148,8 @@ const I18N = {
 };
 
 const state = {
-  lang: (localStorage.getItem("hivecast-cl-lang") || (navigator.language.startsWith("zh") ? "zh" : "en")) === "en" ? "en" : "zh",
-  theme: localStorage.getItem("hivecast-cl-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"),
+  lang: (localStorage.getItem("omnirec-cl-lang") || (navigator.language.startsWith("zh") ? "zh" : "en")) === "en" ? "en" : "zh",
+  theme: localStorage.getItem("omnirec-cl-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"),
   channel: "all",
   query: "",
   activeVersion: null
@@ -1406,12 +1406,12 @@ function renderAll() {
 
 document.getElementById("themeBtn").onclick = () => {
   state.theme = state.theme === "dark" ? "light" : "dark";
-  localStorage.setItem("hivecast-cl-theme", state.theme);
+  localStorage.setItem("omnirec-cl-theme", state.theme);
   applyTheme();
 };
 document.getElementById("langBtn").onclick = () => {
   state.lang = state.lang === "zh" ? "en" : "zh";
-  localStorage.setItem("hivecast-cl-lang", state.lang);
+  localStorage.setItem("omnirec-cl-lang", state.lang);
   renderAll();
 };
 document.querySelectorAll("#channelSeg button").forEach((b) => {

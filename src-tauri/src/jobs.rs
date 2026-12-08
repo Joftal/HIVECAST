@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hivecast_ipc::{ActiveTask, TaskBoard, TaskEvent, TaskRecord};
+use omnirec_ipc::{ActiveTask, TaskBoard, TaskEvent, TaskRecord};
 
 use crate::db::Db;
 

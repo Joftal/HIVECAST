@@ -433,7 +433,7 @@ export default function App() {
             draggable={false}
             className="h-6 w-6 shrink-0 select-none rounded-[6px]"
           />
-          <span data-tauri-drag-region className="text-[11.5px] font-semibold tracking-[0.16em] text-ink">HIVECAST</span>
+          <span data-tauri-drag-region className="text-[11.5px] font-semibold tracking-[0.16em] text-ink">OmniRec</span>
         </div>
 
         <nav className="ml-2 flex items-stretch">

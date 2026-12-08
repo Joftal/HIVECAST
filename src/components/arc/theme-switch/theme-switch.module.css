@@ -4,7 +4,7 @@
   padding-inline: var(--space-3);
 }
 .iconOnly { width: 38px; min-width: 38px; height: 38px; min-height: 38px; border-radius: 12px; padding: 0; }
-/* HIVECAST: toolbar buttons are bare icons. Keep the same 28px hit area as the settings gear,
+/* OmniRec: toolbar buttons are bare icons. Keep the same 28px hit area as the settings gear,
    but drop the plate, border and shadow; only hover gets a quiet background. */
 .themeSwitch.bare {
   width: 28px;

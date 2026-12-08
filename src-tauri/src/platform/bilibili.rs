@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
-use hivecast_ipc::{FollowingPage, FollowingUser, LiveStatus, QualityInfo};
+use omnirec_ipc::{FollowingPage, FollowingUser, LiveStatus, QualityInfo};
 use serde::Deserialize;
 use serde_json::json;
 use url::Url;

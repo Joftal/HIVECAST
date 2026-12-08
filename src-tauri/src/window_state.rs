@@ -176,7 +176,7 @@ pub fn load(db: &Db) -> Option<WindowState> {
         Ok(Some(v)) => v,
         Ok(None) => return None,
         Err(err) => {
-            tracing::warn!(target: "hivecast_lib::window_state", error = %err, "读取窗口状态失败");
+            tracing::warn!(target: "omnirec_lib::window_state", error = %err, "读取窗口状态失败");
             return None;
         }
     };
@@ -184,7 +184,7 @@ pub fn load(db: &Db) -> Option<WindowState> {
         Ok(state) if state.is_valid() => Some(state),
         Ok(state) => {
             tracing::warn!(
-                target: "hivecast_lib::window_state",
+                target: "omnirec_lib::window_state",
                 ?state,
                 "已保存的窗口状态数值非法，回落到默认尺寸"
             );
@@ -192,7 +192,7 @@ pub fn load(db: &Db) -> Option<WindowState> {
         }
         Err(err) => {
             tracing::warn!(
-                target: "hivecast_lib::window_state",
+                target: "omnirec_lib::window_state",
                 error = %err,
                 "解析窗口状态 JSON 失败，回落到默认尺寸"
             );
@@ -213,7 +213,7 @@ pub fn save(db: &Db, state: &WindowState) -> bool {
                 .map_err(|err| err.to_string())
         });
     if let Err(err) = result {
-        tracing::warn!(target: "hivecast_lib::window_state", error = %err, "写入窗口状态失败");
+        tracing::warn!(target: "omnirec_lib::window_state", error = %err, "写入窗口状态失败");
         return false;
     }
     true
@@ -380,18 +380,18 @@ pub fn restore_and_show<R: Runtime>(
         // - 再次 set_position 可消除 macOS Cocoa 底左原点或 Windows WM_DPICHANGED 造成的位移偏差。
         if let Some((x, y)) = geom.position {
             if let Err(err) = window.set_position(PhysicalPosition::new(x, y)) {
-                tracing::warn!(target: "hivecast_lib::window_state", error = %err, x, y, "恢复窗口位置失败，回落居中");
+                tracing::warn!(target: "omnirec_lib::window_state", error = %err, x, y, "恢复窗口位置失败，回落居中");
             } else {
                 applied_pos = Some((x, y));
             }
         }
         if let Err(err) = window.set_size(LogicalSize::new(geom.width, geom.height)) {
-            tracing::warn!(target: "hivecast_lib::window_state", error = %err, "设置启动窗口尺寸失败");
+            tracing::warn!(target: "omnirec_lib::window_state", error = %err, "设置启动窗口尺寸失败");
         }
         if let Some((x, y)) = applied_pos {
             let _ = window.set_position(PhysicalPosition::new(x, y));
         } else if let Err(err) = window.center() {
-            tracing::warn!(target: "hivecast_lib::window_state", error = %err, "居中启动窗口失败");
+            tracing::warn!(target: "omnirec_lib::window_state", error = %err, "居中启动窗口失败");
         } else if let Ok(pos) = window.outer_position() {
             if is_valid_coord(pos.x) && is_valid_coord(pos.y) {
                 applied_pos = Some((pos.x, pos.y));
@@ -399,7 +399,7 @@ pub fn restore_and_show<R: Runtime>(
         }
 
         tracing::info!(
-            target: "hivecast_lib::window_state",
+            target: "omnirec_lib::window_state",
             restored = saved.is_some(),
             logical_width = geom.width,
             logical_height = geom.height,
@@ -411,11 +411,11 @@ pub fn restore_and_show<R: Runtime>(
     }
 
     if let Err(err) = window.show() {
-        tracing::warn!(target: "hivecast_lib::window_state", error = %err, "显示主窗口失败");
+        tracing::warn!(target: "omnirec_lib::window_state", error = %err, "显示主窗口失败");
     }
     if want_maximized {
         if let Err(err) = window.maximize() {
-            tracing::warn!(target: "hivecast_lib::window_state", error = %err, "恢复窗口最大化状态失败");
+            tracing::warn!(target: "omnirec_lib::window_state", error = %err, "恢复窗口最大化状态失败");
             want_maximized = false;
         }
     }

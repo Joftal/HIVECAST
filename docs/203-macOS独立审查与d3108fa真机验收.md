@@ -32,7 +32,7 @@ fix: 修复200审查缺陷，完成Windows测试
 | 默认库测试 | `cargo test --locked --lib`：**478 passed / 0 failed / 24 ignored**，9.17 秒 |
 | 忽略专项 | 选取 10 项实跑：账号扫码、CSV 截断、61 段合并重试、本地 HLS、真实自定义转码、真实 FFmpeg、FFmpeg 管线、分片切分、百万条弹幕定位、片段合并可播放；**10/10 通过** |
 | 前端/文档 | `pnpm check:i18n` 981 键；`pnpm check:docs` 203 份（本报告加入前） |
-| app | `HIVECAST.app` 约 35 MB，Mach-O thin arm64 |
+| app | `OmniRec.app` 约 35 MB，Mach-O thin arm64 |
 | DMG | 16,507,209 字节，SHA-256 `6e678183c5ff4197f0c3a52250eddea1d6845dfa09a9906126e8ef0ca864f67a`，`hdiutil verify` VALID |
 
 构建产物与测试均来自 d3108fa 工作树，未在报告中把 Windows 的 476/25 与 macOS 的 478/24 混算。
@@ -102,7 +102,7 @@ JSONL 行数 109，与数据库 109 一致；ASS 由收尾阶段导出。随后�
 当前 app 的签名信息：
 
 ```text
-Identifier=hivecast
+Identifier=omnirec
 Format=app bundle with Mach-O thin (arm64)
 flags=0x20002(adhoc,linker-signed)
 Signature=adhoc

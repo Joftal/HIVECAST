@@ -42,7 +42,7 @@ pub fn parse_cli_for_exe(
 ) -> Result<CliAction, String> {
     if args.first().is_some_and(|arg| arg == "--pack") {
         if args.len() != 5 {
-            return Err("用法: --pack <stub.exe> <HIVECAST.exe> <version> <out-setup.exe>".into());
+            return Err("用法: --pack <stub.exe> <omnirec.exe> <version> <out-setup.exe>".into());
         }
         return Ok(CliAction::Pack {
             stub: PathBuf::from(&args[1]),
@@ -117,16 +117,16 @@ pub fn default_install_dir() -> PathBuf {
     if let Ok(local) = env::var("LOCALAPPDATA") {
         let clean = sanitize_dir_input(&local);
         if !clean.is_empty() {
-            return PathBuf::from(clean).join("HIVECAST");
+            return PathBuf::from(clean).join("omnirec");
         }
     }
     if let Ok(home) = env::var("USERPROFILE").or_else(|_| env::var("HOME")) {
         let clean = sanitize_dir_input(&home);
         if !clean.is_empty() {
-            return PathBuf::from(clean).join("HIVECAST");
+            return PathBuf::from(clean).join("omnirec");
         }
     }
-    PathBuf::from("HIVECAST")
+    PathBuf::from("omnirec")
 }
 
 /// Validate that a chosen install path is safe (absolute, non-root, non-system).
@@ -210,7 +210,7 @@ pub fn validate_install_dir(raw: &str) -> Result<PathBuf, String> {
         "c:\\users",
     ] {
         if normalized == forbidden {
-            return Err("不能直接安装到系统目录，请在子目录中安装（例如 ...\\HIVECAST）".into());
+            return Err("不能直接安装到系统目录，请在子目录中安装（例如 ...\\omnirec）".into());
         }
     }
     Ok(path)
@@ -270,12 +270,12 @@ pub fn detect_ffmpeg() -> Option<String> {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn has_existing_install(dir: &Path) -> bool {
-    let exe = dir.join("HIVECAST.exe");
+    let exe = dir.join("omnirec.exe");
     if !exe.is_file() {
         return false;
     }
     #[cfg(windows)]
-    if crate::win_os::has_description(&exe, "HIVECAST") {
+    if crate::win_os::has_description(&exe, "OmniRec") {
         return true;
     }
     install_hash(dir).is_some_and(|hash| {
@@ -327,9 +327,9 @@ pub fn check_target_dir_policy(
         return Err("所选路径不是有效文件夹".into());
     }
     if dir_exists {
-        let exe = install_dir.join("HIVECAST.exe");
+        let exe = install_dir.join("omnirec.exe");
         if exe.try_exists().map_err(|e| e.to_string())? && !has_existing_install(install_dir) {
-            return Err("所选目录含有无法确认为 HIVECAST 的同名程序".into());
+            return Err("所选目录含有无法确认为 OmniRec 的同名程序".into());
         }
         if install_dir.join(MARKER).exists() && install_hash(install_dir).is_none() {
             return Err("安装标记冲突，请选择新的专用目录".into());
@@ -341,7 +341,7 @@ pub fn check_target_dir_policy(
         }
         #[cfg(windows)]
         if install_dir.join("uninstall.exe").exists()
-            && !crate::win_os::has_description(&install_dir.join("uninstall.exe"), "HIVECAST Setup")
+            && !crate::win_os::has_description(&install_dir.join("uninstall.exe"), "OmniRec Setup")
         {
             return Err("所选目录含有其他卸载程序".into());
         }
@@ -356,7 +356,7 @@ pub fn check_target_dir_policy(
                 .to_ascii_lowercase();
             if !matches!(
                 name.as_str(),
-                "hivecast.exe"
+                "omnirec.exe"
                     | "uninstall.exe"
                     | "cache"
                     | "webview"
@@ -384,8 +384,8 @@ pub fn check_target_dir_policy(
     Ok(())
 }
 
-/// 通过文件夹选择框选中父目录（如 `D:\` 或 `D:\Apps`）时自动补齐 `\HIVECAST` 子目录，
-/// 避免用户每次都要手动新建文件夹；若选中的目录本身已名为 `HIVECAST`、或已是既有安装/保留数据目录则保持原样。
+/// 通过文件夹选择框选中父目录（如 `D:\` 或 `D:\Apps`）时自动补齐 `\omnirec` 子目录。
+/// 已命名为 `omnirec` 的目录、既有安装目录以及保留数据目录保持原样。
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn normalize_browsed_dir(chosen: &Path) -> PathBuf {
     if has_existing_install(chosen) || is_reusable_preserved_dir(chosen) {
@@ -394,10 +394,10 @@ pub fn normalize_browsed_dir(chosen: &Path) -> PathBuf {
     let raw = chosen.to_string_lossy();
     let trimmed = raw.trim_end_matches(['\\', '/']);
     let last_segment = trimmed.rsplit(['\\', '/']).next().unwrap_or("");
-    if last_segment.eq_ignore_ascii_case("hivecast") {
+    if last_segment.eq_ignore_ascii_case("omnirec") {
         return chosen.to_path_buf();
     }
-    chosen.join("HIVECAST")
+    chosen.join("omnirec")
 }
 
 /// 复用安装回执或旧产品数据库确认的残留目录。
@@ -425,12 +425,12 @@ mod tests {
             parse_cli(&[
                 "--silent".into(),
                 "--dir".into(),
-                r"D:\Apps\HIVECAST".into(),
+                r"D:\Apps\omnirec".into(),
                 "--no-shortcut".into()
             ])
             .unwrap(),
             CliAction::SilentInstall {
-                dir: Some(PathBuf::from(r"D:\Apps\HIVECAST")),
+                dir: Some(PathBuf::from(r"D:\Apps\omnirec")),
                 desktop_shortcut: false,
             }
         );
@@ -466,19 +466,19 @@ mod tests {
 
     #[test]
     fn install_dir_validation_blocks_roots_and_system_dirs() {
-        assert!(validate_install_dir(r"C:\Users\alice\AppData\Local\HIVECAST").is_ok());
-        assert!(validate_install_dir(r"D:\工具\HIVECAST").is_ok());
+        assert!(validate_install_dir(r"C:\Users\alice\AppData\Local\omnirec").is_ok());
+        assert!(validate_install_dir(r"D:\工具\omnirec").is_ok());
         assert_eq!(
-            validate_install_dir(" \u{feff} \u{202a}C:\\Users\\alice\\HIVECAST\u{202c} ").unwrap(),
-            PathBuf::from(r"C:\Users\alice\HIVECAST")
+            validate_install_dir(" \u{feff} \u{202a}C:\\Users\\alice\\omnirec\u{202c} ").unwrap(),
+            PathBuf::from(r"C:\Users\alice\omnirec")
         );
         assert_eq!(
-            validate_install_dir("C:/Temp/HIVECAST/").unwrap(),
-            PathBuf::from(r"C:\Temp\HIVECAST")
+            validate_install_dir("C:/Temp/omnirec/").unwrap(),
+            PathBuf::from(r"C:\Temp\omnirec")
         );
         assert_eq!(
-            validate_install_dir(r"D:\Apps\HIVECAST\\\").unwrap(),
-            PathBuf::from(r"D:\Apps\HIVECAST")
+            validate_install_dir(r"D:\Apps\omnirec\\\").unwrap(),
+            PathBuf::from(r"D:\Apps\omnirec")
         );
         for bad in [
             "",
@@ -501,7 +501,7 @@ mod tests {
 
     #[test]
     fn entered_path_rejects_nul_instead_of_installing_to_a_prefix() {
-        for raw in ["\0C:\\Apps", "C:\\Apps\0", "C:\\Apps\0\\HIVECAST"] {
+        for raw in ["\0C:\\Apps", "C:\\Apps\0", "C:\\Apps\0\\omnirec"] {
             assert!(validate_install_dir(raw).unwrap_err().contains("U+0000"));
         }
     }
@@ -533,40 +533,40 @@ mod tests {
     }
 
     #[test]
-    fn browsed_folder_appends_hivecast_subdir_unless_already_named_or_existing() {
+    fn browsed_folder_appends_omnirec_subdir_unless_already_named_or_existing() {
         let root = tempfile::tempdir().unwrap();
 
         let parent = root.path().join("Apps");
         std::fs::create_dir_all(&parent).unwrap();
-        assert_eq!(normalize_browsed_dir(&parent), parent.join("HIVECAST"));
+        assert_eq!(normalize_browsed_dir(&parent), parent.join("omnirec"));
 
-        let already_named = root.path().join("HIVECAST");
+        let already_named = root.path().join("OmniRec");
         std::fs::create_dir_all(&already_named).unwrap();
         assert_eq!(normalize_browsed_dir(&already_named), already_named);
 
-        let lower_named = root.path().join("hivecast");
+        let lower_named = root.path().join("omnirec");
         std::fs::create_dir_all(&lower_named).unwrap();
         assert_eq!(normalize_browsed_dir(&lower_named), lower_named);
 
         let existing_custom = root.path().join("MyStudio");
         std::fs::create_dir_all(&existing_custom).unwrap();
-        std::fs::write(existing_custom.join("HIVECAST.exe"), b"exe").unwrap();
+        std::fs::write(existing_custom.join("omnirec.exe"), b"exe").unwrap();
         assert_eq!(
             normalize_browsed_dir(&existing_custom),
-            existing_custom.join("HIVECAST")
+            existing_custom.join("omnirec")
         );
 
         let preserved_custom = root.path().join("KeptData");
         std::fs::create_dir_all(preserved_custom.join("data")).unwrap();
         assert_eq!(
             normalize_browsed_dir(&preserved_custom),
-            preserved_custom.join("HIVECAST")
+            preserved_custom.join("omnirec")
         );
 
-        // Windows drive root path appends HIVECAST instead of blocking the user.
+        // Windows drive root path appends the default install subdirectory.
         assert_eq!(
             normalize_browsed_dir(Path::new(r"D:\")),
-            Path::new(r"D:\").join("HIVECAST")
+            Path::new(r"D:\").join("omnirec")
         );
     }
 
@@ -576,7 +576,7 @@ mod tests {
             parse_cli_for_exe(Some(Path::new("uninstall.exe")), false, &[]).unwrap(),
             CliAction::GuiUninstall
         );
-        for name in ["remove-hivecast.exe", "damaged-setup.exe"] {
+        for name in ["remove-omnirec.exe", "damaged-setup.exe"] {
             assert!(parse_cli_for_exe(Some(Path::new(name)), false, &["--silent".into()]).is_err());
         }
         assert_eq!(
@@ -593,7 +593,7 @@ mod tests {
         );
         assert_eq!(
             parse_cli_for_exe(
-                Some(Path::new("HIVECAST-v1.0.0-Windows-x64-setup.exe")),
+                Some(Path::new("OmniRec-v1.0.0-Windows-x64-setup.exe")),
                 true,
                 &[]
             )
@@ -603,31 +603,31 @@ mod tests {
     }
 
     #[test]
-    fn target_dir_policy_allows_moved_or_registry_lost_hivecast_but_blocks_foreign_dirs() {
+    fn target_dir_policy_allows_moved_or_registry_lost_omnirec_but_blocks_foreign_dirs() {
         let root = tempfile::tempdir().unwrap();
 
-        // 1. Registry-lost or portable HIVECAST directory is allowed to upgrade/repair in place.
-        let lost_reg = root.path().join("HIVECAST-moved");
+        // 1. Registry-lost or portable OmniRec directory is allowed to upgrade/repair in place.
+        let lost_reg = root.path().join("omnirec-moved");
         std::fs::create_dir_all(lost_reg.join("data")).unwrap();
-        std::fs::write(lost_reg.join("HIVECAST.exe"), b"old-exe").unwrap();
-        std::fs::write(lost_reg.join("data").join("hivecast.db"), b"db").unwrap();
+        std::fs::write(lost_reg.join("omnirec.exe"), b"old-exe").unwrap();
+        std::fs::write(lost_reg.join("data").join("omnirec.db"), b"db").unwrap();
         assert!(check_target_dir_policy(&lost_reg, None).is_err());
-        let (_, hash) = crate::payload::sha256_file(&lost_reg.join("HIVECAST.exe")).unwrap();
+        let (_, hash) = crate::payload::sha256_file(&lost_reg.join("omnirec.exe")).unwrap();
         std::fs::write(lost_reg.join(MARKER), hash).unwrap();
         assert!(check_target_dir_policy(&lost_reg, None).is_ok());
 
         // 2. Old registered path no longer exists (user moved folder) -> upgrading new location succeeds.
-        let stale_reg = root.path().join("HIVECAST-old-gone");
+        let stale_reg = root.path().join("omnirec-old-gone");
         assert!(check_target_dir_policy(&lost_reg, Some(&stale_reg)).is_ok());
 
         // 3. Another active registered installation still exists -> refuse duplicate install elsewhere.
-        let other_dir = root.path().join("HIVECAST-second");
+        let other_dir = root.path().join("omnirec-second");
         assert!(check_target_dir_policy(&other_dir, Some(&lost_reg)).is_err());
 
         // 4. Registered installation itself -> allowed.
         assert!(check_target_dir_policy(&lost_reg, Some(&lost_reg)).is_ok());
 
-        // 5. Foreign non-empty directory (even with uninstall.exe, but no HIVECAST.exe) -> blocked.
+        // 5. Foreign non-empty directory (even with uninstall.exe, but no omnirec.exe) -> blocked.
         let foreign = root.path().join("OtherApp");
         std::fs::create_dir_all(&foreign).unwrap();
         std::fs::write(foreign.join("uninstall.exe"), b"other").unwrap();

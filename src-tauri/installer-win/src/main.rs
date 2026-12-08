@@ -87,7 +87,7 @@ fn main() {
 }
 
 fn run_pack(stub: &Path, app_exe: &Path, version: &str, out_setup: &Path) -> Result<(), String> {
-    let meta = payload::pack_installer(stub, app_exe, version, "HIVECAST.exe", out_setup)
+    let meta = payload::pack_installer(stub, app_exe, version, "omnirec.exe", out_setup)
         .map_err(|e| format!("打包安装器失败：{e}"))?;
     println!(
         "packed {} (v{}, raw={} bytes, sha256={})",
@@ -214,9 +214,9 @@ impl InstallError {
         match self {
             Self::Directory(message) | Self::Other(message) => message,
             #[cfg(windows)]
-            Self::AppRunning => "检测到 HIVECAST 正在运行，请先关闭应用后再安装或升级。".into(),
+            Self::AppRunning => "检测到 OmniRec 正在运行，请先关闭应用后再安装或升级。".into(),
             #[cfg(windows)]
-            Self::DirectoryNonEmpty => "目录非空，请选择新的 HIVECAST 专用子目录".into(),
+            Self::DirectoryNonEmpty => "目录非空，请选择新的 OmniRec 专用子目录".into(),
         }
     }
 }
@@ -263,9 +263,9 @@ where
         .ok_or_else(|| "当前程序不包含内嵌载荷，请下载正式安装包。".to_string())?;
 
     on_progress(5, 0);
-    let dest_exe = install_dir.join("HIVECAST.exe");
+    let dest_exe = install_dir.join("omnirec.exe");
     let upgrading = install::has_existing_install(install_dir);
-    let staged_app = staging.path().join("HIVECAST.exe");
+    let staged_app = staging.path().join("omnirec.exe");
     payload::extract_verified(&self_exe, &located, &staged_app, |pct| {
         // Map extraction 0..=100 into overall 5..=80%.
         let scaled = 5u8.saturating_add(((u16::from(pct) * 75) / 100) as u8);
@@ -296,7 +296,7 @@ where
         #[cfg(windows)]
         {
             for link in links {
-                replace_file(&staging.path().join("HIVECAST.lnk"), &link, &mut changes)?;
+                replace_file(&staging.path().join("OmniRec.lnk"), &link, &mut changes)?;
             }
             on_progress(92, 1);
             let estimated_kb = (located.meta.raw_size / 1024).min(u64::from(u32::MAX)) as u32;
@@ -323,7 +323,7 @@ where
 pub(crate) fn perform_uninstall(install_dir: &Path, purge_data: bool) -> Result<(), String> {
     // 切换当前工作目录至临时目录，防止继承安装目录作 CWD 导致卸载收尾无法删除目录。
     let _ = env::set_current_dir(env::temp_dir());
-    let app_exe = install_dir.join("HIVECAST.exe");
+    let app_exe = install_dir.join("omnirec.exe");
     let uninstaller = install_dir.join("uninstall.exe");
     #[cfg(windows)]
     let _lock = win_os::operation_lock()?;
@@ -335,7 +335,7 @@ pub(crate) fn perform_uninstall(install_dir: &Path, purge_data: bool) -> Result<
             return Err("卸载目录与当前安装登记不符".into());
         }
         if win_os::is_app_running() {
-            return Err("检测到 HIVECAST 正在运行，请先关闭应用后再卸载。".into());
+            return Err("检测到 OmniRec 正在运行，请先关闭应用后再卸载。".into());
         }
     }
     if app_exe.exists() && !install::has_existing_install(install_dir) {

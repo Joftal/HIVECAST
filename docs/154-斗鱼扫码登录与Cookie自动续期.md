@@ -212,7 +212,7 @@ Referer: https://www.douyu.com/directory/myFollow
 
 ## 7. 真机验证
 
-环境：macOS，release bundle，真实数据目录 `/Users/joftal/Library/Application Support/com.hivecast.desktop/hivecast.db`；测试前备份为 `/tmp/hivecast-before-douyu.db`。
+环境：macOS，release bundle，真实数据目录 `/Users/joftal/Library/Application Support/com.omnirec.desktop/omnirec.db`；测试前备份为 `/tmp/omnirec-before-douyu.db`。
 
 ### 7.1 二维码生成与取消
 
@@ -269,7 +269,7 @@ credential_secret: refresh_token=fake-ltp0, device_id=dy_did=fake-device
 
 - Cookie 密文 SHA-256 从 `aef8ab5a…` 变为 `acb78133…`，证明 `acf_*` 已实际轮换；
 - LTP0 密文 SHA-256 保持 `ec29669c…`，证明长期凭证未丢失；
-- 日志 `DEBUG hivecast_lib::broker: 账号凭据变更，已清空取流与房间信息缓存`、`INFO hivecast_lib::douyu_auth: 斗鱼 Cookie 自动续期完成`；
+- 日志 `DEBUG omnirec_lib::broker: 账号凭据变更，已清空取流与房间信息缓存`、`INFO omnirec_lib::douyu_auth: 斗鱼 Cookie 自动续期完成`；
 - 卡片更新为「上次检查 11/13 22:59 · 已轮换 Cookie」。
 
 真实录制：添加 `https://www.douyu.com/9999` 并开启自动录制：
@@ -310,9 +310,9 @@ credential_secret: refresh_token=fake-ltp0, device_id=dy_did=fake-device
 
 ## 10. 测试数据清理
 
-早期伪造 LTP0 的测试库已用 `/tmp/hivecast-before-douyu.db` 恢复，随后才进行真实扫码；真实凭据必须保留，不能用旧备份覆盖。真实账号验收结束后的清理：
+早期伪造 LTP0 的测试库已用 `/tmp/omnirec-before-douyu.db` 恢复，随后才进行真实扫码；真实凭据必须保留，不能用旧备份覆盖。真实账号验收结束后的清理：
 
-1. 退出 app，确认无 `hivecast` / `ffmpeg` 进程；
+1. 退出 app，确认无 `omnirec` / `ffmpeg` 进程；
 2. 删除测试房间 `douyu:9999` 与对应 `record_session`；
 3. 删除 `Recording/斗鱼/yyfyyf` 下的测试 flv/jsonl/ass 与空目录；
 4. 保留 `credential`、`credential_secret`、`credential_refresh` 中的真实斗鱼与 B 站记录；
@@ -355,7 +355,7 @@ credential_secret: refresh_token=fake-ltp0, device_id=dy_did=fake-device
 
 - 可见时 `nettop` 1 秒增加约 615 B in / 423 B out；
 - 点窗口关闭后，6 次采样字节数完全不变（63,557 / 29,555），日志 `关闭窗口，继续后台运行`；
-- `open -a HIVECAST.app` 触发 Reopen 后，日志 `收到 macOS Reopen，重新显示主窗口`，字节数恢复增长，二维码面板与倒计时仍在。
+- `open -a OmniRec.app` 触发 Reopen 后，日志 `收到 macOS Reopen，重新显示主窗口`，字节数恢复增长，二维码面板与倒计时仍在。
 
 **问题 2：手机确认后的重复轮询会重复走回调。**
 

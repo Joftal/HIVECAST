@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use base64::Engine;
-use hivecast_ipc::QualityInfo;
+use omnirec_ipc::QualityInfo;
 use serde_json::Value;
 use url::Url;
 

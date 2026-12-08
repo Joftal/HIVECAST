@@ -2,7 +2,7 @@
     Blocking waiting for file lock on package cache
     Blocking waiting for file lock on package cache
     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.44s
-     Running unittests src\lib.rs (src-tauri\target\debug\build\hivecast/4a7157d177b36a99\out\hivecast_lib-4a7157d177b36a99.exe)
+     Running unittests src\lib.rs (src-tauri\target\debug\build\omnirec/4a7157d177b36a99\out\omnirec_lib-4a7157d177b36a99.exe)
 
 running 27 tests
 test commands::tests::csv_export_reports_truncated_total ... ok

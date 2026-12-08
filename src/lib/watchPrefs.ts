@@ -17,6 +17,6 @@ export const useWatchPrefs = create<Store>()(
       compact: false,
       setCompact: (compact) => set({ compact }),
     }),
-    { name: "hivecast.watch" },
+    { name: "omnirec.watch" },
   ),
 );

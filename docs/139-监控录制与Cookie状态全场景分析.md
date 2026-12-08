@@ -23,32 +23,32 @@
 
 ### 2.1 开录：Cookie 只参与解析，不进入 ffmpeg
 
-- `/Library/dshproject/HIVECAST/src-tauri/src/recorder.rs:834-886 start_inner`：拿到房间级锁后，调 `broker.plan(record_qn)` 解析线路；Cookie 在 `platform/http.rs send` 里按 URL 域名注入。
-- `/Library/dshproject/HIVECAST/src-tauri/src/platform/bilibili.rs:369-373`：候选 `StreamCandidate.headers` 只有 Referer、Origin、User-Agent。
-- `/Library/dshproject/HIVECAST/src-tauri/src/recorder.rs:2643-2669 build_command`：只把这些 headers 拼成 ffmpeg `-headers`，**不读 credential store**。
-- CDN 域名 `*.bilivideo.com` 不匹配 `/Library/dshproject/HIVECAST/src-tauri/src/credential.rs:51 cookie_for_url` 的平台域名，因此 CDN 请求也不会被注入 Cookie。
+- `/Library/dshproject/OmniRec/src-tauri/src/recorder.rs:834-886 start_inner`：拿到房间级锁后，调 `broker.plan(record_qn)` 解析线路；Cookie 在 `platform/http.rs send` 里按 URL 域名注入。
+- `/Library/dshproject/OmniRec/src-tauri/src/platform/bilibili.rs:369-373`：候选 `StreamCandidate.headers` 只有 Referer、Origin、User-Agent。
+- `/Library/dshproject/OmniRec/src-tauri/src/recorder.rs:2643-2669 build_command`：只把这些 headers 拼成 ffmpeg `-headers`，**不读 credential store**。
+- CDN 域名 `*.bilivideo.com` 不匹配 `/Library/dshproject/OmniRec/src-tauri/src/credential.rs:51 cookie_for_url` 的平台域名，因此 CDN 请求也不会被注入 Cookie。
 - 所以：Cookie 影响的是 `getRoomPlayInfo` 返回的**档位和地址**，不是 ffmpeg 进程的运行参数。Cookie 变化对已启动进程没有“写入点”。
 
 ### 2.2 续录：同一个 session，重新解析线路
 
-- `/Library/dshproject/HIVECAST/src-tauri/src/recorder.rs:1749-1755 respawn`：断流/异常退出后调 `broker.plan_for_respawn(&reference, qn)`；失败只 WARN「续录解析线路失败」并返回 false。
-- `/Library/dshproject/HIVECAST/src-tauri/src/broker.rs:308-313 plan_for_respawn`：只 `drop_address_cache`（清该房间 groups+infos），保留 failures；本次允许穿冷却出门，但失败照常累计。
-- `/Library/dshproject/HIVECAST/src-tauri/src/recorder.rs:1809-1839`：续录成功只替换 `active.child / stderr_tail / restarts / started`，**不更新 `active.recording.quality`、不更新 `active.qn`、不写 DB `record_session.quality`**。
-- `/Library/dshproject/HIVECAST/src-tauri/src/recorder.rs:3587-3593 pinned_qn`：`requested==0` 时锁首段实际档位；`requested>0` 时保留请求值。默认“最高可用”是 `40000`，续录会继续请求 `40000→10000`，因此 Cookie 恢复后可以升档，Cookie 失效后可以降档。
+- `/Library/dshproject/OmniRec/src-tauri/src/recorder.rs:1749-1755 respawn`：断流/异常退出后调 `broker.plan_for_respawn(&reference, qn)`；失败只 WARN「续录解析线路失败」并返回 false。
+- `/Library/dshproject/OmniRec/src-tauri/src/broker.rs:308-313 plan_for_respawn`：只 `drop_address_cache`（清该房间 groups+infos），保留 failures；本次允许穿冷却出门，但失败照常累计。
+- `/Library/dshproject/OmniRec/src-tauri/src/recorder.rs:1809-1839`：续录成功只替换 `active.child / stderr_tail / restarts / started`，**不更新 `active.recording.quality`、不更新 `active.qn`、不写 DB `record_session.quality`**。
+- `/Library/dshproject/OmniRec/src-tauri/src/recorder.rs:3587-3593 pinned_qn`：`requested==0` 时锁首段实际档位；`requested>0` 时保留请求值。默认“最高可用”是 `40000`，续录会继续请求 `40000→10000`，因此 Cookie 恢复后可以升档，Cookie 失效后可以降档。
 - 结论：续录会换 ffmpeg 子进程，但仍是**同一场录制**；文件继续追加到同一母带，不会新建 `record_session`。
 
 ### 2.3 监控：不读 Cookie 状态
 
-- `/Library/dshproject/HIVECAST/src-tauri/src/monitor.rs:634-682`：自动开录条件只看 `room.auto_record`、`auto_record_allowed`、是否已在录、`auto_suppressed`、`auto_blocked`、失败冷却、开录冷却、finalizing、磁盘；**没有 credential 条件**。
-- `/Library/dshproject/HIVECAST/src-tauri/src/monitor.rs:715-743`：检测失败只记录错误/退避；`PlatformError::NotLive` 当正常；不会停正在录的会话。
+- `/Library/dshproject/OmniRec/src-tauri/src/monitor.rs:634-682`：自动开录条件只看 `room.auto_record`、`auto_record_allowed`、是否已在录、`auto_suppressed`、`auto_blocked`、失败冷却、开录冷却、finalizing、磁盘；**没有 credential 条件**。
+- `/Library/dshproject/OmniRec/src-tauri/src/monitor.rs:715-743`：检测失败只记录错误/退避；`PlatformError::NotLive` 当正常；不会停正在录的会话。
 - 离线判定走 `confirm_offline` 两次成功检查；确认后也只有 `should_stop_for_offline(confirmed, flowing)=confirmed && !flowing` 才停。文件仍在增长时只 WARN「平台报离线，但录像仍在增长，暂不停录」。
 - 结论：Cookie 增删/过期不会改变监控的“开/停”判断；能停录的只有平台确认离线且文件不增长、手动停止、磁盘/并发等。
 
 ### 2.4 账号变更：只清缓存
 
-- `/Library/dshproject/HIVECAST/src-tauri/src/commands.rs:1304-1324 credential_save / credential_delete`：保存/删除后调 `broker.clear_groups()`；`1332-1341 bilibili_qr_poll confirmed` 同样。
-- `/Library/dshproject/HIVECAST/src-tauri/src/account.rs:1044-1050 clear_stream_cache`：只调 `broker.clear_groups()`，不碰 recorder。
-- `/Library/dshproject/HIVECAST/src-tauri/src/broker.rs:308-313 clear_groups`：清所有 groups+infos，**保留 failures 冷却**。
+- `/Library/dshproject/OmniRec/src-tauri/src/commands.rs:1304-1324 credential_save / credential_delete`：保存/删除后调 `broker.clear_groups()`；`1332-1341 bilibili_qr_poll confirmed` 同样。
+- `/Library/dshproject/OmniRec/src-tauri/src/account.rs:1044-1050 clear_stream_cache`：只调 `broker.clear_groups()`，不碰 recorder。
+- `/Library/dshproject/OmniRec/src-tauri/src/broker.rs:308-313 clear_groups`：清所有 groups+infos，**保留 failures 冷却**。
 - 因此：登录/退出/换号/续期写回都不会停止任何 active 录制；只会让下一次解析重新请求平台接口。
 
 ### 2.5 平台边界：不是所有“Cookie”都一样
@@ -169,11 +169,11 @@
 
 ## 7. 参考项目对照
 
-| 项目 | Cookie 更新方式 | 是否重启录制 | 与 HIVECAST 的关系 |
+| 项目 | Cookie 更新方式 | 是否重启录制 | 与 OmniRec 的关系 |
 | --- | --- | --- | --- |
 | bililive-go | `src/live/internal/base_live.go:80 UpdateLiveOptionsbyConfig` 构造新 `Options` 并原子替换；`:102 RetainRecordingVersion` 保留录制相关版本；`src/servers/handler.go:3389 applyCookiesToLives` 只热替换 options | **不重启**。`src/recorders/manager.go:243 RestartRecorder` 只用于分段/房间名等场景；`src/recorders/recorder.go` 的重试会重新 `GetStreamInfos` | 同构：Cookie 是“下一次取流”的凭据，不是流的一部分。HIVE 用全局 credential store + `clear_groups` 代替 options 热替换 |
 | streamlink | `src/streamlink/session/http.py` 的 requests Session CookieJar；`session/options.py` 的 `http-cookies` / `http-cookies-files` 只影响请求 | 不适用；stream 打开后 Cookie 不再是流的一部分，重连由 stream 层处理 | 同构：请求期凭据，已打开的流不热更新 |
-| HIVECAST | `credential::set/remove` + `broker.clear_groups()`；下一次 `stream_plan` 生效 | **不重启**；断流 respawn 才换 ffmpeg 子进程 | 方向正确；缺“续录后更新质量元数据”和“默认最高档降档告警” |
+| OmniRec | `credential::set/remove` + `broker.clear_groups()`；下一次 `stream_plan` 生效 | **不重启**；断流 respawn 才换 ffmpeg 子进程 | 方向正确；缺“续录后更新质量元数据”和“默认最高档降档告警” |
 
 参考项目的共同点：**没有任何一家在 Cookie 更新时重启录制**。HIVE 的“不打断”与它们一致；差异在 HIVE 把“录制质量”当成开场快照，而 bililive-go 的录制器每次重试都会重新取流并重新选择档位。这正是 R1/R2 的来源。
 
@@ -247,14 +247,14 @@
 
 ### 11.3 为什么轮询不会改录制
 
-1. `/Library/dshproject/HIVECAST/src-tauri/src/monitor.rs:588` 调 `broker.room_info_fresh(&reference)`；`/Library/dshproject/HIVECAST/src-tauri/src/broker.rs:213-217` 明确跳过 15 秒 info 缓存，但只走房间信息接口。
-2. `/Library/dshproject/HIVECAST/src-tauri/src/platform/mod.rs:38-49` 的 `RoomInfo` 只有 `host_name/room_name/avatar_url/cover_url/area_name/is_live/started_at/online/extra`，没有 qn、线路或录制参数。
-3. `/Library/dshproject/HIVECAST/src-tauri/src/monitor.rs:643-650` 的自动开录条件包含 `!recorder.is_recording(&room.id)`；已在录制就直接短路，不会重新 `start_checked`。
-4. 画质只在 `stream_plan` 时解析（开录、respawn、观看新建会话）；`/Library/dshproject/HIVECAST/src-tauri/src/platform/http.rs:207-216` 是请求期注入 Cookie，已经建立的 ffmpeg 连接不会重新请求。
+1. `/Library/dshproject/OmniRec/src-tauri/src/monitor.rs:588` 调 `broker.room_info_fresh(&reference)`；`/Library/dshproject/OmniRec/src-tauri/src/broker.rs:213-217` 明确跳过 15 秒 info 缓存，但只走房间信息接口。
+2. `/Library/dshproject/OmniRec/src-tauri/src/platform/mod.rs:38-49` 的 `RoomInfo` 只有 `host_name/room_name/avatar_url/cover_url/area_name/is_live/started_at/online/extra`，没有 qn、线路或录制参数。
+3. `/Library/dshproject/OmniRec/src-tauri/src/monitor.rs:643-650` 的自动开录条件包含 `!recorder.is_recording(&room.id)`；已在录制就直接短路，不会重新 `start_checked`。
+4. 画质只在 `stream_plan` 时解析（开录、respawn、观看新建会话）；`/Library/dshproject/OmniRec/src-tauri/src/platform/http.rs:207-216` 是请求期注入 Cookie，已经建立的 ffmpeg 连接不会重新请求。
 
 ### 11.4 自动档位与显式档位的差别
 
-`/Library/dshproject/HIVECAST/src-tauri/src/recorder.rs` 的 `plan_qn = pinned_qn(record_qn, actual_qn)`：
+`/Library/dshproject/OmniRec/src-tauri/src/recorder.rs` 的 `plan_qn = pinned_qn(record_qn, actual_qn)`：
 
 - **自动档位（requested=0 或 40000）**：`plan_qn=actual_qn`。无 Cookie 开录时 actual=250，整场锚点就是 250；后面补 Cookie、断流重连都还是 250。
 - **显式档位（例如 10000）**：`plan_qn=10000`。无 Cookie 开录 actual=250，但断流重连会重新请求 10000；补 Cookie 后 respawn 可以升回原画。

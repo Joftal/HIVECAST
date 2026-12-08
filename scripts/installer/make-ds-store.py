@@ -3,7 +3,7 @@
 
 Writes a clean Bud1 B-tree .DS_Store for a mounted RW DMG volume so Finder opens it
 with exact window dimensions (680x420), hidden toolbar/sidebar/statusbar, Retina TIFF
-background image (via classic Alias v2), and exact icon coordinates for HIVECAST.app
+background image (via classic Alias v2), and exact icon coordinates for OmniRec.app
 and Applications.
 """
 import argparse
@@ -160,7 +160,7 @@ def write_ds_store(
         (".", b"icvp", b"blob", icvp),
         (".", b"vstl", b"type", b"icnv"),
         ("Applications", b"Iloc", b"blob", iloc_apps),
-        ("HIVECAST.app", b"Iloc", b"blob", iloc_app),
+        ("OmniRec.app", b"Iloc", b"blob", iloc_app),
     ]
     # DS_Store B-tree requires strict case-insensitive filename + record_type ordering
     entries.sort(key=lambda item: (item[0].lower(), item[1]))
@@ -213,7 +213,7 @@ def write_ds_store(
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--volume", required=True, help="Mounted RW DMG volume path")
-    parser.add_argument("--name", default="HIVECAST")
+    parser.add_argument("--name", default="OmniRec")
     parser.add_argument("--bg-dir", default=".background")
     parser.add_argument("--bg-file", default="bg.tiff")
     parser.add_argument("--width", type=int, default=680)

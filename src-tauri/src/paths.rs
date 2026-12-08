@@ -2,9 +2,9 @@
 //!
 //! - Windows 正式版（release）采用「安装目录优先，不可写或网络盘时回落」：
 //!   可写时将 `data/`、`cache/`、`logs/`、`webview/`、`Recording/` 统一放在程序安装目录下；
-//!   不可写（如 `Program Files`）或位于 UNC 网络路径时自动回落到系统 `%APPDATA%` / `%LOCALAPPDATA%` / `%USERPROFILE%\Videos\HIVECAST`。
-//! - macOS 保持系统标准目录（`~/Library/...`），默认录像目录固定为 `~/Movies/HIVECAST`（不再落入 `/Applications/Recording`）。
-//! - `HIVECAST_DATA_DIR`、`HIVECAST_CACHE_DIR`、`HIVECAST_LOG_DIR`、`HIVECAST_MEDIA_DIR`、`HIVECAST_WEBVIEW_DIR`
+//!   不可写（如 `Program Files`）或位于 UNC 网络路径时自动回落到系统 `%APPDATA%` / `%LOCALAPPDATA%` / `%USERPROFILE%\Videos\omnirec`。
+//! - macOS 保持系统标准目录（`~/Library/...`），默认录像目录固定为 `~/Movies/omnirec`（不再落入 `/Applications/Recording`）。
+//! - `OMNIREC_DATA_DIR`、`OMNIREC_CACHE_DIR`、`OMNIREC_LOG_DIR`、`OMNIREC_MEDIA_DIR`、`OMNIREC_WEBVIEW_DIR`
 //!   环境变量始终优先，便于自动化测试与高级用户自定义。
 
 use std::fs;
@@ -60,9 +60,9 @@ pub fn resolve(app: &AppHandle) -> Result<AppPaths, String> {
     let system_data = app.path().app_data_dir().map_err(|err| err.to_string())?;
     let system_cache = app.path().app_cache_dir().map_err(|err| err.to_string())?;
 
-    let env_data = env_path("HIVECAST_DATA_DIR");
-    let env_cache = env_path("HIVECAST_CACHE_DIR");
-    let env_webview = env_path("HIVECAST_WEBVIEW_DIR");
+    let env_data = env_path("OMNIREC_DATA_DIR");
+    let env_cache = env_path("OMNIREC_CACHE_DIR");
+    let env_webview = env_path("OMNIREC_WEBVIEW_DIR");
     let log_dir = crate::logging::default_dir();
 
     if let Some(root) = portable_root() {
@@ -136,15 +136,15 @@ fn select_profile(local: &Path, system: &Path) -> Result<PathBuf, String> {
         if dir.is_file() {
             continue;
         }
-        let db = dir.join("hivecast.db");
+        let db = dir.join("omnirec.db");
         if db
             .try_exists()
             .map_err(|e| format!("{}: {e}", db.display()))?
         {
             if dir == local
-                && system.join("hivecast.db").is_file()
+                && system.join("omnirec.db").is_file()
                 && profile_has_user_data(&db) == Some(false)
-                && profile_has_user_data(&system.join("hivecast.db")) == Some(true)
+                && profile_has_user_data(&system.join("omnirec.db")) == Some(true)
             {
                 // An older release may already have bootstrapped an unused empty
                 // portable profile over a populated legacy one. Keep both files.
@@ -310,7 +310,7 @@ pub(crate) fn probe_writable(dir: &Path) -> WriteProbe {
         .unwrap_or_default()
         .as_nanos();
     let probe = dir.join(format!(
-        ".hivecast-write-test-{}-{seq}-{stamp}",
+        ".omnirec-write-test-{}-{seq}-{stamp}",
         std::process::id()
     ));
     match fs::OpenOptions::new()
@@ -339,9 +339,9 @@ mod tests {
 
     #[test]
     fn write_probe_never_touches_an_existing_fixed_name() {
-        let dir = std::env::temp_dir().join(format!("hivecast-probe-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-probe-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
-        let legacy = dir.join(".hivecast-write-test");
+        let legacy = dir.join(".omnirec-write-test");
         fs::write(&legacy, b"do not touch").unwrap();
 
         assert!(ensure_writable(&dir));
@@ -349,7 +349,7 @@ mod tests {
         let leaked: Vec<_> = fs::read_dir(&dir)
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy() != ".hivecast-write-test")
+            .filter(|entry| entry.file_name().to_string_lossy() != ".omnirec-write-test")
             .collect();
         assert!(leaked.is_empty(), "探测文件必须删除");
         fs::remove_dir_all(&dir).ok();
@@ -357,14 +357,14 @@ mod tests {
 
     #[test]
     fn unc_path_detection_handles_shares_and_local_verbatim_paths() {
-        assert!(is_unc_path(Path::new(r"\\nas\share\HIVECAST")));
-        assert!(is_unc_path(Path::new(r"\\?\UNC\nas\share\HIVECAST")));
-        assert!(is_unc_path(Path::new("//nas/share/HIVECAST")));
-        assert!(!is_unc_path(Path::new(r"D:\Apps\HIVECAST")));
-        assert!(!is_unc_path(Path::new(r"\\?\D:\Apps\HIVECAST")));
+        assert!(is_unc_path(Path::new(r"\\nas\share\OmniRec")));
+        assert!(is_unc_path(Path::new(r"\\?\UNC\nas\share\OmniRec")));
+        assert!(is_unc_path(Path::new("//nas/share/OmniRec")));
+        assert!(!is_unc_path(Path::new(r"D:\Apps\OmniRec")));
+        assert!(!is_unc_path(Path::new(r"\\?\D:\Apps\OmniRec")));
         assert_eq!(
-            strip_windows_verbatim(Path::new(r"\\?\D:\Apps\HIVECAST")),
-            PathBuf::from(r"D:\Apps\HIVECAST")
+            strip_windows_verbatim(Path::new(r"\\?\D:\Apps\OmniRec")),
+            PathBuf::from(r"D:\Apps\OmniRec")
         );
     }
     #[test]
@@ -376,11 +376,11 @@ mod tests {
         assert_eq!(select_profile(&local, &system).unwrap(), system);
         std::fs::remove_file(&local).unwrap();
         std::fs::create_dir(&system).unwrap();
-        std::fs::write(system.join("hivecast.db"), b"existing").unwrap();
+        std::fs::write(system.join("omnirec.db"), b"existing").unwrap();
         assert_eq!(select_profile(&local, &system).unwrap(), system);
         assert!(!local.exists());
         std::fs::create_dir(&local).unwrap();
-        std::fs::write(local.join("hivecast.db"), b"portable").unwrap();
+        std::fs::write(local.join("omnirec.db"), b"portable").unwrap();
         assert_eq!(select_profile(&local, &system).unwrap(), local);
     }
     #[test]
@@ -390,14 +390,14 @@ mod tests {
         let system = root.path().join("system");
         for dir in [&local, &system] {
             std::fs::create_dir(dir).unwrap();
-            drop(crate::db::Db::open(&dir.join("hivecast.db")).unwrap());
+            drop(crate::db::Db::open(&dir.join("omnirec.db")).unwrap());
         }
-        let db = crate::db::Db::open(&system.join("hivecast.db")).unwrap();
+        let db = crate::db::Db::open(&system.join("omnirec.db")).unwrap();
         db.set_setting("ui.language", "en-US").unwrap();
         db.exec_batch_for_test("DROP TABLE douyin_follow; DROP TABLE task_history")
             .unwrap();
         assert_eq!(select_profile(&local, &system).unwrap(), system);
-        crate::db::Db::open(&local.join("hivecast.db"))
+        crate::db::Db::open(&local.join("omnirec.db"))
             .unwrap()
             .set_setting("ui.theme", "dark")
             .unwrap();
@@ -413,14 +413,14 @@ mod tests {
         std::fs::create_dir_all(&local).unwrap();
         std::fs::create_dir_all(&system).unwrap();
 
-        let local_db = crate::db::Db::open(&local.join("hivecast.db")).unwrap();
+        let local_db = crate::db::Db::open(&local.join("omnirec.db")).unwrap();
         local_db.relocate_portable_library(&install_root).unwrap();
         local_db
             .set_setting("install.system_profile_owner", "")
             .unwrap();
         drop(local_db);
 
-        let system_db = crate::db::Db::open(&system.join("hivecast.db")).unwrap();
+        let system_db = crate::db::Db::open(&system.join("omnirec.db")).unwrap();
         system_db
             .exec_batch_for_test(
                 "INSERT INTO room(id,platform,room_key,canonical_url,title,host_name,created_at,updated_at) \
@@ -430,7 +430,7 @@ mod tests {
         drop(system_db);
 
         assert_eq!(
-            profile_has_user_data(&local.join("hivecast.db")),
+            profile_has_user_data(&local.join("omnirec.db")),
             Some(false)
         );
         assert_eq!(select_profile(&local, &system).unwrap(), system);

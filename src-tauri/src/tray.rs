@@ -7,7 +7,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Runtime};
 
-pub const TRAY_ID: &str = "hivecast-tray";
+pub const TRAY_ID: &str = "omnirec-tray";
 
 const MENU_SHOW: &str = "tray:show";
 const MENU_QUIT: &str = "tray:quit";
@@ -92,8 +92,8 @@ impl TrayAppearance {
 
 pub(crate) fn labels() -> (&'static str, &'static str) {
     (
-        crate::i18n::text("显示 HIVECAST", "Show HIVECAST"),
-        crate::i18n::text("退出 HIVECAST", "Quit HIVECAST"),
+        crate::i18n::text("显示 OmniRec", "Show OmniRec"),
+        crate::i18n::text("退出 OmniRec", "Quit OmniRec"),
     )
 }
 
@@ -107,7 +107,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let menu = build_menu(app)?;
     let builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("HIVECAST")
+        .tooltip("OmniRec")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .icon(TrayAppearance::current(TrayStatus::Idle).image()?)

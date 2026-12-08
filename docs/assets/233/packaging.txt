@@ -1,7 +1,7 @@
 ipc-types exit=0
-   Compiling hivecast-ipc v0.1.0 (U:\HIVECAST\src-tauri\ipc-types)
+   Compiling omnirec-ipc v0.1.0 (U:\OmniRec\src-tauri\ipc-types)
     Finished `test` profile [unoptimized + debuginfo] target(s) in 3.88s
-     Running unittests src\lib.rs (src-tauri\ipc-types\target\debug\build\hivecast-ipc/2bd7f31f5ce4c375\out\hivecast_ipc-2bd7f31f5ce4c375.exe)
+     Running unittests src\lib.rs (src-tauri\ipc-types\target\debug\build\omnirec-ipc/2bd7f31f5ce4c375\out\omnirec_ipc-2bd7f31f5ce4c375.exe)
 
 running 73 tests
 test export_bindings_emoteframes ... ok
@@ -80,7 +80,7 @@ test export_bindings_taskcenter ... ok
 
 test result: ok. 73 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
 
-   Doc-tests hivecast_ipc
+   Doc-tests omnirec_ipc
 
 running 0 tests
 
@@ -88,7 +88,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 installer-win exit=0
     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.43s
-     Running unittests src\main.rs (src-tauri\installer-win\target\debug\build\hivecast-installer/efdc44e36ee39339\out\hivecast_installer-efdc44e36ee39339.exe)
+     Running unittests src\main.rs (src-tauri\installer-win\target\debug\build\omnirec-installer/efdc44e36ee39339\out\omnirec_installer-efdc44e36ee39339.exe)
 
 running 14 tests
 test install::tests::uninstaller_exe_defaults_to_uninstall_without_flag ... ok
@@ -98,10 +98,10 @@ test install::tests::install_dir_validation_blocks_roots_and_system_dirs ... ok
 test tests::invalid_directory_reports_a_field_error_before_installation_starts ... ok
 test cleanup::tests::clean_runtime_keeps_profile_without_creation_marker ... ok
 test cleanup::tests::clean_runtime_keeps_profile_with_foreign_marker ... ok
-test install::tests::browsed_folder_appends_hivecast_subdir_unless_already_named_or_existing ... ok
+test install::tests::browsed_folder_appends_omnirec_subdir_unless_already_named_or_existing ... ok
 test cleanup::tests::clean_runtime_removes_owned_profile_with_arbitrary_files ... ok
 test install::tests::preserved_directory_requires_evidence_of_product_ownership ... ok
-test install::tests::target_dir_policy_allows_moved_or_registry_lost_hivecast_but_blocks_foreign_dirs ... ok
+test install::tests::target_dir_policy_allows_moved_or_registry_lost_omnirec_but_blocks_foreign_dirs ... ok
 test payload::tests::extract_rejects_tampered_payload_and_cleans_temp_file ... ok
 test payload::tests::pack_locate_extract_and_copy_uninstaller_roundtrip ... ok
 test cleanup::tests::purge_preserves_foreign_files_and_registered_media_under_runtime_paths ... ok

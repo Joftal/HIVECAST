@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use hivecast_ipc::{AppNotice, RefreshStatus};
+use omnirec_ipc::{AppNotice, RefreshStatus};
 use reqwest::header::{HeaderValue, COOKIE, REFERER, SET_COOKIE};
 use serde::Deserialize;
 use serde_json::Value;
@@ -724,7 +724,7 @@ mod tests {
     #[test]
     fn stale_status_does_not_overwrite_a_new_login() {
         let root = tempfile::tempdir().unwrap();
-        let db = Db::open(&root.path().join("hivecast.db")).unwrap();
+        let db = Db::open(&root.path().join("omnirec.db")).unwrap();
         let mut row = CredentialRow {
             platform: "douyin".into(),
             account_id: "first".into(),

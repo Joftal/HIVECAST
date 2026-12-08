@@ -1,9 +1,9 @@
 use super::invalid;
 use crate::error::AppError;
 use base64::Engine;
-use hivecast_ipc::EmoteFrames;
 use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
 use image::{AnimationDecoder, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
+use omnirec_ipc::EmoteFrames;
 use std::io::Cursor;
 use std::num::NonZeroU64;
 

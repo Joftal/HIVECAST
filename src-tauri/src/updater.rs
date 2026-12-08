@@ -5,17 +5,17 @@
 use semver::Version;
 use std::time::Duration;
 
-use hivecast_ipc::{ChangelogNote, ReleaseEntry, UpdateCheckResult};
+use omnirec_ipc::{ChangelogNote, ReleaseEntry, UpdateCheckResult};
 use serde::Deserialize;
 
-pub const RELEASES_URL: &str = "https://github.com/Joftal/HIVECAST/releases";
-pub const CHANGELOG_SITE_URL: &str = "https://joftal.github.io/HIVECAST/";
+pub const RELEASES_URL: &str = "https://github.com/Joftal/OmniRec/releases";
+pub const CHANGELOG_SITE_URL: &str = "https://joftal.github.io/OmniRec/";
 
 const JSDELIVR_CHANGELOG_URL: &str =
-    "https://cdn.jsdelivr.net/gh/Joftal/HIVECAST@gh-pages/changelog.json";
-const GHPAGES_CHANGELOG_URL: &str = "https://joftal.github.io/HIVECAST/changelog.json";
+    "https://cdn.jsdelivr.net/gh/Joftal/OmniRec@gh-pages/changelog.json";
+const GHPAGES_CHANGELOG_URL: &str = "https://joftal.github.io/OmniRec/changelog.json";
 const GITHUB_API_RELEASES_URL: &str =
-    "https://api.github.com/repos/Joftal/HIVECAST/releases?per_page=100";
+    "https://api.github.com/repos/Joftal/OmniRec/releases?per_page=100";
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_API_PAGES: usize = 5;
@@ -47,7 +47,7 @@ pub(crate) fn sanitize_release_url(raw: &str) -> String {
     let rest_safe =
         !segments.any(|seg| seg == "." || seg == ".." || seg.to_ascii_lowercase().contains("%2e"));
     if owner.eq_ignore_ascii_case("Joftal")
-        && repo.eq_ignore_ascii_case("HIVECAST")
+        && repo.eq_ignore_ascii_case("OmniRec")
         && section.eq_ignore_ascii_case("releases")
         && rest_safe
     {
@@ -105,7 +105,7 @@ struct GitHubApiRelease {
 pub async fn check_for_updates(current_version: &str) -> UpdateCheckResult {
     let client = match reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
-        .user_agent(format!("HIVECAST/{current_version}"))
+        .user_agent(format!("OmniRec/{current_version}"))
         .build()
     {
         Ok(c) => c,
@@ -143,7 +143,7 @@ pub async fn check_for_updates(current_version: &str) -> UpdateCheckResult {
     }
 
     tracing::warn!(
-        target: "hivecast_lib::updater",
+        target: "omnirec_lib::updater",
         errors = %errors.join(" | "),
         "所有更新源均不可达，返回离线快照"
     );
@@ -460,14 +460,14 @@ mod tests {
             ReleaseEntry {
                 version: "0.2.0-rc.1".into(),
                 published_at: "2026-11-26".into(),
-                url: "https://github.com/Joftal/HIVECAST/releases/tag/v0.2.0-rc.1".into(),
+                url: "https://github.com/Joftal/OmniRec/releases/tag/v0.2.0-rc.1".into(),
                 prerelease: true,
                 notes: vec![],
             },
             ReleaseEntry {
                 version: "0.1.0".into(),
                 published_at: "2026-11-24".into(),
-                url: "https://github.com/Joftal/HIVECAST/releases/tag/v0.1.0".into(),
+                url: "https://github.com/Joftal/OmniRec/releases/tag/v0.1.0".into(),
                 prerelease: false,
                 notes: vec![],
             },
@@ -548,16 +548,16 @@ mod tests {
     #[test]
     fn sanitize_release_url_restricts_to_official_github_releases() {
         assert_eq!(
-            sanitize_release_url("https://github.com/Joftal/HIVECAST/releases/tag/v0.2.0"),
-            "https://github.com/Joftal/HIVECAST/releases/tag/v0.2.0"
+            sanitize_release_url("https://github.com/Joftal/OmniRec/releases/tag/v0.2.0"),
+            "https://github.com/Joftal/OmniRec/releases/tag/v0.2.0"
         );
         for bad in [
             "",
-            "http://github.com/Joftal/HIVECAST/releases/tag/v0.2.0",
-            "https://evil.example/Joftal/HIVECAST/releases/tag/v0.2.0",
-            "https://github.com/attacker/HIVECAST/releases/tag/v0.2.0",
-            "https://github.com/Joftal/HIVECAST/releases/../../attacker/repo/releases",
-            "https://user@github.com/Joftal/HIVECAST/releases/tag/v0.2.0",
+            "http://github.com/Joftal/OmniRec/releases/tag/v0.2.0",
+            "https://evil.example/Joftal/OmniRec/releases/tag/v0.2.0",
+            "https://github.com/attacker/OmniRec/releases/tag/v0.2.0",
+            "https://github.com/Joftal/OmniRec/releases/../../attacker/repo/releases",
+            "https://user@github.com/Joftal/OmniRec/releases/tag/v0.2.0",
             "javascript:alert(1)",
         ] {
             assert_eq!(
@@ -596,7 +596,7 @@ mod tests {
                         (
                             [("link", "<next>; rel=\"next\"")],
                             format!(
-                                r#"[{{"tag_name":"v0.1.{page}","html_url":"https://github.com/Joftal/HIVECAST/releases/tag/v0.1.{page}"}}]"#
+                                r#"[{{"tag_name":"v0.1.{page}","html_url":"https://github.com/Joftal/OmniRec/releases/tag/v0.1.{page}"}}]"#
                             ),
                         )
                             .into_response()
@@ -640,7 +640,7 @@ mod tests {
             {
               "version": "0.2.0",
               "publishedAt": "2026-11-26",
-              "url": "https://github.com/Joftal/HIVECAST/releases/tag/v0.2.0",
+              "url": "https://github.com/Joftal/OmniRec/releases/tag/v0.2.0",
               "prerelease": false,
               "notes": [
                 { "kind": "feat", "text": "液态玻璃安装器" }
@@ -660,7 +660,7 @@ mod tests {
 ## 安装说明
 - macOS 请拖拽安装
 ## What's Changed
-* feat: 液态玻璃安装器 in https://github.com/Joftal/HIVECAST/pull/1
+* feat: 液态玻璃安装器 in https://github.com/Joftal/OmniRec/pull/1
 * fix(merge): 修复 FLV 合并时长核验
 * 优化：减少空闲轮询开销
 "#;
@@ -674,16 +674,16 @@ mod tests {
 ## 更新内容
 
 ### ✨ 新增功能
-- Windows 采用安装目录优先布局 ([0e54571](https://github.com/Joftal/HIVECAST/commit/0e54571))
+- Windows 采用安装目录优先布局 ([0e54571](https://github.com/Joftal/OmniRec/commit/0e54571))
 
 ### 🐛 问题修复
-- 安装器浏览目录自动补齐 HIVECAST ([da080ba](https://github.com/Joftal/HIVECAST/commit/da080ba))
+- 安装器浏览目录自动补齐 OmniRec ([da080ba](https://github.com/Joftal/OmniRec/commit/da080ba))
 
 ### ⚡ 优化与体验
-- 对齐关于页图标视觉 ([c0dadcb](https://github.com/Joftal/HIVECAST/commit/c0dadcb))
+- 对齐关于页图标视觉 ([c0dadcb](https://github.com/Joftal/OmniRec/commit/c0dadcb))
 
 ### 🔧 工程与维护
-- 新增自动化分诊工作流 ([da16d54](https://github.com/Joftal/HIVECAST/commit/da16d54))
+- 新增自动化分诊工作流 ([da16d54](https://github.com/Joftal/OmniRec/commit/da16d54))
 
 ---
 
@@ -696,7 +696,7 @@ mod tests {
         assert_eq!(categorized[0].kind, "feat");
         assert_eq!(categorized[0].text, "Windows 采用安装目录优先布局");
         assert_eq!(categorized[1].kind, "fix");
-        assert_eq!(categorized[1].text, "安装器浏览目录自动补齐 HIVECAST");
+        assert_eq!(categorized[1].text, "安装器浏览目录自动补齐 OmniRec");
         assert_eq!(categorized[2].kind, "perf");
         assert_eq!(categorized[2].text, "对齐关于页图标视觉");
         assert_eq!(categorized[3].kind, "other");

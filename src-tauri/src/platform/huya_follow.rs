@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
-use hivecast_ipc::{HuyaFollowingPage, LiveStatus};
+use omnirec_ipc::{HuyaFollowingPage, LiveStatus};
 
 use super::huya::HuyaAdapter;
 use super::{http, PlatformAdapter, PlatformError, RoomInfo, RoomRef};
@@ -183,7 +183,7 @@ pub async fn confirm_live(statuses: Vec<LiveStatus>) -> (Vec<LiveStatus>, usize)
                 }
                 Err(err) => {
                     tracing::debug!(
-                        target: "hivecast_lib::platform::huya_follow",
+                        target: "omnirec_lib::platform::huya_follow",
                         room = key,
                         error = %err,
                         "虎牙单房状态复核失败，保留批量结果"

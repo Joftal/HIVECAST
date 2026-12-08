@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hivecast_ipc::{AppNotice, QrPoll, QrTicket, RefreshStatus};
+use omnirec_ipc::{AppNotice, QrPoll, QrTicket, RefreshStatus};
 use reqwest::header::{HeaderMap, LOCATION, REFERER, SET_COOKIE};
 use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder, StatusCode};

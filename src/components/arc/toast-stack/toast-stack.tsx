@@ -52,7 +52,7 @@ export interface ToastStackProviderProps {
 export interface ToastStackProps {
   /** Accessible name of the notification region. */
   label?: string;
-  /** HIVECAST 默认使用 top-center：整个界面顶部中间。 */
+  /** OmniRec 默认使用 top-center：整个界面顶部中间。 */
   position?: "top-center" | "bottom-right" | "bottom-center" | "bottom-left";
   /** Pins the stack inside the nearest positioned ancestor instead of the window, for panels and previews. */
   contained?: boolean;

@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hivecast_ipc::AppInfo;
+use omnirec_ipc::AppInfo;
 #[cfg(debug_assertions)]
-use hivecast_ipc::StreamDescriptor;
+use omnirec_ipc::StreamDescriptor;
 use tauri::{AppHandle, Emitter};
 
 use crate::broker::StreamBroker;
@@ -85,12 +85,12 @@ impl AppState {
 
         crate::commands::cleanup_stale_merge_locks(&data_dir.join("pending-merges"));
 
-        let db_path = data_dir.join("hivecast.db");
+        let db_path = data_dir.join("omnirec.db");
         #[cfg(windows)]
         let new_system_profile = !db_path
             .try_exists()
             .map_err(|err| AppError::from_io(err, &db_path))?
-            && std::env::var_os("HIVECAST_DATA_DIR").is_none()
+            && std::env::var_os("OMNIREC_DATA_DIR").is_none()
             && crate::paths::portable_root().is_none_or(|root| data_dir != root.join("data"));
         let db = Arc::new(Db::open(&db_path).map_err(|err| {
             tracing::error!(db = %db_path.display(), error = %err, "打开数据库失败");
@@ -120,7 +120,7 @@ impl AppState {
         // 否则启动瞬间的合成会退回 PATH，日志里还会报「未找到 ffmpeg」。
         #[cfg(windows)]
         if let Some(root) = crate::paths::portable_root() {
-            let explicit = std::env::var("HIVECAST_DATA_DIR").is_ok_and(|s| !s.trim().is_empty());
+            let explicit = std::env::var("OMNIREC_DATA_DIR").is_ok_and(|s| !s.trim().is_empty());
             let class = if explicit {
                 "external"
             } else if data_dir == root.join("data") {
@@ -333,7 +333,7 @@ impl AppState {
         let isolated_cache = if db.cache_overlaps_media(&cache_root, &media_root)? {
             Some(
                 tempfile::Builder::new()
-                    .prefix("hivecast-cache-")
+                    .prefix("omnirec-cache-")
                     .tempdir()
                     .map_err(|e| AppError::from_io(e, &cache_root))?,
             )
@@ -389,7 +389,7 @@ impl AppState {
         );
 
         let info = AppInfo {
-            name: "HIVECAST".into(),
+            name: "OmniRec".into(),
             version: app.package_info().version.to_string(),
             platform: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
@@ -434,10 +434,10 @@ impl AppState {
 
 /// 媒体库根目录：
 /// - Windows 优先「程序安装目录/Recording」，装到不可写位置（如 Program Files）或网络盘时回落到用户视频目录；
-/// - macOS 统一使用用户影片目录 `~/Movies/HIVECAST`（避免管理员账号在 `/Applications` 下建出 `/Applications/Recording`）；
-/// - `HIVECAST_MEDIA_DIR` 可覆盖（测试与迁移用）。
+/// - macOS 统一使用用户影片目录 `~/Movies/omnirec`（避免管理员账号在 `/Applications` 下建出 `/Applications/Recording`）；
+/// - `OMNIREC_MEDIA_DIR` 可覆盖（测试与迁移用）。
 pub fn default_media_root() -> PathBuf {
-    if let Ok(custom) = std::env::var("HIVECAST_MEDIA_DIR") {
+    if let Ok(custom) = std::env::var("OMNIREC_MEDIA_DIR") {
         if !custom.trim().is_empty() {
             if let Ok(path) = std::path::absolute(custom) {
                 return path;
@@ -469,7 +469,7 @@ fn empty_settings_reuse_default_media_directory() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_default_media_root_uses_movies_folder() {
-    if std::env::var("HIVECAST_MEDIA_DIR")
+    if std::env::var("OMNIREC_MEDIA_DIR")
         .ok()
         .is_some_and(|v| !v.trim().is_empty())
     {
@@ -478,7 +478,7 @@ fn macos_default_media_root_uses_movies_folder() {
     let home = std::env::var("HOME").expect("HOME 应存在");
     assert_eq!(
         default_media_root(),
-        PathBuf::from(home).join("Movies").join("HIVECAST")
+        PathBuf::from(home).join("Movies").join("omnirec")
     );
 }
 
@@ -489,7 +489,7 @@ fn discover_media_root() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home).join("Movies").join("HIVECAST");
+            return PathBuf::from(home).join("Movies").join("omnirec");
         }
     }
 
@@ -509,7 +509,7 @@ fn discover_media_root() -> PathBuf {
             tracing::info!("安装目录不可写或位于网络路径，媒体库回落到用户视频目录");
         }
         if let Ok(profile) = std::env::var("USERPROFILE") {
-            return PathBuf::from(profile).join("Videos").join("HIVECAST");
+            return PathBuf::from(profile).join("Videos").join("omnirec");
         }
     }
 
@@ -523,7 +523,7 @@ fn discover_media_root() -> PathBuf {
             tracing::info!(dir = %candidate.display(), "安装目录不可写，媒体库回落到用户视频目录");
         }
         if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home).join("Videos").join("HIVECAST");
+            return PathBuf::from(home).join("Videos").join("omnirec");
         }
     }
 

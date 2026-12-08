@@ -3,7 +3,7 @@
 > **文档状态**：已完成（macOS 单端专项补测，12/12 全部通过，0 缺陷）
 > **代码基线**：`main` 分支 `6ad3fd7`
 > **前置条件**：用户已在 macOS 本机完成哔哩哔哩（Bilibili）、斗鱼（Douyu）、虎牙（Huya）三平台真实扫码登录
-> **测试环境**：macOS（Apple Silicon，`HIVECAST.app` Release Bundle）
+> **测试环境**：macOS（Apple Silicon，`OmniRec.app` Release Bundle）
 > **前置关联**：[211-四平台真机全功能全流程测试计划与验收标准.md](211-四平台真机全功能全流程测试计划与验收标准.md)
 
 ---
@@ -14,9 +14,9 @@
 
 ### 1.1 测试安全分级策略（零误删、零失步）
 
-1. **前置冷备**：测试启动前已对 `~/Library/Application Support/com.hivecast.desktop/hivecast.db`（WAL 完整快照）与 `secret.bin` 执行只读冷备。
+1. **前置冷备**：测试启动前已对 `~/Library/Application Support/com.omnirec.desktop/omnirec.db`（WAL 完整快照）与 `secret.bin` 执行只读冷备。
 2. **续期巡检在真实主库执行（防令牌失步）**：`TC-QR-02` ～ `TC-QR-04`（查看账号页 UI、单平台手动检查续期、三平台 `一键检查续期`）直接在主配置实例中执行，确保上游一旦触发真实 Cookie/令牌轮换，新凭据立即同步写回主库，绝不造成旧令牌失效。
-3. **拉流/录制/重开弹窗/覆盖与退出均在独立克隆沙盒执行（零污染）**：完成续期巡检后，将同步后的 `hivecast.db` 与 `secret.bin` 克隆至独立临时目录 `/tmp/hc-qr-e2e-mac/data`（配合独立 `HIVECAST_MEDIA_DIR`、`HIVECAST_CACHE_DIR`、`HIVECAST_LOG_DIR`），在沙盒内执行拉流、录制、重启、扫码弹窗取消、隐藏暂停轮询、手动 Cookie 覆盖清理旧 `LTP0` 及退出登录联动清理测试，**绝不触碰用户真实房间列表、录像目录或登录态**。
+3. **拉流/录制/重开弹窗/覆盖与退出均在独立克隆沙盒执行（零污染）**：完成续期巡检后，将同步后的 `omnirec.db` 与 `secret.bin` 克隆至独立临时目录 `/tmp/hc-qr-e2e-mac/data`（配合独立 `OMNIREC_MEDIA_DIR`、`OMNIREC_CACHE_DIR`、`OMNIREC_LOG_DIR`），在沙盒内执行拉流、录制、重启、扫码弹窗取消、隐藏暂停轮询、手动 Cookie 覆盖清理旧 `LTP0` 及退出登录联动清理测试，**绝不触碰用户真实房间列表、录像目录或登录态**。
 4. **脱敏红线**：全过程脚本、日志核查与最终报告严禁输出任何原始 Cookie、`ac_time_value`、`LTP0`、`udb_cred`、`qrcode_key` 等敏感值。
 
 ---
@@ -26,7 +26,7 @@
 | 用例编号 | 测试场景 | 执行环境 | 操作步骤 | 量化验收标准（Pass Criteria） |
 | --- | --- | --- | --- | --- |
 | `TC-QR-01` | 三平台扫码凭据与长期令牌双表加密落盘核验 | 真实主库（只读核查） | 检查 `credential`、`credential_secret`、`credential_refresh` 三表结构与密文前缀 | ① `credential` 含 B 站、斗鱼、虎牙 3 条记录，`status='ok'`，全部以 `enc:v1:` 加密存储；<br>② `credential_secret` 含斗鱼（`LTP0` + `dy_did`）与虎牙（`udb_cred` + `device_id`）记录，均以 `enc:v1:` 加密存储；<br>③ B 站扫码后自动完成首次续期检查写入 `credential_refresh (outcome='fresh')`。 |
-| `TC-QR-02` | 账号页扫码态 UI 展示与全三平台 `refreshable=true` 校验 | 真实实例 | 启动 `HIVECAST.app` 进入 `设置 -> 账号`，核验顶部总览与 3 张已登录平台卡片 | ① 顶部显示 `已登录 3 / 4`、`未登录 1`，`一键检查续期` 按钮为**可点击启用态**；<br>② B 站、斗鱼、虎牙全部展示已开启自动续期提示（不再出现手动 Cookie 的「缺少 refresh_token / 没有长期凭证」警告）；<br>③ 每张卡片均独立提供「检查续期 / 更新凭据 / 退出」按钮。 |
+| `TC-QR-02` | 账号页扫码态 UI 展示与全三平台 `refreshable=true` 校验 | 真实实例 | 启动 `OmniRec.app` 进入 `设置 -> 账号`，核验顶部总览与 3 张已登录平台卡片 | ① 顶部显示 `已登录 3 / 4`、`未登录 1`，`一键检查续期` 按钮为**可点击启用态**；<br>② B 站、斗鱼、虎牙全部展示已开启自动续期提示（不再出现手动 Cookie 的「缺少 refresh_token / 没有长期凭证」警告）；<br>③ 每张卡片均独立提供「检查续期 / 更新凭据 / 退出」按钮。 |
 | `TC-QR-03` | 单平台手动「检查续期」逐一实测 | 真实实例 | 依次点击 B 站、斗鱼、虎牙卡片的「检查续期」按钮并等待每次完成 | 每次点击按钮进入禁用/旋转防重入态，完成后弹出成功提示（`暂不需要续期` 或 `已刷新`），三平台 `credential_refresh` 均写入最新 `checked_at` 且卡片展示 `上次检查 MM/DD HH:mm`。 |
 | `TC-QR-04` | 顶部「一键检查续期」三平台串行全量巡检 | 真实实例 | 点击顶部 `一键检查续期` 按钮 | 按钮在巡检期间置灰旋转且与单平台按钮互斥；全部 3 个平台顺序完成检查后弹出 `已完成 3 个账号的续期检查` 成功提示，无报错、无登录态降级。 |
 | `TC-QR-05` | 扫码态三平台关注导入与高画质/多线路拉流解锁 | 克隆沙盒 | 启动克隆沙盒实例，验证 B 站/斗鱼/虎牙关注列表拉取，并对各平台在播房间加载真实画质清单与 CDN 线路 | 3 平台关注列表全部秒级拉出；B 站解锁 `1080P 原画 / 蓝光 / 杜比` 等登录专享画质与多条主备 CDN 线路，斗鱼/虎牙解锁高清原画与线路。 |
@@ -50,7 +50,7 @@
   2. **真实线上自动续期实测成功**：单平台逐一点击「检查」及顶部「一键检查续期」均通过；其中**斗鱼真实触发了上游 `LTP0 + dy_did` 令牌轮换**（`outcome='refreshed'`、`message='已自动续期'`，新 Cookie 密文同步回写主库 `1799B -> 1783B`），B 站与虎牙均顺利完成线上探活（`outcome='fresh'`）。
   3. **扫码态高画质解锁与三路并发真录制**：B 站、斗鱼、虎牙扫码态关注列表秒级拉出，B 站解锁 `杜比 / 原画 / 蓝光` 与 6 条 `gotcha` FLV/TS/HLS 主备 CDN 线路；3 路并发真直播录制均 `status='finished'`，`ffprobe` 校验全部为完整 `1920×1080 H.264 + AAC` 双轨，配对 `.jsonl` 与 `.ass` 弹幕完整落盘。
   4. **生命周期边界与安全防护**：冷启动正确解密 3 份扫码凭据并触发 B 站启动复验；已登录态重开扫码弹窗并取消（含虎牙切 Cookie Tab 触发后端取消会话）不破坏原有凭据；窗口关闭隐藏至后台 6 秒期间 `qrcode/poll` 轮询完全暂停（0 次请求），窗口重新唤起后自动恢复轮询；手动 Cookie 覆盖斗鱼时自动清空旧 `LTP0` 且不影响虎牙；二次确认退出登录级联清空 `credential` / `credential_secret` / `credential_refresh` 三表无残留；全程运行日志零明文敏感令牌泄露且 `qrcode_key=***` 脱敏生效。
-- **用户真实环境完整性核验**：测试结束后核查用户主库 `~/Library/Application Support/com.hivecast.desktop/hivecast.db`，B 站、斗鱼、虎牙 3 条 `status='ok'` 扫码凭据与斗鱼/虎牙 2 条长期加密凭证完整保留（含斗鱼刚轮换的新 Cookie），零残留 `hivecast` 进程，全部临时沙盒与冷备目录已清理。
+- **用户真实环境完整性核验**：测试结束后核查用户主库 `~/Library/Application Support/com.omnirec.desktop/omnirec.db`，B 站、斗鱼、虎牙 3 条 `status='ok'` 扫码凭据与斗鱼/虎牙 2 条长期加密凭证完整保留（含斗鱼刚轮换的新 Cookie），零残留 `omnirec` 进程，全部临时沙盒与冷备目录已清理。
 
 ---
 

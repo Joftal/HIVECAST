@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use hivecast_ipc::QualityInfo;
+use omnirec_ipc::QualityInfo;
 use serde::Deserialize;
 use serde_json::json;
 use url::Url;

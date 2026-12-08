@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use hivecast_ipc::ActiveTask;
+use omnirec_ipc::ActiveTask;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::settings::{self, CLOSE_TRAY};
@@ -124,28 +124,28 @@ pub fn force_quit() -> bool {
 
 pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
     let Some(window) = app.get_webview_window("main") else {
-        tracing::warn!(target: "hivecast_lib::lifecycle", "唤回主窗口失败：窗口不存在");
+        tracing::warn!(target: "omnirec_lib::lifecycle", "唤回主窗口失败：窗口不存在");
         return;
     };
     if let Err(err) = window.show() {
-        tracing::warn!(target: "hivecast_lib::lifecycle", error = %err, "显示主窗口失败");
+        tracing::warn!(target: "omnirec_lib::lifecycle", error = %err, "显示主窗口失败");
     }
     if let Err(err) = window.unminimize() {
-        tracing::warn!(target: "hivecast_lib::lifecycle", error = %err, "取消最小化主窗口失败");
+        tracing::warn!(target: "omnirec_lib::lifecycle", error = %err, "取消最小化主窗口失败");
     }
     if let Err(err) = window.set_focus() {
-        tracing::warn!(target: "hivecast_lib::lifecycle", error = %err, "聚焦主窗口失败");
+        tracing::warn!(target: "omnirec_lib::lifecycle", error = %err, "聚焦主窗口失败");
     }
     emit_visibility(app, true);
 }
 
 fn hide_main<R: Runtime>(app: &AppHandle<R>) {
     let Some(window) = app.get_webview_window("main") else {
-        tracing::warn!(target: "hivecast_lib::lifecycle", "隐藏主窗口失败：窗口不存在");
+        tracing::warn!(target: "omnirec_lib::lifecycle", "隐藏主窗口失败：窗口不存在");
         return;
     };
     if let Err(err) = window.hide() {
-        tracing::warn!(target: "hivecast_lib::lifecycle", error = %err, "隐藏主窗口失败");
+        tracing::warn!(target: "omnirec_lib::lifecycle", error = %err, "隐藏主窗口失败");
     }
     emit_visibility(app, false);
 }
@@ -153,7 +153,7 @@ fn hide_main<R: Runtime>(app: &AppHandle<R>) {
 /// 窗口可能已经不在前台；事件发不出去也不能影响隐藏/显示本身。
 fn emit_visibility<R: Runtime>(app: &AppHandle<R>, visible: bool) {
     if let Err(err) = app.emit(EVENT_WINDOW_VISIBILITY, visible) {
-        tracing::warn!(target: "hivecast_lib::lifecycle", visible, error = %err, "推送窗口可见性事件失败");
+        tracing::warn!(target: "omnirec_lib::lifecycle", visible, error = %err, "推送窗口可见性事件失败");
     }
 }
 
@@ -167,7 +167,7 @@ pub fn should_quit_on_close<R: Runtime>(app: &AppHandle<R>, tray_ready: bool) ->
     let state = app.state::<AppState>();
     let action = settings::close_action(&state.db);
     if tray_ready && action == CLOSE_TRAY {
-        tracing::info!(target: "hivecast_lib::lifecycle", "关闭窗口，继续后台运行");
+        tracing::info!(target: "omnirec_lib::lifecycle", "关闭窗口，继续后台运行");
         hide_main(app);
         return false;
     }
@@ -205,21 +205,21 @@ pub(crate) fn warn_before_quit<R: Runtime>(app: &AppHandle<R>, tasks: &[ActiveTa
         return;
     }
     tracing::info!(
-        target: "hivecast_lib::lifecycle",
+        target: "omnirec_lib::lifecycle",
         tasks = tasks.len(),
         "退出被未完成任务拦下"
     );
     // 窗口可能是藏起来的，先拿到前台再弹提示，否则用户看不到。
     show_main(app);
     if let Err(err) = app.emit(EVENT_CLOSE_BLOCKED, tasks) {
-        tracing::warn!(target: "hivecast_lib::lifecycle", error = %err, "推送退出拦截事件失败");
+        tracing::warn!(target: "omnirec_lib::lifecycle", error = %err, "推送退出拦截事件失败");
     }
 }
 
 pub fn quit_now<R: Runtime>(app: &AppHandle<R>) {
     QUITTING.store(true, Ordering::SeqCst);
     crate::window_state::flush_now(app);
-    tracing::info!(target: "hivecast_lib::lifecycle", "应用退出");
+    tracing::info!(target: "omnirec_lib::lifecycle", "应用退出");
     FORCE_QUIT.store(true, Ordering::SeqCst);
     // 托盘退出、Cmd+Q、自动退出与窗口关闭共用这一条异步收尾路径：
     // 先释放录制/回放/媒体锁，再真正 exit。启动时安装的 Wry handle
@@ -244,7 +244,7 @@ fn arm_native_exit_timeout() {
     // Windows 偶尔在原生关窗后停在 Tauri 的退出事件之前。独立于事件循环
     // 和异步运行时计时，只在本应用完成收尾后才允许终止自身。
     if let Err(err) = std::thread::Builder::new()
-        .name("hivecast-exit-timeout".into())
+        .name("omnirec-exit-timeout".into())
         .spawn(|| {
             std::thread::sleep(NATIVE_EXIT_TIMEOUT);
             tracing::warn!(

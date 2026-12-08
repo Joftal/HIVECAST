@@ -18,7 +18,7 @@ use anyhow::Context;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
-use hivecast_ipc::{DouyinFollow, DouyinFollowingPage, RoomRecord};
+use omnirec_ipc::{DouyinFollow, DouyinFollowingPage, RoomRecord};
 
 use super::douyin::DouyinAdapter;
 use super::douyin_batch;
@@ -324,7 +324,7 @@ pub async fn refresh_pool(db: &Db, app: &AppHandle) -> anyhow::Result<PoolStats>
     let pending = db.pending_douyin_follows().context("读取抖音关注池失败")?;
     if pending.is_empty() {
         tracing::trace!(
-            target: "hivecast_lib::douyin_follow",
+            target: "omnirec_lib::douyin_follow",
             "抖音关注池为空，跳过扫描"
         );
         return Ok(PoolStats::default());
@@ -334,7 +334,7 @@ pub async fn refresh_pool(db: &Db, app: &AppHandle) -> anyhow::Result<PoolStats>
         Ok(cookie) => cookie,
         Err(err) => {
             tracing::debug!(
-                target: "hivecast_lib::douyin_follow",
+                target: "omnirec_lib::douyin_follow",
                 pending = pending_total,
                 error = %err,
                 "抖音关注池有待转正关注，但登录态不可用，跳过扫描"
@@ -344,7 +344,7 @@ pub async fn refresh_pool(db: &Db, app: &AppHandle) -> anyhow::Result<PoolStats>
     };
     let _ = identity(&cookie).await?;
     tracing::debug!(
-        target: "hivecast_lib::douyin_follow",
+        target: "omnirec_lib::douyin_follow",
         pending = pending_total,
         "抖音关注池开始扫描待转正关注"
     );
@@ -362,7 +362,7 @@ pub async fn refresh_pool(db: &Db, app: &AppHandle) -> anyhow::Result<PoolStats>
     loop {
         if stats.pages >= MAX_POOL_PAGES {
             tracing::warn!(
-                target: "hivecast_lib::douyin_follow",
+                target: "omnirec_lib::douyin_follow",
                 pages = stats.pages,
                 "抖音关注池翻页达到安全上限，本轮提前结束"
             );
@@ -389,7 +389,7 @@ pub async fn refresh_pool(db: &Db, app: &AppHandle) -> anyhow::Result<PoolStats>
                     Ok(None) => {}
                     Err(err) => {
                         tracing::warn!(
-                            target: "hivecast_lib::douyin_follow",
+                            target: "omnirec_lib::douyin_follow",
                             uid = %item.uid,
                             error = %err,
                             "抖音关注转正失败，保留在关注池下一轮重试"
@@ -406,7 +406,7 @@ pub async fn refresh_pool(db: &Db, app: &AppHandle) -> anyhow::Result<PoolStats>
         };
         if !seen_cursors.insert(next.clone()) {
             tracing::warn!(
-                target: "hivecast_lib::douyin_follow",
+                target: "omnirec_lib::douyin_follow",
                 cursor = %next,
                 "抖音关注池检测到重复游标环路，中止本轮翻页"
             );
@@ -418,7 +418,7 @@ pub async fn refresh_pool(db: &Db, app: &AppHandle) -> anyhow::Result<PoolStats>
     }
 
     tracing::info!(
-        target: "hivecast_lib::douyin_follow",
+        target: "omnirec_lib::douyin_follow",
         pending = pending_total,
         pages = stats.pages,
         matched = stats.matched,
@@ -507,7 +507,7 @@ async fn promote(
     };
     let _ = app.emit(EVENT_ROOMS_CHANGED, ());
     tracing::info!(
-        target: "hivecast_lib::douyin_follow",
+        target: "omnirec_lib::douyin_follow",
         uid = %item.uid,
         room = %web_rid,
         room_id = %room_id,
@@ -547,12 +547,12 @@ pub async fn pool_loop(db: std::sync::Arc<Db>, app: AppHandle) {
     let mut consecutive_errors = 0u32;
     match interval {
         Some(delay) => tracing::info!(
-            target: "hivecast_lib::douyin_follow",
+            target: "omnirec_lib::douyin_follow",
             interval_sec = delay.as_secs(),
             "抖音关注池后台检查已启动"
         ),
         None => tracing::info!(
-            target: "hivecast_lib::douyin_follow",
+            target: "omnirec_lib::douyin_follow",
             "监控检测已关闭，抖音关注池暂停检查"
         ),
     }
@@ -564,7 +564,7 @@ pub async fn pool_loop(db: std::sync::Arc<Db>, app: AppHandle) {
                 match next {
                     Some(delay) => {
                         tracing::info!(
-                            target: "hivecast_lib::douyin_follow",
+                            target: "omnirec_lib::douyin_follow",
                             interval_sec = delay.as_secs(),
                             "抖音关注池检查间隔已更新"
                         );
@@ -572,7 +572,7 @@ pub async fn pool_loop(db: std::sync::Arc<Db>, app: AppHandle) {
                     }
                     None => {
                         tracing::info!(
-                            target: "hivecast_lib::douyin_follow",
+                            target: "omnirec_lib::douyin_follow",
                             "监控检测已关闭，抖音关注池暂停检查"
                         );
                         next_at = None;
@@ -596,7 +596,7 @@ pub async fn pool_loop(db: std::sync::Arc<Db>, app: AppHandle) {
                         consecutive_errors = consecutive_errors.saturating_add(1);
                         let backed_off = pool_error_backoff(delay, consecutive_errors);
                         tracing::warn!(
-                            target: "hivecast_lib::douyin_follow",
+                            target: "omnirec_lib::douyin_follow",
                             error = %err,
                             consecutive_errors,
                             next_retry_secs = backed_off.as_secs(),

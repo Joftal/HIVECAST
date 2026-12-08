@@ -1,4 +1,4 @@
-HIVECAST 0.1.0 independent pre-release review
+OmniRec 0.1.0 independent pre-release review
 Candidate 56f6b3382634a8d8f01f2501f6dffc07756ba7b6
 Date 2026-12-06 UTC+8. Private filesystem paths, stream URLs and raw UI trees omitted.
 
@@ -17,7 +17,7 @@ Code inventory: 102 registered commands = 102 Rust definitions = 102 frontend ca
 The 12 application event names match Rust senders and frontend listeners.
 
 [GitHub Actions, build only]
-Run: https://github.com/Joftal/HIVECAST/actions/runs/47561918641
+Run: https://github.com/Joftal/OmniRec/actions/runs/47561918641
 Validated SHA: 56f6b3382634a8d8f01f2501f6dffc07756ba7b6
 Windows job 145805008604: success
 Smoke test Windows app: smoke ok (installer + portable)
@@ -88,9 +88,9 @@ Invalid DATA path: Session 1, exit 1.
 Invalid CACHE path: Session 1, exit 1.
 Valid profile reopened in Session 1 and loaded both test rooms.
 Sentinels before/after repeat startups:
-  .hivecast-ass-audit EF360810016B400A53114CCC4DC12A9A7545F70DDC308CA1773C018227F9FE0A
-  .hivecast-burn-audit.ass 725B38E4C6C3E5EDADAFCE5A54F4FB1FEDF9E8901DFEAD458ACF2EAE6F05D1A4
-  .hivecast-copy-audit 39CAA730E0AC686B80B92140D1EA602BDA1EDF200C47D0674DD6F65DA59ED526
+  .omnirec-ass-audit EF360810016B400A53114CCC4DC12A9A7545F70DDC308CA1773C018227F9FE0A
+  .omnirec-burn-audit.ass 725B38E4C6C3E5EDADAFCE5A54F4FB1FEDF9E8901DFEAD458ACF2EAE6F05D1A4
+  .omnirec-copy-audit 39CAA730E0AC686B80B92140D1EA602BDA1EDF200C47D0674DD6F65DA59ED526
   04:08:06.898 退出前后台任务已收尾
   04:08:11.898 Windows 原生退出超时，结束已收尾的应用进程
 Second exit repeated the protected close and process termination.

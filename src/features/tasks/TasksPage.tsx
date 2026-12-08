@@ -1054,7 +1054,7 @@ function EventSearchDialog({
       const { save } = await import("@tauri-apps/plugin-dialog");
       const stamp = new Date().toISOString().slice(0, 10);
       const path = await save({
-        defaultPath: `hivecast-events-${stamp}.csv`,
+        defaultPath: `omnirec-events-${stamp}.csv`,
         filters: [{ name: "CSV", extensions: ["csv"] }],
       });
       if (typeof path !== "string" || !path || id !== seq.current) return;

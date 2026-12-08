@@ -3,7 +3,7 @@
 本目录归档了 8 张截图及[脱敏日志摘录](defect-log-excerpts.txt)。逐项结果见 [234 macOS 验收单](../../234-macOS手工全功能验收单.md)，双端发布结论见 [233 最终测试报告](../../233-候选版本全功能测试结果与缺陷.md)。原始日志与截图位于 Mac 测试机的临时 QA 根。
 
 ```text
-/private/var/folders/0g/ts3ggjj159s53c2mt4wfxfvm0000gn/T/opencode/hivecast-234/
+/private/var/folders/0g/ts3ggjj159s53c2mt4wfxfvm0000gn/T/opencode/omnirec-234/
 ├── build-phase.log
 ├── rust-tests.log
 ├── ignored-tests.log
@@ -17,7 +17,7 @@
 ```
 
 QA 根只使用公开测试房间和合成录像，未读取或修改默认档案。默认库
-`~/Library/Application Support/com.hivecast.desktop/hivecast.db` 在测试前后 SHA-256 均为
+`~/Library/Application Support/com.omnirec.desktop/omnirec.db` 在测试前后 SHA-256 均为
 `0a5b27aed491e2fa435fbac922f55ac5826ad25f8a0a333f4422dd59fe02c85f`。
 
 ## 1. 工具链与产物
@@ -28,8 +28,8 @@ QA 根只使用公开测试房间和合成录像，未读取或修改默认档�
 | 系统 | macOS 27.2.1（26B131），arm64，Apple A18 Pro，单屏 2408×1506 Retina（2×） |
 | Node / pnpm / Rust | v24.22.3 / 12.23.0 / rustc 1.100.0 |
 | FFmpeg / ffprobe | 9.0.2 / 9.0.2；未编译 libass |
-| app | `src-tauri/target/release/bundle/macos/HIVECAST.app`，36.52 MiB，Mach-O thin arm64，adhoc 签名 |
-| DMG | `HIVECAST_0.1.0_arm64.dmg`，16 MiB，SHA-256 `e62bf9e1fb9e9fe93306cac91b37bc5eaa9e07fc5c8ada6ff0fc655db87dfcac` |
+| app | `src-tauri/target/release/bundle/macos/OmniRec.app`，36.52 MiB，Mach-O thin arm64，adhoc 签名 |
+| DMG | `OmniRec_0.1.0_arm64.dmg`，16 MiB，SHA-256 `e62bf9e1fb9e9fe93306cac91b37bc5eaa9e07fc5c8ada6ff0fc655db87dfcac` |
 | DMG 校验 | `hdiutil verify` 通过；`codesign --verify --deep --strict` 通过；`spctl --assess` 为 rejected（adhoc，非 Developer ID） |
 
 清理后重构建：删除 `dist` 与约 17 GiB 的 `src-tauri/target`（含四个 crate 的旧 target），冻结安装后重新生成前端 8.8 MiB 产物并完成 Release 构建。`pnpm check:i18n` 通过（1207 键）；`pnpm check:docs` 因验收单引用的 233/09 文档和 README 索引缺失而失败，已在本轮补齐（见缺陷 D-06）。
@@ -38,8 +38,8 @@ QA 根只使用公开测试房间和合成录像，未读取或修改默认档�
 
 ```text
 cargo test --lib --locked                 630 passed, 0 failed, 40 ignored
-cargo test -p hivecast-ipc --locked        73 passed, 0 failed
-cargo test -p hivecast-installer-win       14 passed, 0 failed
+cargo test -p omnirec-ipc --locked        73 passed, 0 failed
+cargo test -p omnirec-installer-win       14 passed, 0 failed
 cargo fmt --check                          通过
 cargo clippy --all-targets -D warnings     通过（app / ipc-types / installer-win）
 node --test scripts/ci/release-regression.test.mjs  6 passed
@@ -68,16 +68,16 @@ node --test scripts/ci/release-regression.test.mjs  6 passed
 
 ## 4. 桌面与生命周期
 
-- 单实例：同数据根第二进程 0.98 s 内退出并输出 `HIVECAST is already running`；第一实例保持运行。
+- 单实例：同数据根第二进程 0.98 s 内退出并输出 `OmniRec is already running`；第一实例保持运行。
 - 不可访问数据根：日志先给出 `Cannot access … File exists`，随后 Tauri setup 触发 panic/SIGABRT，退出码 134；macOS 生成崩溃报告并在下次启动弹出“上次意外退出”对话框（缺陷 D-03）。
 - 关窗到托盘：原生关闭后窗口消失、进程 PID 18677 保留；重新激活恢复同一窗口。
-- 防休眠：开启后录制期间 `pmset -g assertions` 出现 `pid 18677(hivecast) … PreventUserIdleSystemSleep named: "HIVECAST is recording or watching"`；停录后释放。
+- 防休眠：开启后录制期间 `pmset -g assertions` 出现 `pid 18677(omnirec) … PreventUserIdleSystemSleep named: "OmniRec is recording or watching"`；停录后释放。
 - 回环服务：只监听 `127.0.0.1:<随机端口>`；错误令牌请求返回 404、空 body；离开观看并关闭槽位后无 `ffmpeg`、无 `cache/view` 目录。
 - 正常 Cmd+Q（仅回放、无录制）退出干净：回放会话注销、无 ffmpeg、无残留缓存目录。
 
 ## 5. 安装包
 
-- `hdiutil verify` 通过；挂载后可见 `HIVECAST.app`、`Applications -> /Applications`、`.background` 与 `.VolumeIcon.icns`。
+- `hdiutil verify` 通过；挂载后可见 `OmniRec.app`、`Applications -> /Applications`、`.background` 与 `.VolumeIcon.icns`。
 - 复制到隔离目录后独立启动成功，版本 0.1.0，实际执行 arm64。
 - 本机没有 rustup 与 x86_64 标准库，无法在本机构建 Universal 切片，也无法在 x86_64 真机运行；DIST-008 的 x86_64 分支按受阻记录。
 

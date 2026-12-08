@@ -128,7 +128,7 @@ impl BatchState {
 }
 
 /// 监控排期快照：命令层读取，详情抽屉轮询显示下次检查与退避。
-pub type MonitorStatusMap = Arc<Mutex<HashMap<String, hivecast_ipc::MonitorStatus>>>;
+pub type MonitorStatusMap = Arc<Mutex<HashMap<String, omnirec_ipc::MonitorStatus>>>;
 
 /// 间隔被调小后，旧排期不要继续拖几分钟。只在「变小」时重排：
 /// 调大间隔时让当前这一拍按旧节奏走完即可，下一拍自然按新间隔推进。
@@ -169,7 +169,7 @@ pub fn spawn(
         let mut settings = settings::load(&db);
         let mut settings_at = Instant::now();
         // 房间列表缓存：单独的 Option 而不是包在 tick 里，跨拍复用（B7）。
-        let mut rooms_cache: Option<(Instant, Vec<hivecast_ipc::RoomRecord>)> = None;
+        let mut rooms_cache: Option<(Instant, Vec<omnirec_ipc::RoomRecord>)> = None;
         // 每个平台各自的批量节奏：拍点只决定「什么时候发」，
         // 不替代每个房间的排期展示，也互不影响。
         let mut batches: HashMap<&'static str, BatchState> = HashMap::new();
@@ -214,7 +214,7 @@ pub fn spawn(
     });
 }
 
-pub fn room_ref(room: &hivecast_ipc::RoomRecord) -> RoomRef {
+pub fn room_ref(room: &omnirec_ipc::RoomRecord) -> RoomRef {
     RoomRef {
         platform: room.platform.clone(),
         room_key: room.room_key.clone(),
@@ -227,7 +227,7 @@ pub fn room_ref(room: &hivecast_ipc::RoomRecord) -> RoomRef {
 ///
 /// 缺 UID 的房间继续走单房间接口，不能因为「平台是 bilibili」就硬塞进批量，
 /// 否则批量请求里会出现空 UID，接口返回的内容也对不上。
-fn is_batchable(room: &hivecast_ipc::RoomRecord) -> bool {
+fn is_batchable(room: &omnirec_ipc::RoomRecord) -> bool {
     room.platform == "bilibili"
         && room
             .platform_uid
@@ -237,7 +237,7 @@ fn is_batchable(room: &hivecast_ipc::RoomRecord) -> bool {
 
 /// 这个房间这一拍该走哪个平台的批量状态；None 表示单房间检查。
 fn batchable_platform(
-    room: &hivecast_ipc::RoomRecord,
+    room: &omnirec_ipc::RoomRecord,
     douyu_ready: bool,
     douyin_ready: bool,
     huya_ready: bool,
@@ -308,7 +308,7 @@ fn snapshot_statuses(schedule: &HashMap<String, Schedule>, statuses: &MonitorSta
     for (id, entry) in schedule {
         guard.insert(
             id.clone(),
-            hivecast_ipc::MonitorStatus {
+            omnirec_ipc::MonitorStatus {
                 room_id: id.clone(),
                 next_check_in_secs: entry.next_at.saturating_duration_since(now).as_secs() as i64,
                 inflight: entry.inflight,
@@ -478,7 +478,7 @@ fn tick(
     recorder: &Arc<Recorder>,
     schedule: &mut HashMap<String, Schedule>,
     tx: &mpsc::UnboundedSender<(String, Outcome)>,
-    rooms_cache: &mut Option<(Instant, Vec<hivecast_ipc::RoomRecord>)>,
+    rooms_cache: &mut Option<(Instant, Vec<omnirec_ipc::RoomRecord>)>,
     batches: &mut HashMap<&'static str, BatchState>,
     base: i64,
 ) {
@@ -607,7 +607,7 @@ fn tick(
     let douyu_ready = douyu_batch_ready(crate::credential::is_ok("douyu"));
     let douyin_ready = douyin_batch_ready(crate::credential::is_ok("douyin"));
     let huya_ready = huya_batch_ready(crate::credential::is_ok("huya"));
-    let mut batch_rooms: HashMap<&'static str, Vec<hivecast_ipc::RoomRecord>> = HashMap::new();
+    let mut batch_rooms: HashMap<&'static str, Vec<omnirec_ipc::RoomRecord>> = HashMap::new();
 
     for room in rooms {
         // 手动暂停监控的房间完全不参与轮询；已有录制继续，直到用户停止或平台断流。
@@ -705,7 +705,7 @@ fn tick(
             continue;
         }
         tracing::debug!(
-            target: "hivecast_lib::monitor",
+            target: "omnirec_lib::monitor",
             platform,
             rooms = rooms.len(),
             interval_sec = base,
@@ -789,7 +789,7 @@ async fn run_batch_check(
     broker: Arc<StreamBroker>,
     recorder: Arc<Recorder>,
     platform: &'static str,
-    rooms: Vec<hivecast_ipc::RoomRecord>,
+    rooms: Vec<omnirec_ipc::RoomRecord>,
     tx: mpsc::UnboundedSender<(String, Outcome)>,
     completed: Arc<Mutex<HashSet<String>>>,
     not_before: Arc<Mutex<Option<Instant>>>,
@@ -823,7 +823,7 @@ async fn run_batch_check(
     // 第三项是「在播项复核失败数」，目前只有虎牙会产生；其余平台恒为 0。
     let mut partial_cooldown = None;
     let fetched: Result<
-        (Vec<hivecast_ipc::LiveStatus>, usize, usize),
+        (Vec<omnirec_ipc::LiveStatus>, usize, usize),
         crate::platform::PlatformError,
     > = if platform == "douyin" {
         crate::platform::douyin_batch::fetch_live_statuses(&keys)
@@ -862,7 +862,7 @@ async fn run_batch_check(
             let live = statuses.iter().filter(|status| status.is_live).count();
             let mut missing_rooms = Vec::new();
             let mut missing_keys = Vec::new();
-            let by_key: HashMap<String, hivecast_ipc::LiveStatus> = statuses
+            let by_key: HashMap<String, omnirec_ipc::LiveStatus> = statuses
                 .into_iter()
                 .map(|status| (status.uid.clone(), status))
                 .collect();
@@ -919,7 +919,7 @@ async fn run_batch_check(
                             note_batch_missing(&db, platform, &room, &missing_streaks)
                         };
                         tracing::debug!(
-                            target: "hivecast_lib::monitor",
+                            target: "omnirec_lib::monitor",
                             room = %room.host_name,
                             room_id = %room.id,
                             platform,
@@ -946,7 +946,7 @@ async fn run_batch_check(
             )
             .await;
             tracing::debug!(
-                target: "hivecast_lib::monitor",
+                target: "omnirec_lib::monitor",
                 platform,
                 authed,
                 rooms = total,
@@ -1038,7 +1038,7 @@ async fn fallback_single_checks(
     db: &Arc<Db>,
     broker: &Arc<StreamBroker>,
     recorder: &Arc<Recorder>,
-    rooms: &[hivecast_ipc::RoomRecord],
+    rooms: &[omnirec_ipc::RoomRecord],
     tx: &mpsc::UnboundedSender<(String, Outcome)>,
     completed: &Mutex<HashSet<String>>,
 ) {
@@ -1071,7 +1071,7 @@ fn should_clear_batch_follow(platform: &str, misses: u32, batch_follow: bool) ->
 fn note_batch_missing(
     db: &Db,
     platform: &str,
-    room: &hivecast_ipc::RoomRecord,
+    room: &omnirec_ipc::RoomRecord,
     streaks: &Mutex<HashMap<String, u32>>,
 ) -> u32 {
     let misses = {
@@ -1086,7 +1086,7 @@ fn note_batch_missing(
         match db.clear_batch_follow(&room.id) {
             Ok(()) => {
                 tracing::warn!(
-                    target: "hivecast_lib::monitor",
+                    target: "omnirec_lib::monitor",
                     platform,
                     room_id = %room.id,
                     room_key = %room.room_key,
@@ -1096,7 +1096,7 @@ fn note_batch_missing(
                 clear_batch_missing(streaks, &room.id);
             }
             Err(err) => tracing::warn!(
-                target: "hivecast_lib::monitor",
+                target: "omnirec_lib::monitor",
                 platform,
                 room_id = %room.id,
                 error = %err,
@@ -1112,7 +1112,7 @@ fn note_batch_missing(
 /// 三个条件缺一不可：确实来自关注导入、上一轮已经离线、整批没有不可解析项。
 /// 上一轮在播必须单房确认，避免批量漏项把正在录的直播误停。
 fn keep_douyin_offline(
-    room: &hivecast_ipc::RoomRecord,
+    room: &omnirec_ipc::RoomRecord,
     unresolved: usize,
     streaks: &Mutex<HashMap<String, u32>>,
 ) -> bool {
@@ -1134,7 +1134,7 @@ fn keep_douyin_offline(
 /// 不调用单房接口是这里的关键——关注页不返回就是离线或已取关，
 /// 用户要的是「按配置间隔知道状态」，不是每 30 秒再打两个请求确认离线。
 /// started_at 必须清空，否则 apply_room_info 会沿用上一场的时间。
-fn offline_room_info(room: &hivecast_ipc::RoomRecord) -> crate::platform::RoomInfo {
+fn offline_room_info(room: &omnirec_ipc::RoomRecord) -> crate::platform::RoomInfo {
     crate::platform::RoomInfo {
         host_name: room.host_name.clone(),
         room_name: room.title.clone(),
@@ -1159,8 +1159,8 @@ fn offline_room_info(room: &hivecast_ipc::RoomRecord) -> crate::platform::RoomIn
 /// 批量状态里的 live_time 是 Unix 秒；优先用平台真实开播时间，缺失时才沿用
 /// 本地上一轮的值。这样快速下播重开能识别成新一场，不会沿用旧开播时间。
 fn batch_room_info(
-    status: &hivecast_ipc::LiveStatus,
-    room: &hivecast_ipc::RoomRecord,
+    status: &omnirec_ipc::LiveStatus,
+    room: &omnirec_ipc::RoomRecord,
     platform: &str,
 ) -> crate::platform::RoomInfo {
     let text = |value: &str, fallback: &str| {
@@ -1214,7 +1214,7 @@ async fn run_check(
     db: &Db,
     broker: &StreamBroker,
     recorder: &Arc<Recorder>,
-    room: &hivecast_ipc::RoomRecord,
+    room: &omnirec_ipc::RoomRecord,
 ) -> Outcome {
     check_room(app, db, broker, recorder, room).await
 }
@@ -1228,7 +1228,7 @@ pub(crate) fn should_stop_for_offline(confirmed: bool, flowing: bool) -> bool {
 }
 
 /// 单房间自动录制规则：标题包含/排除关键词。
-pub(crate) fn auto_record_allowed(room: &hivecast_ipc::RoomRecord, room_name: &str) -> bool {
+pub(crate) fn auto_record_allowed(room: &omnirec_ipc::RoomRecord, room_name: &str) -> bool {
     let title = room_name.to_lowercase();
     let keywords = |value: &str| {
         value
@@ -1277,7 +1277,7 @@ async fn check_room(
     db: &Db,
     broker: &StreamBroker,
     recorder: &Arc<Recorder>,
-    room: &hivecast_ipc::RoomRecord,
+    room: &omnirec_ipc::RoomRecord,
 ) -> Outcome {
     let reference = room_ref(room);
     match broker.room_info_fresh(&reference).await {
@@ -1306,7 +1306,7 @@ async fn check_room_info(
     db: &Db,
     broker: &StreamBroker,
     recorder: &Arc<Recorder>,
-    room: &hivecast_ipc::RoomRecord,
+    room: &omnirec_ipc::RoomRecord,
     info: Arc<crate::platform::RoomInfo>,
 ) -> Outcome {
     let (outcome, action) = apply_room_info(app, db, recorder, room, info).await;
@@ -1325,7 +1325,7 @@ async fn check_room_info_deferred(
     db: &Db,
     broker: &Arc<StreamBroker>,
     recorder: &Arc<Recorder>,
-    room: &hivecast_ipc::RoomRecord,
+    room: &omnirec_ipc::RoomRecord,
     info: Arc<crate::platform::RoomInfo>,
 ) -> Outcome {
     let (outcome, action) = apply_room_info(app, db, recorder, room, info).await;
@@ -1346,7 +1346,7 @@ async fn check_room_info_deferred(
 /// 除了标题/主播/封面/开播状态这些用户可见字段，平台 UID 变化也要写：
 /// 缺 UID 的房间进不了 B 站批量状态接口，如果只在 `touch_room_throttled`
 /// 里更新在线人数，UID 永远补不上。
-fn needs_room_write(room: &hivecast_ipc::RoomRecord, info: &RoomInfo) -> bool {
+fn needs_room_write(room: &omnirec_ipc::RoomRecord, info: &RoomInfo) -> bool {
     info.is_live != room.is_live
         || (!info.room_name.is_empty() && info.room_name != room.title)
         || (!info.host_name.is_empty() && info.host_name != room.host_name)
@@ -1367,7 +1367,7 @@ async fn apply_room_info(
     app: &AppHandle,
     db: &Db,
     recorder: &Arc<Recorder>,
-    room: &hivecast_ipc::RoomRecord,
+    room: &omnirec_ipc::RoomRecord,
     info: Arc<crate::platform::RoomInfo>,
 ) -> (Outcome, Option<RoomAction>) {
     // 批量/单查从快照到真正落库之间用户可能已经移除房间：软删行不再写状态，
@@ -1471,7 +1471,7 @@ async fn run_room_action(
     app: &AppHandle,
     broker: &StreamBroker,
     recorder: &Arc<Recorder>,
-    room: &hivecast_ipc::RoomRecord,
+    room: &omnirec_ipc::RoomRecord,
     action: RoomAction,
 ) {
     match action {
@@ -1527,7 +1527,7 @@ async fn check_room_error(
     app: &AppHandle,
     db: &Db,
     recorder: &Arc<Recorder>,
-    room: &hivecast_ipc::RoomRecord,
+    room: &omnirec_ipc::RoomRecord,
     err: PlatformError,
 ) -> Outcome {
     let _ = db.touch_room(&room.id);
@@ -1566,8 +1566,8 @@ async fn check_room_error(
 mod tests {
     use super::*;
 
-    fn batch_room() -> hivecast_ipc::RoomRecord {
-        hivecast_ipc::RoomRecord {
+    fn batch_room() -> omnirec_ipc::RoomRecord {
+        omnirec_ipc::RoomRecord {
             id: "room-1".into(),
             platform: "bilibili".into(),
             room_key: "old-key".into(),
@@ -1797,7 +1797,7 @@ mod tests {
     }
 
     fn room_info_for(
-        room: &hivecast_ipc::RoomRecord,
+        room: &omnirec_ipc::RoomRecord,
         uid: Option<&str>,
     ) -> crate::platform::RoomInfo {
         crate::platform::RoomInfo {
@@ -1842,7 +1842,7 @@ mod tests {
     #[test]
     fn batch_status_keeps_local_fallbacks_and_only_reuses_a_known_start_time() {
         let room = batch_room();
-        let status = hivecast_ipc::LiveStatus {
+        let status = omnirec_ipc::LiveStatus {
             uid: "42".into(),
             room_id: Some("7734200".into()),
             short_id: Some("6".into()),
@@ -1869,7 +1869,7 @@ mod tests {
             "批量状态带回新的开播时间时必须覆盖本地旧值"
         );
 
-        let no_time = hivecast_ipc::LiveStatus {
+        let no_time = omnirec_ipc::LiveStatus {
             started_at: None,
             ..status.clone()
         };
@@ -1880,12 +1880,12 @@ mod tests {
             "批量没有给出开播时间时沿用本地上一轮"
         );
 
-        let offline_room = hivecast_ipc::RoomRecord {
+        let offline_room = omnirec_ipc::RoomRecord {
             is_live: false,
             started_at: None,
             ..batch_room()
         };
-        let offline = hivecast_ipc::LiveStatus {
+        let offline = omnirec_ipc::LiveStatus {
             is_live: false,
             online: None,
             cover_url: None,
@@ -1904,7 +1904,7 @@ mod tests {
         room.platform = "douyu".into();
         room.room_key = "9999".into();
         room.platform_uid = None;
-        let status = hivecast_ipc::LiveStatus {
+        let status = omnirec_ipc::LiveStatus {
             uid: "9999".into(),
             room_id: Some("9999".into()),
             short_id: None,

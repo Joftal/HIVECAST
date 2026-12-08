@@ -302,7 +302,7 @@ mod tests {
     use std::fs::File;
     use std::path::Path;
 
-    const FIXTURE_DIR: &str = "HIVECAST_HANGING_PROBE_FIXTURE_DIR";
+    const FIXTURE_DIR: &str = "OMNIREC_HANGING_PROBE_FIXTURE_DIR";
 
     #[test]
     fn child_holds_file_until_exit() {
@@ -367,7 +367,7 @@ mod tests {
         assert_reaped(dir.path());
     }
 
-    const ECHO_FIXTURE: &str = "HIVECAST_MEDIA_PROBE_ECHO";
+    const ECHO_FIXTURE: &str = "OMNIREC_MEDIA_PROBE_ECHO";
 
     #[test]
     fn child_writes_stdout_and_stderr() {

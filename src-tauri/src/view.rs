@@ -11,7 +11,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hivecast_ipc::{RoomRecord, ViewSlotInfo};
+use omnirec_ipc::{RoomRecord, ViewSlotInfo};
 use tauri::{AppHandle, Emitter};
 use tokio::process::Child;
 
@@ -149,7 +149,7 @@ impl Slot {
 /// 一条管道走完之后的结果，决定监督循环的下一步。
 /// 槽位放弃重连时播报一次：前端据此弹系统通知（观看失败）。
 fn notify_failure(app: &AppHandle, room: &RoomRecord, detail: &str) {
-    let notice = hivecast_ipc::AppNotice {
+    let notice = omnirec_ipc::AppNotice {
         kind: "view_failed".into(),
         room_id: room.id.clone(),
         host_name: room.host_name.clone(),

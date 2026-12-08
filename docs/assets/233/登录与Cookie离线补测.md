@@ -6,9 +6,9 @@
 
 干净的隔离源码副本执行 `git fetch origin` 和 `git pull --ff-only origin main` 后，HEAD 与 origin/main 同为 `f31062e74d0693f7ac7565cd5c8c10a26d4201d8`。它与候选 `995842c3d7fce3f04b4aa5f855438ac46cfc7b19` 的差异仅为文档。使用项目指定的 Rust 1.100.0 编译库测试程序，SHA-256 为 `4baf9f1f533ed74684dd3e2ee8d318bdae44c385a8533ca6cb755749b447e575`。源码副本在执行后仍干净。
 
-构建使用 `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --no-run` 并以 `--target-dir` 指定已有编译缓存。对生成的测试程序分别传入下列测试名或模块前缀，并设置 `--test-threads=1`。临时目录和 HIVECAST 的数据、缓存、日志、媒体、WebView 路径均指向单独的本次目录。两个请求错误脱敏测试使用本机回环地址，在线用例遵循默认忽略设置。桌面界面和真实账号不在本次离线范围内。
+构建使用 `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --no-run` 并以 `--target-dir` 指定已有编译缓存。对生成的测试程序分别传入下列测试名或模块前缀，并设置 `--test-threads=1`。临时目录和 OmniRec 的数据、缓存、日志、媒体、WebView 路径均指向单独的本次目录。两个请求错误脱敏测试使用本机回环地址，在线用例遵循默认忽略设置。桌面界面和真实账号不在本次离线范围内。
 
-本次隔离目录为 `%TEMP%\hivecast-win-login-offline-9otq7jvd`。收尾时自动审批拒绝递归删除临时夹具，返回 `blocked by policy`。复查目录共 24 个文件（1,097,012 字节），含 6 个合成数据库、9 个测试密钥文件、8 份运行日志和 1 份结果清单。
+本次隔离目录为 `%TEMP%\omnirec-win-login-offline-9otq7jvd`。收尾时自动审批拒绝递归删除临时夹具，返回 `blocked by policy`。复查目录共 24 个文件（1,097,012 字节），含 6 个合成数据库、9 个测试密钥文件、8 份运行日志和 1 份结果清单。
 
 ## 已运行的分支
 

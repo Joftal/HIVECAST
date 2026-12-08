@@ -49,10 +49,10 @@ test result: ok. 73 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 GATE gen_bindings rc1=0 diff_rc2=0
 === TAURI BUILD APP ===
-       Built application at: <TMPDIR>/hivecast-243-src.V8hPek/checkout/src-tauri/target/release/hivecast
+       Built application at: <TMPDIR>/omnirec-243-src.V8hPek/checkout/src-tauri/target/release/omnirec
 GATE tauri_build rc=0
-HC_EXE=<TMPDIR>/hivecast-243-src.V8hPek/checkout/src-tauri/target/release/bundle/macos/HIVECAST.app/Contents/MacOS/hivecast
-cbaee8a0afba7d4f1782cfe1d5f1afff34977f67c94ecd435b5dd340591b748d  <TMPDIR>/hivecast-243-src.V8hPek/checkout/src-tauri/target/release/bundle/macos/HIVECAST.app/Contents/MacOS/hivecast
+HC_EXE=<TMPDIR>/omnirec-243-src.V8hPek/checkout/src-tauri/target/release/bundle/macos/OmniRec.app/Contents/MacOS/omnirec
+cbaee8a0afba7d4f1782cfe1d5f1afff34977f67c94ecd435b5dd340591b748d  <TMPDIR>/omnirec-243-src.V8hPek/checkout/src-tauri/target/release/bundle/macos/OmniRec.app/Contents/MacOS/omnirec
 GATE app_sha256 rc=0
 arm64
 GATE lipo rc=0
@@ -127,10 +127,10 @@ test result: ok. 73 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 GATE gen_bindings rc1=0 diff_rc2=0
 === TAURI BUILD APP ===
-       Built application at: <TMPDIR>/hivecast-243-src.32flmZ/checkout/src-tauri/target/release/hivecast
+       Built application at: <TMPDIR>/omnirec-243-src.32flmZ/checkout/src-tauri/target/release/omnirec
 GATE tauri_build rc=0
-HC_EXE=<TMPDIR>/hivecast-243-src.32flmZ/checkout/src-tauri/target/release/bundle/macos/HIVECAST.app/Contents/MacOS/hivecast
-a617defe3af82f60d3c5c59827977a06c5c4aedd87a885545f8cb7003cc39bba  <TMPDIR>/hivecast-243-src.32flmZ/checkout/src-tauri/target/release/bundle/macos/HIVECAST.app/Contents/MacOS/hivecast
+HC_EXE=<TMPDIR>/omnirec-243-src.32flmZ/checkout/src-tauri/target/release/bundle/macos/OmniRec.app/Contents/MacOS/omnirec
+a617defe3af82f60d3c5c59827977a06c5c4aedd87a885545f8cb7003cc39bba  <TMPDIR>/omnirec-243-src.32flmZ/checkout/src-tauri/target/release/bundle/macos/OmniRec.app/Contents/MacOS/omnirec
 GATE app_sha256 rc=0
 arm64
 GATE lipo rc=0
@@ -206,10 +206,10 @@ test result: ok. 73 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 GATE gen_bindings rc1=0 diff_rc2=0
 === TAURI BUILD APP ===
-       Built application at: <TMPDIR>/hivecast-243-src.zfiHAH/checkout/src-tauri/target/release/hivecast
+       Built application at: <TMPDIR>/omnirec-243-src.zfiHAH/checkout/src-tauri/target/release/omnirec
 GATE tauri_build rc=0
-HC_EXE=<TMPDIR>/hivecast-243-src.zfiHAH/checkout/src-tauri/target/release/bundle/macos/HIVECAST.app/Contents/MacOS/hivecast
-a6279747cc0ea5cb78d732c0f1501ad0f0b048764c8d67b0ed61318692a4da99  <TMPDIR>/hivecast-243-src.zfiHAH/checkout/src-tauri/target/release/bundle/macos/HIVECAST.app/Contents/MacOS/hivecast
+HC_EXE=<TMPDIR>/omnirec-243-src.zfiHAH/checkout/src-tauri/target/release/bundle/macos/OmniRec.app/Contents/MacOS/omnirec
+a6279747cc0ea5cb78d732c0f1501ad0f0b048764c8d67b0ed61318692a4da99  <TMPDIR>/omnirec-243-src.zfiHAH/checkout/src-tauri/target/release/bundle/macos/OmniRec.app/Contents/MacOS/omnirec
 GATE app_sha256 rc=0
 arm64
 GATE lipo rc=0
@@ -230,10 +230,10 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 717 filtered out; fi
 GATE exfat rc=0
 EXFAT detach rc=0
 === BATCH 3 DMG BUILD & VERIFY ===
-dmg: <TMPDIR>/hivecast-243-src.zfiHAH/checkout/src-tauri/target/release/bundle/dmg/HIVECAST_0.1.0_arm64.dmg
+dmg: <TMPDIR>/omnirec-243-src.zfiHAH/checkout/src-tauri/target/release/bundle/dmg/OmniRec_0.1.0_arm64.dmg
 size: 17M
 GATE build_dmg rc=0
-d213c301a9ff44e07ecf4f36dae543d4ffe8a963d5c1265f64f7a7c8de637961  src-tauri/target/release/bundle/dmg/HIVECAST_0.1.0_arm64.dmg
+d213c301a9ff44e07ecf4f36dae543d4ffe8a963d5c1265f64f7a7c8de637961  src-tauri/target/release/bundle/dmg/OmniRec_0.1.0_arm64.dmg
 GATE dmg_verify rc=0
 DMG_MOUNTS_CLEAN=OK
 === WORKTREE GIT STATUS ===

@@ -38,7 +38,7 @@
   .menu, .menu[data-state="closed"] { transform: none; transition: opacity var(--duration-instant) linear; }
 }
 
-/* ---- HIVECAST adaptations: exact-width fields, bare toolbar triggers, dark in-video menus ---- */
+/* ---- OmniRec adaptations: exact-width fields, bare toolbar triggers, dark in-video menus ---- */
 .itemLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hint { margin-left: auto; flex: none; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 
@@ -62,12 +62,12 @@
 .trigger[data-variant="bare"][data-active] { color: var(--accent-strong); }
 .trigger[data-variant="bare"][data-active] .chevron { color: currentColor; }
 
-/* HIVECAST: 行尾「⋯」图标触发器；label/chevron 不渲染，命中区 28×28。 */
+/* OmniRec: 行尾「⋯」图标触发器；label/chevron 不渲染，命中区 28×28。 */
 .trigger[data-icon-only] { width: var(--control-height-sm); min-height: var(--control-height-sm); padding: 0; gap: 0; justify-content: center; }
 .trigger[data-icon-only] .triggerIcon { color: currentColor; }
 .trigger[data-variant="bare"][data-icon-only] { width: 28px; min-height: 28px; padding: 0; }
 
-/* HIVECAST: 筛选行里和 PageChip 并排的下拉芯片。 */
+/* OmniRec: 筛选行里和 PageChip 并排的下拉芯片。 */
 .trigger[data-variant="chip"] {
   min-height: 30px;
   padding: 0 10px;
@@ -101,7 +101,7 @@
 .trigger[data-variant="dark"][data-state="open"] { border-color: transparent; background: rgba(255, 255, 255, .15); color: #fff; box-shadow: none; }
 .trigger[data-variant="dark"] .chevron { width: 9px; height: 9px; color: currentColor; }
 
-/* HIVECAST: B 站式视频内触发器，弹出菜单固定深色。 */
+/* OmniRec: B 站式视频内触发器，弹出菜单固定深色。 */
 .trigger[data-variant="video"] {
   justify-content: center;
   width: 108px;
@@ -134,7 +134,7 @@
 .menu[data-variant="dark"] .highlight { background: rgba(255, 255, 255, .1); }
 .menu[data-variant="dark"] .separator { background: rgba(255, 255, 255, .1); }
 
-/* HIVECAST: 视频内画质菜单始终使用深色玻璃，避免浅色主题下白色面板压过画面。 */
+/* OmniRec: 视频内画质菜单始终使用深色玻璃，避免浅色主题下白色面板压过画面。 */
 .menu[data-variant="video"] {
   --c-accent-text: color-mix(in oklab, var(--c-accent) 55%, #fff);
   width: min(15rem, var(--radix-dropdown-menu-content-available-width));

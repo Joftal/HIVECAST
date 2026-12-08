@@ -54,7 +54,7 @@ index 6a890f0..fd87ef4 100644
 +        std::fs::create_dir_all(&media).unwrap();
 +        let url = std::env::var("D09_FEED").unwrap();
 +        assert!(url.starts_with("http://127.0.0.1:"));
-+        let conn = Db::open(&data.join("hivecast.db")).unwrap();
++        let conn = Db::open(&data.join("omnirec.db")).unwrap();
 +        for (key, value) in [
 +            ("record.danmaku", "false"), ("monitor.interval_sec", "0"),
 +            ("post.mode", "source"), ("media.root", media.to_str().unwrap()),

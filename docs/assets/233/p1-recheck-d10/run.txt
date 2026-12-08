@@ -3,7 +3,7 @@ started=2026-12-05T13:33:10.9430370+08:00
 candidate=995842c3d7fce3f04b4aa5f855438ac46cfc7b19
 test_exe_sha256=4baf9f1f533ed74684dd3e2ee8d318bdae44c385a8533ca6cb755749b447e575
 
-> hivecast_lib-4a7157d177b36a99.exe broker::tests:: --test-threads=1
+> omnirec_lib-4a7157d177b36a99.exe broker::tests:: --test-threads=1
 
 running 7 tests
 test broker::tests::backoff_grows_and_caps ... ok
@@ -18,7 +18,7 @@ test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 662 filtered out; fi
 
 exit=0
 
-> hivecast_lib-4a7157d177b36a99.exe recorder::tests::stream_choice_prefers_quality_then_codec_then_format --test-threads=1 --exact
+> omnirec_lib-4a7157d177b36a99.exe recorder::tests::stream_choice_prefers_quality_then_codec_then_format --test-threads=1 --exact
 
 running 1 test
 test recorder::tests::stream_choice_prefers_quality_then_codec_then_format ... ok
@@ -27,7 +27,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 668 filtered out; fi
 
 exit=0
 
-> hivecast_lib-4a7157d177b36a99.exe recorder::tests::quality_upgrade_uses_platform_order --test-threads=1 --exact
+> omnirec_lib-4a7157d177b36a99.exe recorder::tests::quality_upgrade_uses_platform_order --test-threads=1 --exact
 
 running 1 test
 test recorder::tests::quality_upgrade_uses_platform_order ... ok

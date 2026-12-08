@@ -1,6 +1,6 @@
 # ERICPC Windows 发行包直播实测
 
-候选为 `995842c3d7fce3f04b4aa5f855438ac46cfc7b19`。2026-12-05 在用户授权的 Windows 主机 ERICPC 交互桌面 Session 1，以一次性计划任务启动隔离的发行包。五个应用目录均独立，WebView2 亦使用专属档案。共享验证副本已同步 origin/main，HEAD 与远端跟踪引用相同且无工作区变更。发行包程序 SHA-256 为 `321B15EF31FBEAC9AFC0389DD02F16F8D9E601800824E6A22E640CE375895C4A`。所有操作在独立 HIVECAST 窗口执行，凭据表初始为空。
+候选为 `995842c3d7fce3f04b4aa5f855438ac46cfc7b19`。2026-12-05 在用户授权的 Windows 主机 ERICPC 交互桌面 Session 1，以一次性计划任务启动隔离的发行包。五个应用目录均独立，WebView2 亦使用专属档案。共享验证副本已同步 origin/main，HEAD 与远端跟踪引用相同且无工作区变更。发行包程序 SHA-256 为 `321B15EF31FBEAC9AFC0389DD02F16F8D9E601800824E6A22E640CE375895C4A`。所有操作在独立 OmniRec 窗口执行，凭据表初始为空。
 
 ## 正式入口与真流
 

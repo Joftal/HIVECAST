@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
 
-use hivecast_ipc::{AppNotice, QualitySegment, RecordSession, RecordingInfo, RoomRecord, RoomView};
+use omnirec_ipc::{AppNotice, QualitySegment, RecordSession, RecordingInfo, RoomRecord, RoomView};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::process::Child;
@@ -83,7 +83,7 @@ struct SplitPolicy {
 }
 
 impl SplitPolicy {
-    fn from_settings(settings: &hivecast_ipc::Settings) -> Self {
+    fn from_settings(settings: &omnirec_ipc::Settings) -> Self {
         let max_duration = (settings.split_max_duration_sec > 0)
             .then(|| Duration::from_secs(u64::from(settings.split_max_duration_sec)));
         let max_size = (settings.split_max_size_mb > 0)
@@ -116,7 +116,7 @@ struct StreamPrefs {
 }
 
 impl StreamPrefs {
-    fn from_settings(settings: &hivecast_ipc::Settings, qn: u32) -> Self {
+    fn from_settings(settings: &omnirec_ipc::Settings, qn: u32) -> Self {
         let codec = match settings.record_codec.as_str() {
             "h264" => Some(Codec::H264),
             "h265" => Some(Codec::H265),
@@ -5943,7 +5943,7 @@ mod tests {
     #[test]
     fn quality_upgrade_uses_platform_order() {
         use crate::platform::StreamPlan;
-        use hivecast_ipc::QualityInfo;
+        use omnirec_ipc::QualityInfo;
         let quality = |qn: u32| QualityInfo {
             qn,
             label: qn.to_string(),
@@ -6159,7 +6159,7 @@ mod tests {
             qn: 10000,
         };
         // 用临时目录而不是 /tmp：Windows 上 /tmp 会被解析成当前盘根目录。
-        let root = std::env::temp_dir().join("hivecast-path");
+        let root = std::env::temp_dir().join("omnirec-path");
         let naming = Naming::default();
         let path = session_path(&root, &parts, 1_760_000_000, "flv", &naming);
         let rel = path.strip_prefix(&root).expect("必须落在媒体根下");
@@ -6586,7 +6586,7 @@ mod tests {
 
     #[test]
     fn split_manifest_round_trips_and_can_be_completed() {
-        let dir = std::env::temp_dir().join(format!("hivecast-manifest-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-manifest-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("临时目录");
         let file = dir.join("2026-01-01.split.json");
         let manifest = SplitManifest {
@@ -6651,7 +6651,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_finishes_split_manifest_without_overwriting_the_first_clip() {
-        let dir = std::env::temp_dir().join(format!("hivecast-recover-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-recover-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("临时目录");
         let source = dir.join("live.mp4");
         let db = Db::open(Path::new(":memory:")).expect("内存库");
@@ -6742,7 +6742,7 @@ mod tests {
 
         // 四个假分片：前两个属于首片段，后两个属于第二段。
         for (index, size) in [(0, 100usize), (1, 110), (2, 120), (3, 130)] {
-            let part = dir.join(format!("live.part{index:04}.hivecast-ts"));
+            let part = dir.join(format!("live.part{index:04}.omnirec-ts"));
             std::fs::write(part, vec![7u8; size]).expect("写分片");
         }
         let file = manifest_path(&source);
@@ -6814,7 +6814,7 @@ mod tests {
         let second = db.get_session("s2").expect("查库").expect("第二段");
         assert_eq!(second.file_size, 250);
         assert_eq!(db.media_group_items("s1").expect("整组").len(), 2);
-        assert!(!dir.join("live.part0000.hivecast-ts").exists());
+        assert!(!dir.join("live.part0000.omnirec-ts").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6911,7 +6911,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_reuses_a_finished_clip_when_its_parts_are_already_gone() {
-        let dir = std::env::temp_dir().join(format!("hivecast-recover2-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-recover2-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("临时目录");
         let source = dir.join("live.mp4");
         let db = Db::open(Path::new(":memory:")).expect("内存库");
@@ -6920,7 +6920,7 @@ mod tests {
         std::fs::write(&source, vec![8u8; 210]).expect("首段成品");
         for (index, size) in [(2, 120usize), (3, 130)] {
             std::fs::write(
-                dir.join(format!("live.part{index:04}.hivecast-ts")),
+                dir.join(format!("live.part{index:04}.omnirec-ts")),
                 vec![7u8; size],
             )
             .expect("写分片");
@@ -6989,13 +6989,13 @@ mod tests {
             .ends_with("live.mp4"));
         let second = db.get_session("s2").expect("查库").expect("第二段");
         assert_eq!(second.file_size, 250);
-        assert!(!dir.join("live.part0002.hivecast-ts").exists());
+        assert!(!dir.join("live.part0002.omnirec-ts").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn recovery_prefers_a_complete_clip_even_when_parts_remain() {
-        let dir = std::env::temp_dir().join(format!("hivecast-recover4-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-recover4-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("临时目录");
         let source = dir.join("live.mp4");
         let second = dir.join("live.clip01.mp4");
@@ -7006,7 +7006,7 @@ mod tests {
         std::fs::write(&second, vec![9u8; 250]).expect("第二段成品");
         for (index, size) in [(0, 50usize), (1, 60), (2, 70), (3, 80)] {
             std::fs::write(
-                dir.join(format!("live.part{index:04}.hivecast-ts")),
+                dir.join(format!("live.part{index:04}.omnirec-ts")),
                 vec![7u8; size],
             )
             .expect("写分片");
@@ -7076,8 +7076,7 @@ mod tests {
         );
         for index in 0..4 {
             assert!(
-                !dir.join(format!("live.part{index:04}.hivecast-ts"))
-                    .exists(),
+                !dir.join(format!("live.part{index:04}.omnirec-ts")).exists(),
                 "成品已完整，分片应清理"
             );
         }
@@ -7087,7 +7086,7 @@ mod tests {
 
     #[tokio::test]
     async fn orphan_recovery_reuses_a_complete_file_without_remerging() {
-        let dir = std::env::temp_dir().join(format!("hivecast-recover5-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-recover5-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("临时目录");
         let source = dir.join("live.mp4");
         let db = Db::open(Path::new(":memory:")).expect("内存库");
@@ -7096,7 +7095,7 @@ mod tests {
         std::fs::write(&source, vec![8u8; 210]).expect("成品");
         for (index, size) in [(0, 50usize), (1, 60)] {
             std::fs::write(
-                dir.join(format!("live.part{index:04}.hivecast-ts")),
+                dir.join(format!("live.part{index:04}.omnirec-ts")),
                 vec![7u8; size],
             )
             .expect("写分片");
@@ -7121,7 +7120,7 @@ mod tests {
         .unwrap();
         assert_eq!(recover_parts(&db, &HashSet::new()).await, (0, 0));
         assert!(db.split_manifest_for(id).unwrap().is_some());
-        assert!(dir.join("live.part0000.hivecast-ts").exists());
+        assert!(dir.join("live.part0000.omnirec-ts").exists());
         assert_eq!(crate::retention::enforce_from_settings(&db).deleted, 0);
         db.exec_batch_for_test("DROP TRIGGER refuse_recovery_copy;")
             .unwrap();
@@ -7131,8 +7130,8 @@ mod tests {
         let row = db.get_session(id).expect("查库").expect("会话");
         assert_eq!(row.file_size, 210);
         assert_eq!(row.status, "aborted");
-        assert!(!dir.join("live.part0000.hivecast-ts").exists());
-        assert!(!dir.join("live.part0001.hivecast-ts").exists());
+        assert!(!dir.join("live.part0000.omnirec-ts").exists());
+        assert!(!dir.join("live.part0001.omnirec-ts").exists());
         assert!(db.split_manifest_for(id).unwrap().is_none());
         assert_eq!(db.recovery_copies(id).unwrap().len(), 2);
 
@@ -7154,7 +7153,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_continues_past_a_missing_early_clip() {
-        let dir = std::env::temp_dir().join(format!("hivecast-recover3-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-recover3-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("临时目录");
         let source = dir.join("live.mp4");
         let db = Db::open(Path::new(":memory:")).expect("内存库");
@@ -7162,7 +7161,7 @@ mod tests {
         // 第一段的分片和成品都没了（例如用户手工清过），后两段仍完好。
         for (index, size) in [(2, 120usize), (3, 130), (4, 140), (5, 150)] {
             std::fs::write(
-                dir.join(format!("live.part{index:04}.hivecast-ts")),
+                dir.join(format!("live.part{index:04}.omnirec-ts")),
                 vec![7u8; size],
             )
             .expect("写分片");
@@ -7239,8 +7238,8 @@ mod tests {
         assert!(!read_manifest(&file).expect("读清单").completed);
         assert!(db.get_session("s2").expect("查库").is_some());
         assert!(db.get_session("s3").expect("查库").is_some());
-        assert!(!dir.join("live.part0002.hivecast-ts").exists());
-        assert!(!dir.join("live.part0004.hivecast-ts").exists());
+        assert!(!dir.join("live.part0002.omnirec-ts").exists());
+        assert!(!dir.join("live.part0004.omnirec-ts").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7248,8 +7247,7 @@ mod tests {
     #[ignore = "需要本机 ffmpeg"]
     async fn split_ranges_cut_real_ffmpeg_parts() {
         use std::time::{Duration, UNIX_EPOCH};
-        let dir =
-            std::env::temp_dir().join(format!("hivecast-split-real-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-split-real-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("临时目录");
         let source = dir.join("live.mp4");
         let status = tokio::process::Command::new(crate::ffmpeg::binary())
@@ -7335,10 +7333,7 @@ mod tests {
         use std::thread;
 
         let manifest = std::env::temp_dir()
-            .join(format!(
-                "hivecast-test-finalize-race-{}",
-                std::process::id()
-            ))
+            .join(format!("omnirec-test-finalize-race-{}", std::process::id()))
             .to_string_lossy()
             .into_owned();
         let start = Arc::new(Barrier::new(3));
@@ -7374,7 +7369,7 @@ mod tests {
     fn finalize_retry_file_lock_is_exclusive_across_handles() {
         let manifest = std::env::temp_dir()
             .join(format!(
-                "hivecast-test-finalize-file-lock-{}",
+                "omnirec-test-finalize-file-lock-{}",
                 std::process::id()
             ))
             .to_string_lossy()
@@ -7395,10 +7390,7 @@ mod tests {
     #[test]
     fn finalize_retry_lock_is_per_manifest_and_released_on_drop() {
         let manifest = std::env::temp_dir()
-            .join(format!(
-                "hivecast-test-finalize-lock-{}",
-                std::process::id()
-            ))
+            .join(format!("omnirec-test-finalize-lock-{}", std::process::id()))
             .to_string_lossy()
             .into_owned();
         let first = acquire_finalize_retry(&manifest).expect("第一份锁应成功");
@@ -7484,7 +7476,7 @@ mod tests {
     #[test]
     fn auto_export_ass_handles_multiple_clips_and_keeps_existing() {
         let dir =
-            std::env::temp_dir().join(format!("hivecast-auto-ass-multi-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("omnirec-auto-ass-multi-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let first = dir.join("clip0.jsonl");
         let second = dir.join("clip1.jsonl");
@@ -7515,7 +7507,7 @@ mod tests {
     #[test]
     #[ignore = "requires ffmpeg/ffprobe to generate a 4:3 fixture"]
     fn auto_export_ass_uses_video_aspect_canvas() {
-        let dir = std::env::temp_dir().join(format!("hivecast-auto-ass-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-auto-ass-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let video = dir.join("clip.mp4");
         assert!(std::process::Command::new(crate::ffmpeg::binary())
@@ -7551,7 +7543,7 @@ mod tests {
 
     #[test]
     fn auto_export_ass_never_overwrites_existing_file() {
-        let dir = std::env::temp_dir().join(format!("hivecast-auto-ass-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-auto-ass-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let jsonl = dir.join("clip.jsonl");
         std::fs::write(
@@ -7726,8 +7718,8 @@ mod tests {
     async fn cleanup_empty_recording_files_and_tail_redaction_and_lifecycle_probes() {
         let dir = tempfile::tempdir().unwrap();
         let zero_flv = dir.path().join("empty.flv");
-        let zero_part = zero_flv.with_extension("part0000.hivecast-ts");
-        let keep_part = zero_flv.with_extension("part0001.hivecast-ts");
+        let zero_part = zero_flv.with_extension("part0000.omnirec-ts");
+        let keep_part = zero_flv.with_extension("part0001.omnirec-ts");
         std::fs::write(&zero_flv, b"").unwrap();
         std::fs::write(&zero_part, b"").unwrap();
         std::fs::write(&keep_part, b"nonempty").unwrap();

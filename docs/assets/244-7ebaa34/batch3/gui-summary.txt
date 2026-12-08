@@ -2,7 +2,7 @@
 === 1. D-03 IDLE QUIT ===
 STARTED HC_PID=52687
 DB_CREATED=OK
--rw------- 0600 <TMPDIR>//hivecast-243.VA2f92/data/secret.bin
+-rw------- 0600 <TMPDIR>//omnirec-243.VA2f92/data/secret.bin
 D03_IDLE_OSASCRIPT_RC=0
 PID 52687 EXITED CLEANLY
 D03_IDLE_FFMPEG_LEFT=NO
@@ -35,12 +35,12 @@ D04_PROBES_AFTER_REENTER=       5 at 16:32:25
 16:32:03
 16:32:03
 SETTINGS_FFMPEG_REF=@s1ztpody1memt8:e41
-D04_DB_FFMPEG_PATH=<TMPDIR>//hivecast-243.VA2f92/bin2/ffmpeg
+D04_DB_FFMPEG_PATH=<TMPDIR>//omnirec-243.VA2f92/bin2/ffmpeg
 D04_PROBES2_COUNT=       6
 D04_STORAGE_FFMPEG_TEXT:
 statictext: ffmpeg 路径
 button: ffmpeg 路径说明
-statictext: <TMPDIR>//hivecast-243.VA2f92/bin2/ffmpeg
+statictext: <TMPDIR>//omnirec-243.VA2f92/bin2/ffmpeg
 statictext: · 9.0.2
 statictext: 弹幕烧录：当前 ffmpeg 缺少 libass。安装 ffmpeg-full，或在上方指定带 libass 的 ffmpeg。
 === 4. D-06 OFFLINE & STARTING PLACEHOLDERS (ZH-CN & EN-US) ===
@@ -66,8 +66,8 @@ statictext: Offline
 statictext: Starting…
 === 5. D-03 RECORDING QUIT INTERCEPT (+ D-24 FOR BATCH 2/3) ===
 START_REC ref=@swb0whmfyt2tk:e21
-D03_REC_PART_BEFORE_QUIT=<TMPDIR>//hivecast-243.VA2f92/media/哔哩哔哩/老实憨厚的笑笑/哔哩哔哩-老实憨厚的笑笑-德云色 上分如喝汤！-2026-12-06_16-32-44.part0000.hivecast-ts size1=524288
-46:50: execution error: “HIVECAST”遇到一个错误：用户已取消。 (-128)
+D03_REC_PART_BEFORE_QUIT=<TMPDIR>//omnirec-243.VA2f92/media/哔哩哔哩/老实憨厚的笑笑/哔哩哔哩-老实憨厚的笑笑-德云色 上分如喝汤！-2026-12-06_16-32-44.part0000.omnirec-ts size1=524288
+46:50: execution error: “OmniRec”遇到一个错误：用户已取消。 (-128)
 D03_BUSY_OSASCRIPT_RC=1 PID_ALIVE=YES
 D03_BUSY_DIALOG_TEXTS:
 statictext: 有任务正在进行
@@ -90,15 +90,15 @@ WAITING_FOR_D24_AUTO_QUIT...
 ERROR: PID 52722 STILL ALIVE
 D24_AUTO_QUIT_EXITED=1
 === 6. RECORDED MEDIA FFPROBE & DB CHECK ===
-18a2e837-00e7-4eaa-832c-b32951406db9|recording||0|0|<TMPDIR>/hivecast-243.VA2f92/media/哔哩哔哩/老实憨厚的笑笑/哔哩哔哩-老实憨厚的笑笑-德云色 上分如喝汤！-2026-12-06_16-32-44.flv
-<TMPDIR>/hivecast-243.VA2f92/media/哔哩哔哩/老实憨厚的笑笑/哔哩哔哩-老实憨厚的笑笑-德云色 上分如喝汤！-2026-12-06_16-32-44.flv: Invalid data found when processing input
+18a2e837-00e7-4eaa-832c-b32951406db9|recording||0|0|<TMPDIR>/omnirec-243.VA2f92/media/哔哩哔哩/老实憨厚的笑笑/哔哩哔哩-老实憨厚的笑笑-德云色 上分如喝汤！-2026-12-06_16-32-44.flv
+<TMPDIR>/omnirec-243.VA2f92/media/哔哩哔哩/老实憨厚的笑笑/哔哩哔哩-老实憨厚的笑笑-德云色 上分如喝汤！-2026-12-06_16-32-44.flv: Invalid data found when processing input
 {
 
 }
 FFMPEG_DECODE_OK=FAIL
 === 7. ARCHIVE SANITIZED LOGS & CONVERT SCREENSHOTS ===
 === 8. POST-CHECK & CLEANUP ===
-CLEANUP_HIVECAST_LEFT=YES
+CLEANUP_OmniRec_LEFT=YES
 CLEANUP_FFMPEG_LEFT=YES
 DEFAULT_DB_SHA256=0a5b27aed491e2fa435fbac922f55ac5826ad25f8a0a333f4422dd59fe02c85f
 WORKTREE_AND_QA_CLEANED=OK

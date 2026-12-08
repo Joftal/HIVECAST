@@ -1,5 +1,5 @@
 //! Sparse byte ranges for the current playback track. Min/max covers unordered legacy JSONL too.
-use hivecast_ipc::{DanmakuEmote, DanmakuMessage, SuperChatInfo};
+use omnirec_ipc::{DanmakuEmote, DanmakuMessage, SuperChatInfo};
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},

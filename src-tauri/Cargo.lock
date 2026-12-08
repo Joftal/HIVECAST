@@ -1841,62 +1841,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
-name = "hivecast"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "anyhow",
- "async-trait",
- "axum",
- "base64 0.23.1",
- "brotli",
- "flate2",
- "fs4",
- "futures-util",
- "gif",
- "hivecast-ipc",
- "ico",
- "image",
- "jiff 1.0.2",
- "libc",
- "md5",
- "native-tls",
- "objc2",
- "objc2-app-kit",
- "qrcode",
- "rand",
- "reqwest",
- "rquickjs",
- "rsa",
- "rusqlite",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-notification",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "hivecast-ipc"
-version = "0.1.0"
-dependencies = [
- "serde",
- "ts-rs",
-]
-
-[[package]]
 name = "hmac"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3052,6 +2996,62 @@ dependencies = [
  "objc2-app-kit",
  "objc2-core-foundation",
  "objc2-foundation",
+]
+
+[[package]]
+name = "omnirec"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "brotli",
+ "flate2",
+ "fs4",
+ "futures-util",
+ "gif",
+ "ico",
+ "image",
+ "jiff 1.0.2",
+ "libc",
+ "md5",
+ "native-tls",
+ "objc2",
+ "objc2-app-kit",
+ "omnirec-ipc",
+ "qrcode",
+ "rand",
+ "reqwest",
+ "rquickjs",
+ "rsa",
+ "rusqlite",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-notification",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "omnirec-ipc"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "ts-rs",
 ]
 
 [[package]]

@@ -3,7 +3,7 @@
 .bottom-right { right: var(--space-6); }
 .bottom-left { left: var(--space-6); }
 .bottom-center { right: 0; left: 0; margin-inline: auto; }
-/* HIVECAST: 顶层提示默认从界面顶部中间落下。 */
+/* OmniRec: 顶层提示默认从界面顶部中间落下。 */
 .top-center { top: var(--space-4); right: 0; bottom: auto; left: 0; margin-inline: auto; }
 .contained { position: absolute; z-index: 2; bottom: var(--space-4); }
 .contained.bottom-right { right: var(--space-4); }
@@ -14,7 +14,7 @@
 .list { position: relative; margin: 0; padding: 0; list-style: none; pointer-events: auto; }
 /* Tucked toasts scale from their top edge, so exactly the peek shows above the toast in front. */
 .item { position: absolute; right: 0; bottom: 0; left: 0; transform-origin: 50% 0; }
-/* HIVECAST: 顶部堆栈改为从顶部向下排，收起时从下边缘缩放露出 peek。 */
+/* OmniRec: 顶部堆栈改为从顶部向下排，收起时从下边缘缩放露出 peek。 */
 .item[data-top] { top: 0; bottom: auto; transform-origin: 50% 100%; }
 .card { position: absolute; inset: 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface-raised); color: var(--foreground); box-shadow: var(--shadow-raised); container-type: inline-size; touch-action: pan-y; -webkit-tap-highlight-color: transparent; transition: background-color var(--duration-standard) var(--ease-standard), border-color var(--duration-standard) var(--ease-standard); }
 .item[data-front="true"] .card, .item[data-expanded="true"] .card { box-shadow: var(--shadow-floating); }

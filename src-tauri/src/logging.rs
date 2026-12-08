@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hivecast_ipc::LogStatus;
 use jiff::civil::Date;
+use omnirec_ipc::LogStatus;
 use tracing_subscriber::field::RecordFields;
 use tracing_subscriber::fmt::format::{DefaultVisitor, FormatFields, Writer};
 use tracing_subscriber::fmt::time::FormatTime;
@@ -490,7 +490,7 @@ fn writer_loop(state: Arc<LogState>, rx: std::sync::mpsc::Receiver<LogMsg>) {
 
 /// 平台默认日志目录。开发构建放工程根目录 logs/；Windows 安装版优先放安装目录 logs/，不可写时回落系统日志目录；macOS 放 ~/Library/Logs。
 pub fn default_dir() -> PathBuf {
-    if let Ok(custom) = std::env::var("HIVECAST_LOG_DIR") {
+    if let Ok(custom) = std::env::var("OMNIREC_LOG_DIR") {
         if !custom.trim().is_empty() {
             return PathBuf::from(custom);
         }
@@ -506,7 +506,7 @@ pub fn default_dir() -> PathBuf {
             return PathBuf::from(home)
                 .join("Library")
                 .join("Logs")
-                .join("com.hivecast.desktop");
+                .join("com.omnirec.desktop");
         }
     }
     #[cfg(target_os = "windows")]
@@ -516,7 +516,7 @@ pub fn default_dir() -> PathBuf {
         }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             return PathBuf::from(local)
-                .join("com.hivecast.desktop")
+                .join("com.omnirec.desktop")
                 .join("logs");
         }
     }
@@ -526,7 +526,7 @@ pub fn default_dir() -> PathBuf {
             return PathBuf::from(home)
                 .join(".local")
                 .join("share")
-                .join("com.hivecast.desktop")
+                .join("com.omnirec.desktop")
                 .join("logs");
         }
     }
@@ -552,13 +552,13 @@ pub fn init() {
     }
     let dir = default_dir();
     if let Err(err) = std::fs::create_dir_all(&dir) {
-        eprintln!("HIVECAST 日志目录不可用 {}：{err}", dir.display());
+        eprintln!("OmniRec 日志目录不可用 {}：{err}", dir.display());
     }
     let state = Arc::new(LogState::new(dir));
     let (tx, rx) = sync_channel::<LogMsg>(CHANNEL_DEPTH);
     let writer_state = state.clone();
     let handle = std::thread::Builder::new()
-        .name("hivecast-log".into())
+        .name("omnirec-log".into())
         .spawn(move || writer_loop(writer_state, rx))
         .ok();
     if let Some(handle) = handle {
@@ -569,10 +569,10 @@ pub fn init() {
     let _ = STATE.set(state);
     let _ = TX.set(tx.clone());
 
-    // 只认 HIVECAST_LOG：RUST_LOG 常被开发环境的其他项目设成某个 crate，
-    // 用户从终端启动时会让整个 HIVECAST 静默（实测 RUST_LOG=livewall=info 时一条日志都没有）。
-    let filter = EnvFilter::try_from_env("HIVECAST_LOG")
-        .unwrap_or_else(|_| EnvFilter::new("info,hivecast_lib=debug"));
+    // 只认 OMNIREC_LOG：RUST_LOG 常被开发环境的其他项目设成某个 crate，
+    // 用户从终端启动时会让整个 OmniRec 静默（实测 RUST_LOG=livewall=info 时一条日志都没有）。
+    let filter = EnvFilter::try_from_env("OMNIREC_LOG")
+        .unwrap_or_else(|_| EnvFilter::new("info,omnirec_lib=debug"));
     let console = tracing_subscriber::fmt::layer()
         .with_target(false)
         .with_timer(LocalTime)
@@ -618,7 +618,7 @@ fn install_panic_hook() {
             .map(|one| (*one).to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "non-string panic".into());
-        tracing::error!(target: "hivecast_lib::panic", location = %location, payload = %payload, "未捕获的 panic");
+        tracing::error!(target: "omnirec_lib::panic", location = %location, payload = %payload, "未捕获的 panic");
         previous(info);
     }));
 }
@@ -628,7 +628,7 @@ fn spawn_cleanup() {
         return;
     };
     std::thread::Builder::new()
-        .name("hivecast-log-cleanup".into())
+        .name("omnirec-log-cleanup".into())
         .spawn(move || loop {
             std::thread::sleep(Duration::from_secs(30 * 60));
             state.cleanup_current();
@@ -720,7 +720,7 @@ pub fn shutdown() {
     // join 也可能被卡死的磁盘 I/O 拖住；把 join 放到旁路线程，主线程最多等 2 秒。
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let joiner = std::thread::Builder::new()
-        .name("hivecast-log-join".into())
+        .name("omnirec-log-join".into())
         .spawn(move || {
             let _ = handle.join();
             let _ = done_tx.send(());
@@ -794,7 +794,7 @@ fn days_before(date: Date, days: i64) -> Date {
 }
 
 fn segment_path(dir: &Path, date: Date, segment: u32) -> PathBuf {
-    let stem = format!("hivecast-{}", date.strftime("%Y-%m-%d"));
+    let stem = format!("omnirec-{}", date.strftime("%Y-%m-%d"));
     if segment == 0 {
         dir.join(format!("{stem}.log"))
     } else {
@@ -803,7 +803,7 @@ fn segment_path(dir: &Path, date: Date, segment: u32) -> PathBuf {
 }
 
 fn parse_log_date(name: &str) -> Option<Date> {
-    let rest = name.strip_prefix("hivecast-")?.strip_suffix(".log")?;
+    let rest = name.strip_prefix("omnirec-")?.strip_suffix(".log")?;
     let (date, segment) = match rest.split_once('.') {
         Some((date, segment)) => (date, Some(segment)),
         None => (rest, None),
@@ -1028,19 +1028,19 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("hivecast-log-{tag}-{stamp}"));
+        let dir = std::env::temp_dir().join(format!("omnirec-log-{tag}-{stamp}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
     #[test]
     fn log_names_are_recognized_strictly() {
-        assert!(parse_log_date("hivecast-2026-11-07.log").is_some());
-        assert!(parse_log_date("hivecast-2026-11-07.3.log").is_some());
-        assert!(parse_log_date("hivecast-2026-11-07.log.1").is_none());
-        assert!(parse_log_date("hivecast-2026-13-07.log").is_none());
+        assert!(parse_log_date("omnirec-2026-11-07.log").is_some());
+        assert!(parse_log_date("omnirec-2026-11-07.3.log").is_some());
+        assert!(parse_log_date("omnirec-2026-11-07.log.1").is_none());
+        assert!(parse_log_date("omnirec-2026-13-07.log").is_none());
         assert!(parse_log_date("other-2026-11-07.log").is_none());
-        assert!(parse_log_date("hivecast-2026-11-07.txt").is_none());
+        assert!(parse_log_date("omnirec-2026-11-07.txt").is_none());
     }
 
     #[test]
@@ -1387,13 +1387,13 @@ mod tests {
         let real = segment_path(&dir, old, 0);
         std::fs::write(&real, b"old").unwrap();
         std::fs::write(segment_path(&dir, old, 1), b"old").unwrap();
-        std::fs::write(dir.join("hivecast-2020-01-01.log.bak"), b"keep").unwrap();
-        std::fs::create_dir(dir.join("hivecast-2020-01-02.log")).unwrap();
+        std::fs::write(dir.join("omnirec-2020-01-01.log.bak"), b"keep").unwrap();
+        std::fs::create_dir(dir.join("omnirec-2020-01-02.log")).unwrap();
         cleanup_dir(&dir, 7, None).unwrap();
         assert!(!real.exists());
         assert!(!segment_path(&dir, old, 1).exists());
-        assert!(dir.join("hivecast-2020-01-01.log.bak").exists());
-        assert!(dir.join("hivecast-2020-01-02.log").is_dir());
+        assert!(dir.join("omnirec-2020-01-01.log.bak").exists());
+        assert!(dir.join("omnirec-2020-01-02.log").is_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

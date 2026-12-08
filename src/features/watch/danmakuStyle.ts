@@ -12,7 +12,7 @@ const EMOJI_FALLBACK =
   '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
 
 // 默认字体栈对齐 B 站（SimHei / Microsoft JhengHei → macOS 回退到系统中文字体）。
-// serif/kai 保留为 HIVECAST 的额外选项。
+// serif/kai 保留为 OmniRec 的额外选项。
 export const DANMAKU_FONT_FAMILIES: Record<DanmakuFontFamily, string> = {
   // Arial 放在 PingFang 前：B 站在 macOS 上 SimHei 缺失时英文回退 Arial，中文再回退 PingFang。
   sans: `SimHei, "Microsoft JhengHei", Arial, Helvetica, "PingFang SC", "Heiti SC", ${EMOJI_FALLBACK}`,

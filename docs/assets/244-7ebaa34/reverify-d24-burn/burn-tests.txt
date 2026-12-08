@@ -36,7 +36,7 @@ libswresample   7.  6.100 /  7.  6.100
  V....D libx264rgb           libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 RGB (codec h264)
 --- command: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib post::tests::burn_ -- --ignored --test-threads=1 ---
     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
-     Running unittests src/lib.rs (src-tauri/target/debug/build/hivecast/bfc122b6578292c8/out/hivecast_lib-bfc122b6578292c8)
+     Running unittests src/lib.rs (src-tauri/target/debug/build/omnirec/bfc122b6578292c8/out/omnirec_lib-bfc122b6578292c8)
 
 running 4 tests
 test post::tests::burn_1080p_respects_display_matrix ... ok

@@ -28,7 +28,7 @@ pub fn acquire(dir: &Path) -> io::Result<InstanceLock> {
         Err(std::fs::TryLockError::WouldBlock) => {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "另一个 HIVECAST 实例正持有该锁",
+                "另一个 OmniRec 实例正持有该锁",
             ));
         }
         Err(err) => return Err(err.into()),
@@ -42,7 +42,7 @@ mod tests {
 
     #[test]
     fn second_lock_is_refused() {
-        let dir = std::env::temp_dir().join(format!("hivecast-lock-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("omnirec-lock-{}", std::process::id()));
         let first = acquire(&dir).expect("第一次加锁");
         assert!(acquire(&dir).is_err(), "同一目录第二次加锁必须失败");
         drop(first);

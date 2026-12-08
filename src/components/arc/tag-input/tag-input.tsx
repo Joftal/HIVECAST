@@ -15,9 +15,9 @@ export interface TagInputProps {
   placeholder?: string;
   description?: string;
   id?: string;
-  /** HIVECAST: 紧凑单行样式，用于表格单元格内联编辑。 */
+  /** OmniRec: 紧凑单行样式，用于表格单元格内联编辑。 */
   compact?: boolean;
-  /** HIVECAST: 挂载后自动聚焦输入框。 */
+  /** OmniRec: 挂载后自动聚焦输入框。 */
   autoFocus?: boolean;
 }
 

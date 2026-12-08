@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use hivecast_ipc::{BurnOptions, PostProgress, Settings, TrashInfo};
+use omnirec_ipc::{BurnOptions, PostProgress, Settings, TrashInfo};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -1265,7 +1265,7 @@ async fn run_burn(src: &Path, cfg: &PostConfig, ctx: &Ctx) -> PostOutcome {
         );
     }
     let nonce = uuid::Uuid::new_v4().simple().to_string();
-    let ass = src.with_file_name(format!(".hivecast-burn-{}.ass", &nonce[..8]));
+    let ass = src.with_file_name(format!(".omnirec-burn-{}.ass", &nonce[..8]));
     let jsonl_for_ass = jsonl.clone();
     let ass_for_write = ass.clone();
     let rendered = tokio::task::spawn_blocking(move || {
@@ -1905,7 +1905,7 @@ pub(crate) fn publish_copy(
     destination: &Path,
 ) -> std::io::Result<()> {
     let mut staged = tempfile::Builder::new()
-        .prefix(".hivecast-copy-")
+        .prefix(".omnirec-copy-")
         .tempfile_in(destination.parent().unwrap_or(Path::new(".")))?;
     std::io::copy(&mut input, staged.as_file_mut())?;
     staged.as_file().sync_all()?;
@@ -2563,7 +2563,7 @@ mod tests {
 
     #[test]
     fn custom_progress_flags_are_inserted_before_output() {
-        let output = Path::new("/tmp/hivecast 直播.mp4");
+        let output = Path::new("/tmp/omnirec 直播.mp4");
         let mut args = vec![
             OsString::from("-i"),
             OsString::from("/tmp/in.flv"),
@@ -2580,7 +2580,7 @@ mod tests {
             &text[4..7],
             &["-progress".to_string(), "pipe:2".into(), "-nostats".into()]
         );
-        assert_eq!(text.last().unwrap(), "/tmp/hivecast 直播.mp4");
+        assert_eq!(text.last().unwrap(), "/tmp/omnirec 直播.mp4");
 
         // 用户模板已经写了 -progress 时不重复插入。
         let mut custom = vec![
@@ -2594,7 +2594,7 @@ mod tests {
 
     #[test]
     fn target_never_collides_with_source_when_ext_matches() {
-        let dir = std::env::temp_dir().join(format!("hivecast-post-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-post-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("live.flv");
         std::fs::write(&src, b"recording").unwrap();
@@ -2609,7 +2609,7 @@ mod tests {
 
     #[test]
     fn burn_target_is_separate_and_never_overwrites() {
-        let dir = std::env::temp_dir().join(format!("hivecast-burn-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-burn-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("live.flv");
         std::fs::write(&src, b"recording").unwrap();
@@ -3009,7 +3009,7 @@ mod tests {
 
     #[test]
     fn stale_derived_file_from_previous_recording_is_skipped() {
-        let dir = std::env::temp_dir().join(format!("hivecast-post-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-post-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("live.flv");
         let stale = dir.join("live.mp4");
@@ -3083,7 +3083,7 @@ mod tests {
 
     #[tokio::test]
     async fn commit_output_does_not_overwrite_a_file_created_during_encoding() {
-        let dir = std::env::temp_dir().join(format!("hivecast-post-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-post-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let temp = dir.join(".live.post-1234.mp4");
         let target = dir.join("live.mp4");
@@ -3205,7 +3205,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_cancel_stops_tasks_created_after_the_request() {
-        let dir = std::env::temp_dir().join(format!("hivecast-post-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-post-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("live.flv");
         std::fs::write(&src, b"not-a-real-video").unwrap();
@@ -3247,7 +3247,7 @@ mod tests {
             assert_eq!(settings::sanitize_output_ext(ext), ext);
         }
         for ext in [
-            "hivecast-ts",
+            "omnirec-ts",
             "split-src",
             "split.json",
             "danmaku.profile.json",
@@ -3297,7 +3297,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "需要本机 ffmpeg"]
     async fn real_ffmpeg_source_convert_and_custom_are_playable() {
-        let dir = std::env::temp_dir().join(format!("hivecast-post-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-post-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("live.flv");
         make_test_flv(&src).await;
@@ -3346,7 +3346,7 @@ mod tests {
     #[ignore = "需要本机 ffmpeg：真实编码器与超时行为"]
     async fn real_custom_transcode_handles_awkward_paths_and_failures() {
         let dir = std::env::temp_dir().join(format!(
-            "hivecast post 验收 空格 🎬 {}",
+            "omnirec post 验收 空格 🎬 {}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3406,7 +3406,7 @@ mod tests {
             &PostConfig {
                 mode: settings::POST_MODE_CUSTOM.into(),
                 custom_command:
-                    "-hide_banner -nostdin -y -i {input} -c:v hivecast_no_such_encoder {output}"
+                    "-hide_banner -nostdin -y -i {input} -c:v omnirec_no_such_encoder {output}"
                         .into(),
                 custom_output_ext: "mov".into(),
                 ..PostConfig::default()

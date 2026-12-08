@@ -10,10 +10,10 @@
 
 改动前：
 
-- 没有 `huya_auth.rs`，虎牙只有「粘贴 Cookie」，保存时不校验，见 `/Library/dshproject/HIVECAST/src-tauri/src/account.rs:1029` 的平台分支。
-- `/Library/dshproject/HIVECAST/src-tauri/src/account.rs:126` 的 `info_for_row` 只把哔哩哔哩、斗鱼、抖音标成可续期，虎牙恒为 `false`，界面不显示续期区。
-- `/Library/dshproject/HIVECAST/src-tauri/src/account.rs:1095` 起的 `revalidate` 只遍历哔哩哔哩，虎牙失效不会被标记。
-- 前端 `/Library/dshproject/HIVECAST/src/features/settings/AccountSection.tsx` 有四张平台卡，但扫码/续期按钮的条件只含哔哩哔哩、斗鱼、抖音。
+- 没有 `huya_auth.rs`，虎牙只有「粘贴 Cookie」，保存时不校验，见 `/Library/dshproject/OmniRec/src-tauri/src/account.rs:1029` 的平台分支。
+- `/Library/dshproject/OmniRec/src-tauri/src/account.rs:126` 的 `info_for_row` 只把哔哩哔哩、斗鱼、抖音标成可续期，虎牙恒为 `false`，界面不显示续期区。
+- `/Library/dshproject/OmniRec/src-tauri/src/account.rs:1095` 起的 `revalidate` 只遍历哔哩哔哩，虎牙失效不会被标记。
+- 前端 `/Library/dshproject/OmniRec/src/features/settings/AccountSection.tsx` 有四张平台卡，但扫码/续期按钮的条件只含哔哩哔哩、斗鱼、抖音。
 - 虎牙取流与弹幕匿名可用，所以这个缺口不影响「能不能录」，只影响「登录后能不能稳定续期、失效能不能被发现」。
 
 公开项目结论：
@@ -32,7 +32,7 @@
 - `udb_appid=5002`
 - `udb_passdata=3`
 
-`new_device_jar()` 在 `/Library/dshproject/HIVECAST/src-tauri/src/huya_auth.rs:128` 生成整组设备 Cookie，不依赖先打开网页。
+`new_device_jar()` 在 `/Library/dshproject/OmniRec/src-tauri/src/huya_auth.rs:128` 生成整组设备 Cookie，不依赖先打开网页。
 
 ### 2.2 二维码
 
@@ -124,11 +124,11 @@ POST https://udblgn.huya.com/web/cookieExchange
 
 ## 4. 前端与命令
 
-- `/Library/dshproject/HIVECAST/src-tauri/src/lib.rs:14` 注册 `mod huya_auth`；`:320-322` 注册 `huya_qr_start`、`huya_qr_poll`、`huya_refresh_now`。
-- `/Library/dshproject/HIVECAST/src-tauri/src/commands.rs:2274` 起是三个命令。
-- `/Library/dshproject/HIVECAST/src-tauri/src/state.rs:154` 起启动续期循环与 6 小时复验循环。
-- `/Library/dshproject/HIVECAST/src/lib/ipc.ts:578` 起是 `huyaQrStart`、`huyaQrPoll`、`huyaRefreshNow`。
-- `/Library/dshproject/HIVECAST/src/features/settings/AccountSection.tsx` 的 `checkRefresh`、`openQr`、轮询 effect 都增加 `huya` 分支；二维码标题/提示、未登录说明、续期状态、扫码按钮条件同步扩展。
+- `/Library/dshproject/OmniRec/src-tauri/src/lib.rs:14` 注册 `mod huya_auth`；`:320-322` 注册 `huya_qr_start`、`huya_qr_poll`、`huya_refresh_now`。
+- `/Library/dshproject/OmniRec/src-tauri/src/commands.rs:2274` 起是三个命令。
+- `/Library/dshproject/OmniRec/src-tauri/src/state.rs:154` 起启动续期循环与 6 小时复验循环。
+- `/Library/dshproject/OmniRec/src/lib/ipc.ts:578` 起是 `huyaQrStart`、`huyaQrPoll`、`huyaRefreshNow`。
+- `/Library/dshproject/OmniRec/src/features/settings/AccountSection.tsx` 的 `checkRefresh`、`openQr`、轮询 effect 都增加 `huya` 分支；二维码标题/提示、未登录说明、续期状态、扫码按钮条件同步扩展。
 - 新增 i18n：`account.huyaHint`、`account.huyaNoRefresh`、`account.qrTitleHuya`、`account.qrHintHuya`、`account.autoRefreshOnHuya`；`check:i18n` 837 keys。
 
 ## 5. 验证
@@ -139,15 +139,15 @@ POST https://udblgn.huya.com/web/cookieExchange
 - `cargo test --lib`：**380 passed / 0 failed / 19 ignored**，其中 `huya_auth` 10 个单测覆盖设备 Cookie、Cookie 合并/删除、JSONP、退避窗口、登录 Cookie 判定、回调 URL 编码，以及快速登录票据的 `uid`/`biztoken` 写入与缺参拒绝。
 - 真实网络 ignored 测试 `huya_auth::tests::live_qr_start_returns_png_svg` 通过（0.24 秒），证明当前网络下 `getQrId` + `getQrImg` 能拿到 PNG 并包成 SVG。
 - `pnpm exec tsc -b`、`check:i18n`、`check:docs`、`pnpm build` 通过。
-- release bundle 构建通过，`HIVECAST.app` 32.61 MiB。
+- release bundle 构建通过，`OmniRec.app` 32.61 MiB。
 
 ### 5.2 真机二维码、无效 Cookie 与真实登录
 
 release bundle 真机（macOS）：
 
 - 设置 → 账号 → 虎牙卡从「未登录」变为「扫码登录 / 粘贴 Cookie」。
-- 点「扫码登录」：日志 `INFO hivecast_lib::huya_auth: 虎牙扫码二维码已生成 expires_in=225`；面板显示虎牙标题、二维码、等待扫码、倒计时、失效后可刷新；截图 `/tmp/huya-qr.png`、最终包 `/tmp/huya-new-qr.png`。
-- 粘贴 `udb_uid=1; udb_biztoken=fake; foo=bar` 保存：日志 `ERROR hivecast_lib::ui: 界面错误 context=ipc:credential_save 虎牙 Cookie 已失效或未登录`，toast 同文案；数据库 `credential` 仍只有哔哩哔哩/斗鱼/抖音，未写入虎牙，`credential_secret` 仍只有斗鱼；截图 `/tmp/huya-invalid.png`。
+- 点「扫码登录」：日志 `INFO omnirec_lib::huya_auth: 虎牙扫码二维码已生成 expires_in=225`；面板显示虎牙标题、二维码、等待扫码、倒计时、失效后可刷新；截图 `/tmp/huya-qr.png`、最终包 `/tmp/huya-new-qr.png`。
+- 粘贴 `udb_uid=1; udb_biztoken=fake; foo=bar` 保存：日志 `ERROR omnirec_lib::ui: 界面错误 context=ipc:credential_save 虎牙 Cookie 已失效或未登录`，toast 同文案；数据库 `credential` 仍只有哔哩哔哩/斗鱼/抖音，未写入虎牙，`credential_secret` 仍只有斗鱼；截图 `/tmp/huya-invalid.png`。
 - 轮询期间无错误日志，倒计时按服务端 `expires_in` 对齐。
 
 真实扫码闭环（同一 release bundle，2026-11-17 12:32–12:38）：
@@ -198,12 +198,12 @@ release bundle 真机（macOS）：
 
 ## 8. 文件清单
 
-- `/Library/dshproject/HIVECAST/src-tauri/src/huya_auth.rs`：新增，设备 Cookie、getQrId/getQrImg/tryQrLogin、confirm_login、apply_quick_login、finish_login、prepare_cookie、cookieExchange/credLogin、refresh_once、maintenance_loop、revalidate、10 个单测与 1 个 ignored 真实网络测试。
-- `/Library/dshproject/HIVECAST/src-tauri/src/account.rs`：`info_for_row` 的 huya 可续期判断、`save_cookie` 的 huya 校验与长期凭证保存。
-- `/Library/dshproject/HIVECAST/src-tauri/src/commands.rs`：三个 huya 命令。
-- `/Library/dshproject/HIVECAST/src-tauri/src/lib.rs`：模块与命令注册。
-- `/Library/dshproject/HIVECAST/src-tauri/src/state.rs`：续期与复验后台循环。
-- `/Library/dshproject/HIVECAST/src/lib/ipc.ts`：三个前端 IPC。
-- `/Library/dshproject/HIVECAST/src/features/settings/AccountSection.tsx`：虎牙扫码/续期/未登录文案接线。
-- `/Library/dshproject/HIVECAST/src/i18n/zh-CN.json`、`/Library/dshproject/HIVECAST/src/i18n/en-US.json`：5 个新 key。
-- `/Library/dshproject/HIVECAST/docs/169-虎牙扫码登录与Cookie自动续期.md`：本文。
+- `/Library/dshproject/OmniRec/src-tauri/src/huya_auth.rs`：新增，设备 Cookie、getQrId/getQrImg/tryQrLogin、confirm_login、apply_quick_login、finish_login、prepare_cookie、cookieExchange/credLogin、refresh_once、maintenance_loop、revalidate、10 个单测与 1 个 ignored 真实网络测试。
+- `/Library/dshproject/OmniRec/src-tauri/src/account.rs`：`info_for_row` 的 huya 可续期判断、`save_cookie` 的 huya 校验与长期凭证保存。
+- `/Library/dshproject/OmniRec/src-tauri/src/commands.rs`：三个 huya 命令。
+- `/Library/dshproject/OmniRec/src-tauri/src/lib.rs`：模块与命令注册。
+- `/Library/dshproject/OmniRec/src-tauri/src/state.rs`：续期与复验后台循环。
+- `/Library/dshproject/OmniRec/src/lib/ipc.ts`：三个前端 IPC。
+- `/Library/dshproject/OmniRec/src/features/settings/AccountSection.tsx`：虎牙扫码/续期/未登录文案接线。
+- `/Library/dshproject/OmniRec/src/i18n/zh-CN.json`、`/Library/dshproject/OmniRec/src/i18n/en-US.json`：5 个新 key。
+- `/Library/dshproject/OmniRec/docs/169-虎牙扫码登录与Cookie自动续期.md`：本文。

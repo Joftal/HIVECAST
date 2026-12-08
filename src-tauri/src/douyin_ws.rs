@@ -798,7 +798,7 @@ mod tests {
     #[ignore = "需要真实直播间：DOUYIN_ROOM=<web_rid>"]
     async fn live_probe() {
         let _ = tracing_subscriber::fmt()
-            .with_env_filter("hivecast_lib::douyin_ws=trace")
+            .with_env_filter("omnirec_lib::douyin_ws=trace")
             .try_init();
         let room = std::env::var("DOUYIN_ROOM").expect("设置 DOUYIN_ROOM");
         let mut stream = open(&room).await.expect("应能连上");

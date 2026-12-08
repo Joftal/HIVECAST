@@ -2,7 +2,7 @@
 
 执行日期：2026-12-05（CST）
 提交：`ff0dba7d31c57eee692816c49bd30afa7ce2beb9`
-隔离根：`$TMPDIR/opencode/hivecast-mac-retest.238`（测试后删除；证据已复制到本目录）
+隔离根：`$TMPDIR/opencode/omnirec-mac-retest.238`（测试后删除；证据已复制到本目录）
 
 ## 环境
 
@@ -16,12 +16,12 @@
 
 ## 构建
 
-- 独立检出：`/Library/dshproject/HIVECAST-mac-retest-ff0dba7`
+- 独立检出：`/Library/dshproject/OmniRec-mac-retest-ff0dba7`
 - `git rev-parse HEAD`：`ff0dba7d31c57eee692816c49bd30afa7ce2beb9`
 - `git status --porcelain`：空
 - `pnpm install --frozen-lockfile`、`pnpm tauri build --bundles app`：退出码 0
-- App：`src-tauri/target/release/bundle/macos/HIVECAST.app`
-- 主程序：`Contents/MacOS/hivecast`，37,208,880 B
+- App：`src-tauri/target/release/bundle/macos/OmniRec.app`
+- 主程序：`Contents/MacOS/omnirec`，37,208,880 B
 - SHA-256：`05928f52046d85c92b734f6d7d131a1a8390990b665d26b985b52d1a32ce3f35`
 - `lipo -archs`：`arm64`
 - `codesign -dv`：adhoc / linker-signed，TeamIdentifier 未设置
@@ -32,14 +32,14 @@
 哨兵文件（启动两次前后 SHA-256 完全一致）：
 
 ```text
-21be0c4351774c7a3b27ee630883c264d86cbfe7b94af03a092f785d0eccf049  .hivecast-burn-macqa.ass
-ceb4b1ef5390a9ed76d648d838d9c2b71f9eaa64f7ee78a782a2a1672dfed7d0  .hivecast-copy-macqa
+21be0c4351774c7a3b27ee630883c264d86cbfe7b94af03a092f785d0eccf049  .omnirec-burn-macqa.ass
+ceb4b1ef5390a9ed76d648d838d9c2b71f9eaa64f7ee78a782a2a1672dfed7d0  .omnirec-copy-macqa
 ab2b3d32e86e3d23139fa16d323e28934c21c9878999f1cfb70d75a7efeb422f  .record.post-abcdef12.mp4
 9cefe1fa5e81da29678d63f12bb238cf9595955de17a463c406b12223ebc9338  nearby-normal.mp4
-09b2296644846226cf696a0346ac2ecd68021c09139c58339adb535ca40573e3  .hivecast-merge-01234567-89ab-4def-8123-456789abcdef/keep.bin
+09b2296644846226cf696a0346ac2ecd68021c09139c58339adb535ca40573e3  .omnirec-merge-01234567-89ab-4def-8123-456789abcdef/keep.bin
 ```
 
-合并本场 2 段：输出 `合并-20261205-205506.mp4`，206,593 B，8.000 s，视频单轨（源样本无音轨），严格解码 rc=0。源 `M01-A.mp4`/`M01-B.mp4` 散列仍为 `70ec1d45…`。合并工作目录 `.hivecast-merge-f19fc3b0-…` 已清理；`.hivecast-merge-01234567-…` 哨兵目录保留。
+合并本场 2 段：输出 `合并-20261205-205506.mp4`，206,593 B，8.000 s，视频单轨（源样本无音轨），严格解码 rc=0。源 `M01-A.mp4`/`M01-B.mp4` 散列仍为 `70ec1d45…`。合并工作目录 `.omnirec-merge-f19fc3b0-…` 已清理；`.omnirec-merge-01234567-…` 哨兵目录保留。
 
 ## M02
 
@@ -75,10 +75,10 @@ ab2b3d32e86e3d23139fa16d323e28934c21c9878999f1cfb70d75a7efeb422f  .record.post-a
 
 ## M05
 
-- 数据根指向普通文件：退出码 1，日志 `Cannot access the HIVECAST data folder … File exists (os error 17)`。
+- 数据根指向普通文件：退出码 1，日志 `Cannot access the OmniRec data folder … File exists (os error 17)`。
 - 数据根指向只读目录：退出码 1，`Permission denied (os error 13)`。
-- 哨兵 SHA-256 `737752c5…` 前后一致；`~/Library/Logs/DiagnosticReports` 新增 hivecast 崩溃报告 0。
-- 合法根：主窗打开；同根第二实例退出码 0，输出 `HIVECAST is already running. This launch has exited.`；首实例仍存活并可操作。
+- 哨兵 SHA-256 `737752c5…` 前后一致；`~/Library/Logs/DiagnosticReports` 新增 omnirec 崩溃报告 0。
+- 合法根：主窗打开；同根第二实例退出码 0，输出 `OmniRec is already running. This launch has exited.`；首实例仍存活并可操作。
 
 ## M06
 
@@ -191,20 +191,20 @@ ab2b3d32e86e3d23139fa16d323e28934c21c9878999f1cfb70d75a7efeb422f  .record.post-a
 
 ## M16 补测（2026-12-06）
 
-- DMG：`HIVECAST_0.1.0_arm64.dmg`，SHA-256 `110a16316aa77d20abb0d48b481ce0c8a897a8f5e3187760df4d558f427f44ec`；hdiutil verify VALID；挂载 `/Volumes/HIVECAST`，app + Applications 链接存在；复制到 `/Volumes/HIVECAST-QA/Applications` 后启动成功。
+- DMG：`OmniRec_0.1.0_arm64.dmg`，SHA-256 `110a16316aa77d20abb0d48b481ce0c8a897a8f5e3187760df4d558f427f44ec`；hdiutil verify VALID；挂载 `/Volumes/OmniRec`，app + Applications 链接存在；复制到 `/Volumes/OmniRec-QA/Applications` 后启动成功。
 - 签名：仅有 Apple Development 证书；DMG 未签名，app adhoc；`spctl` DMG/app 均 rejected。
-- 外置卷：`/Volumes/HIVECAST-QA`，APFS，2 GB sparse image；全部数据/缓存/日志/媒体/WebView 在该卷；5 个哨兵两次启动散列一致；合并 16.000 s、107,191 B、严格解码 rc=0。
+- 外置卷：`/Volumes/OmniRec-QA`，APFS，2 GB sparse image；全部数据/缓存/日志/媒体/WebView 在该卷；5 个哨兵两次启动散列一致；合并 16.000 s、107,191 B、严格解码 rc=0。
 - 历史档案：12-02 默认库副本，删除真实凭据与房间，保留合成 `hist-test`；启动迁移新增 `auto_ass`、`burn_task_id`、`burn_receipt`，回填媒体文件 1，quick_check ok；封面与本地回放成功。
 - 第二屏：物理单屏 2408×1506@2x；CGVirtualDisplay 1920×1080@1x 位于 (1408,-199)；窗口移到第二屏可见；重启恢复 position=(1500,100) scale=1.0；移除虚拟屏后回到主屏 (750,50)/(228,50)，主体可达。
-- OS-007：录制中启动无关 ffmpeg 哨兵，SIGKILL HIVECAST 后重启；哨兵存活、录制 FFmpeg 被回收、会话恢复 40.766 s/5,840,143 B。
-- OS-008：录制中 `pmset` 持有 `PreventUserIdleSystemSleep named: "HIVECAST is recording or watching"`；结束后无 HIVECAST 断言；观看/后处理/关闭偏好未覆盖。
+- OS-007：录制中启动无关 ffmpeg 哨兵，SIGKILL OmniRec 后重启；哨兵存活、录制 FFmpeg 被回收、会话恢复 40.766 s/5,840,143 B。
+- OS-008：录制中 `pmset` 持有 `PreventUserIdleSystemSleep named: "OmniRec is recording or watching"`；结束后无 OmniRec 断言；观看/后处理/关闭偏好未覆盖。
 
 ## 第二轮补测（2026-12-06）
 
 - M13 页面监听：包装 `__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener`，4 次离开观看页共 16 次 unregister（4 订阅/次），无累积；快速切页无崩溃/残留槽位。
 - M07 8 秒分支：debug bundle/Web Inspector 可用；`HTMLMediaElement.prototype.seekable` 覆盖确认 `seekable.length=0`；在全局约 186/205.6 s 切源封装后视频仍从目标位置播放，10 s 时 `currentTime=170.369`、`seekable=0`、播放中，未观察到 8 秒超时从 0 起播。
 - M10 D09：后端 `monitor_start_rechecks_removed_or_paused_rooms` 通过；D06 无受控迟到失败时序。
-- OS-008：空闲无断言；录制/观看/合并均持有 `PreventUserIdleSystemSleep named: "HIVECAST is recording or watching"`；关闭偏好释放，开启恢复，连续两次开关无累积，停止后释放。
+- OS-008：空闲无断言；录制/观看/合并均持有 `PreventUserIdleSystemSleep named: "OmniRec is recording or watching"`；关闭偏好释放，开启恢复，连续两次开关无累积，停止后释放。
 - DIST-008：arm64 DMG 校验/挂载/复制/启动通过；发布为 arm64-only，无 Rosetta/x86_64 标准库，x86_64/Universal 不在发布范围。
 - DIST-009：项目发布策略明确不签名/不公证，用户自行安装；Gatekeeper 拒绝为预期，不按失败登记。
 

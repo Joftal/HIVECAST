@@ -1,6 +1,6 @@
 # 205 · 录像恢复修复、Windows 验收与 macOS 专机测试点
 
-2026-11-26 · HIVECAST 0.1.0 · Windows x64 · 基线 `main@7e5f00f927185a75e2eb9694eba842823966f2b0`（后续入库提交 `c9503e453e9c49e86d8004f9ebd6b5e91d258800`）
+2026-11-26 · OmniRec 0.1.0 · Windows x64 · 基线 `main@7e5f00f927185a75e2eb9694eba842823966f2b0`（后续入库提交 `c9503e453e9c49e86d8004f9ebd6b5e91d258800`）
 
 **本报告记录 `c9503e4` 的 Windows 验收。** 后续提交 `0d7708f` 曾因整房合并漏片而暂缓上线，原复现证据及这一轮修复后的 Windows 验收分别见 [206 号报告第八、九节](206-c9503e4修复复核与macOS专机实机验收.md)。202 号的安装升级与四路并录对应其各自记录的历史包。
 
@@ -34,7 +34,7 @@
 | Windows 专项 | 从忽略项中单独实跑 **12/12 通过**。覆盖真实 FFmpeg 进程归属、有无 PID 标记、数据库拒写后复用可播放成品、真实封装及转码、分片、61 段合并、HLS、50,001 条 CSV 和百万条弹幕窗口。 |
 | 前端及文档 | 冻结锁文件安装、TypeScript 和 Vite 生产构建通过，中英文 982 个键；Vite 仍提示超过 500 kB 的产物块。两种语言的媒体卡片通过组件回调测试。文档检查 通过，共 206 份。 |
 | B 站公开弹幕 | 使用项目匿名 WebSocket 探针。房间 545068 在 35 秒内收 0 条，随后查询为离线。换用查询确认为在播的三个房间，各观测 50 秒：66688 收 10 帧、1 条可展示消息；13331433 收 3 帧、1 条；1918666795 收 4 帧、0 条。三者认证返回码均为 0。本轮验证了公开消息接收与解析；单个零消息样本的原因仍未知。 |
-| Windows 候选包 | Node 24.22.3、pnpm 12.23.0 构建 NSIS。10,191,606 字节，SHA-256 `bbdc08d2395065f425fe18cee2654ca813fb4d6b160b71b665de40098dc929a8`，Authenticode 为 `NotSigned`。压缩包完整性测试通过；解包主程序为 x64、版本 0.1.0，仅 Tauri 的三字节 NSIS 类型标记与封装前不同。安装器保存在 `build/accept-205/HIVECAST_0.1.0_x64-setup.exe`。 |
+| Windows 候选包 | Node 24.22.3、pnpm 12.23.0 构建 NSIS。10,191,606 字节，SHA-256 `bbdc08d2395065f425fe18cee2654ca813fb4d6b160b71b665de40098dc929a8`，Authenticode 为 `NotSigned`。压缩包完整性测试通过；解包主程序为 x64、版本 0.1.0，仅 Tauri 的三字节 NSIS 类型标记与封装前不同。安装器保存在 `build/accept-205/OmniRec_0.1.0_x64-setup.exe`。 |
 | 测试范围 | Windows 使用临时 SQLite、合成媒体、本机 FFmpeg、组件及匿名直播样本。本轮没有对真实用户库执行删除、升级覆盖或强退；完整安装升级、账号登录和四路并录的历史范围见 202 号。用户约定的外盘异常插拔不在本次验收范围。 |
 
 本机保留 `build/test-205.log`、`build/special-205.log`、`build/clippy-205.log`、`build/package-205.log`、`build/bili-*-205.log` 及组件夹具 `build/ui-205.mjs`。本机复跑组件夹具可执行 `node --experimental-vm-modules build/ui-205.mjs`。Rust 夹具已随源码保存，以下命令在仓库根目录执行。
@@ -51,19 +51,19 @@ pnpm check:docs
 
 ## 三、macOS arm64 专机验收清单
 
-在专机使用同一工作树或包含本轮修复的提交。记录提交、工作树状态、macOS 版本、机型、FFmpeg 路径及版本，使用隔离测试账号、房间和录像目录。复用旧库前退出 HIVECAST，备份整个应用数据目录（含 SQLite 旁挂文件）。以下操作只对测试数据执行。
+在专机使用同一工作树或包含本轮修复的提交。记录提交、工作树状态、macOS 版本、机型、FFmpeg 路径及版本，使用隔离测试账号、房间和录像目录。复用旧库前退出 OmniRec，备份整个应用数据目录（含 SQLite 旁挂文件）。以下操作只对测试数据执行。
 
 | 测试点 | 操作及通过条件 |
 | --- | --- |
 | M1 · 共用代码门禁 | 执行第二节的格式、严格 Clippy、默认库测试及专项命令。Windows 专有的 CIM 用例在 Mac 不会匹配，单独确认 `missing_marker_reaps_only_the_matching_live_process` 真实执行。保留测试名称、数量和失败输出。 |
-| M2 · 正常停录与强退 | 有持续弹幕的测试房间各录一场。正常停止第一场，记录时长、计数和旁挂文件。第二场产生至少两个分片后，仅强退该测试 HIVECAST，保留 FFmpeg，重新启动。核对 PID 归属、关单原因、分片清理、ffprobe 时长、首中尾抽帧、媒体库大小；第二次重启无重复成品。 |
+| M2 · 正常停录与强退 | 有持续弹幕的测试房间各录一场。正常停止第一场，记录时长、计数和旁挂文件。第二场产生至少两个分片后，仅强退该测试 OmniRec，保留 FFmpeg，重新启动。核对 PID 归属、关单原因、分片清理、ffprobe 时长、首中尾抽帧、媒体库大小；第二次重启无重复成品。 |
 | M3 · 缺失、无效及不可读的 PID | 在隔离录制中移走本场 PID 标记，再强退该应用；另开一个相同 FFmpeg 可执行文件，写到不同测试模板，路径含空格、中文和百分号。重启只回收本场进程，确认退出后才合并。另测正常停录已移除标记、PID 指向无关进程、标记格式错误或系统无法读取进程参数；未知归属时不得关单或清分片。 |
 | M4 · 同名 TS、清单、文件归属 | 运行 N1、N2、N3 对应夹具。另在 APFS 测试目录预置同名 TS 和两个旧临时文件并记录哈希。让首片已完成、后片只有原分片，分别暂时移走清单、截断 JSON、恢复正确副本，再重启两次。前两次不得失去数据库清单引用和后片；修复后两个成品可正确登记，旧文件哈希不变。 |
 | M5 · 写入失败、超过 200 条 | 运行 `real_media_registration_retry` 及 `pending_recording_after_two_hundred_candidates`。另在临时媒体目录撤去写权限测试收尾，再恢复权限。核对故障时成品、分片、错误提示；重试后只有一条登记且保留原成品修改时间。 |
 | M6 · 弹幕与媒体卡片 | 对单段崩溃样本核对 JSONL 完整消息数、库中计数和 ASS 的 Dialogue 数，保留截断尾行、已有字幕和二次启动的结果。开启“只看有弹幕”后能找到该场。两片场次首片后处理失败且母带存在、次片可播时，在媒体卡上实际点击重试和播放，分别命中首片、次片。用 61 段检查 60/61 提示、补齐后的汇总及提示消失。 |
 | M7 · 合并与回放 | 在临时库中加入一条无成品失败记录和两条有效录像，通过整房合并入口验证只合并有效输入；选中一条实际缺失的完成记录时应明确报错。验证 61 段登记重试、本地 HLS 播放及拖动、百万条弹幕窗口查询；记录峰值内存。 |
-| M8 · 内部包 | 用仓库固定工具链执行 `pnpm install --frozen-lockfile`、`bash scripts/build-dmg.sh`。对最终 DMG 执行 `hdiutil verify`，只读挂载，对卷内的 HIVECAST.app 执行 `codesign --verify --deep --strict --verbose=2`。确认可启动。内部 ad-hoc 产物只计入内部验收。 |
-| M9 · 公开分发 | 设置 `HIVECAST_PUBLIC_MACOS=true`、`APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_PASSWORD`，使用已装入钥匙串的 Developer ID Application 身份；CI 可通过加密 secrets 提供 `APPLE_CERTIFICATE` 和 `APPLE_CERTIFICATE_PASSWORD`。凭据只在封装环境注入。公开模式缺少身份或公证失败时必须停止。对成功包验证下列命令，同时留存两个公证请求结果及最终 DMG 的 SHA-256。 |
+| M8 · 内部包 | 用仓库固定工具链执行 `pnpm install --frozen-lockfile`、`bash scripts/build-dmg.sh`。对最终 DMG 执行 `hdiutil verify`，只读挂载，对卷内的 OmniRec.app 执行 `codesign --verify --deep --strict --verbose=2`。确认可启动。内部 ad-hoc 产物只计入内部验收。 |
+| M9 · 公开分发 | 设置 `OMNIREC_PUBLIC_MACOS=true`、`APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_PASSWORD`，使用已装入钥匙串的 Developer ID Application 身份；CI 可通过加密 secrets 提供 `APPLE_CERTIFICATE` 和 `APPLE_CERTIFICATE_PASSWORD`。凭据只在封装环境注入。公开模式缺少身份或公证失败时必须停止。对成功包验证下列命令，同时留存两个公证请求结果及最终 DMG 的 SHA-256。 |
 | M10 · 下载首开和覆盖升级 | 从浏览器下载同一哈希的公开 DMG，在干净 macOS 用户环境保留下载隔离属性，拖至 Applications 后由 Finder 首开，记录 Gatekeeper 结果。用测试旧版配置、历史录像及已登录的测试账号做覆盖升级，核对房间、凭据状态、历史、媒体路径和回放。 |
 | M11 · Mac 平台回归 | 分别录制 B 站、斗鱼、虎牙、抖音在播测试房间，检查画面、弹幕、停录、重开及四路并录；记录每路实录时长、ffprobe 时长和条数。账号续期和跨小时资源曲线分别记录，采用缩时样本时注明实际时长。 |
 

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "HIVECAST",
+  "productName": "OmniRec",
   "version": "0.1.0",
-  "identifier": "com.hivecast.desktop",
+  "identifier": "com.omnirec.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -21,11 +21,11 @@
   "bundle": {
     "active": true,
     "targets": ["app"],
-    "publisher": "HIVECAST",
-    "copyright": "© 2026 HIVECAST",
+    "publisher": "OmniRec",
+    "copyright": "© 2026 OmniRec",
     "category": "Video",
-    "shortDescription": "多平台直播录制与分屏观看",
-    "longDescription": "HIVECAST 是一套桌面端直播工具：同时录制哔哩哔哩、斗鱼、虎牙、抖音的直播间，支持四路分屏观看、弹幕记录、录制文件管理与任务追踪。",
+    "shortDescription": "全平台直播监控与自动录制工具",
+    "longDescription": "OmniRec 支持监控和自动录制哔哩哔哩、斗鱼、虎牙与抖音直播间，并提供四路分屏观看、弹幕记录、录制文件管理与任务追踪。",
     "icon": [
       "../assets/icons/app_icon/png/omnirec-app-icon-32x32.png",
       "../assets/icons/app_icon/png/omnirec-app-icon-16x16.png",

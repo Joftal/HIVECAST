@@ -1,6 +1,6 @@
 # 39 · M14 Cookie 加密存储
 
-> 目标：hivecast.db 落到别人的磁盘/云盘时，里面的登录态不能直接读出明文。
+> 目标：omnirec.db 落到别人的磁盘/云盘时，里面的登录态不能直接读出明文。
 
 ## §0 结论
 
@@ -34,7 +34,7 @@
 设计文档 docs/19 §4.3 原本写的是「Keychain（macOS）/ DPAPI（Windows）」。实际落地时否掉了，理由：
 
 1. **签名形态**：v1 是 ad-hoc 签名（没有 Developer ID 证书）。macOS 把钥匙串条目的 ACL 绑在二进制签名上，
-   每次重新打包签名都变，系统就会重新弹一次「hivecast 想访问钥匙串」；开发期每次 rebuild 都弹，比明文更烦。
+   每次重新打包签名都变，系统就会重新弹一次「omnirec 想访问钥匙串」；开发期每次 rebuild 都弹，比明文更烦。
 2. **Windows**：DPAPI 用当前用户凭据加密，换机/重装无法解密；而且它只解决「别的用户读不到」，
    对「把文件拷走」没有额外收益。
 3. **复杂度/收益比**：v1 是单机单用户桌面应用，真正的风险场景是**库文件被同步到网盘或随备份带走**，
@@ -46,7 +46,7 @@
 
 | 场景 | 是否能防 |
 | --- | --- |
-| 只拷走 `hivecast.db` | ✅ 看不到明文 |
+| 只拷走 `omnirec.db` | ✅ 看不到明文 |
 | 库文件进 iCloud / OneDrive / Time Machine | ✅ 密文 |
 | 同用户的恶意进程（能读 `secret.bin`） | ❌ 能解密 |
 | 拿到整块磁盘镜像 | ❌ 能解密（密钥同盘） |
@@ -55,7 +55,7 @@
 ## §3 密钥文件
 
 ```
-~/Library/Application Support/com.hivecast.desktop/secret.bin   # 32 字节随机
+~/Library/Application Support/com.omnirec.desktop/secret.bin   # 32 字节随机
 ```
 
 - 与库文件同目录；Unix 上 `chmod 0600`；

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
-use hivecast_ipc::{
+use omnirec_ipc::{
     BurnOptions, DouyinFollow, MediaFile, MediaItem, PlatformCount, QualitySegment, RecordSession,
     RemovedRoom, RoomRecord, SessionSummary, TaskRecord,
 };
@@ -335,7 +335,7 @@ impl Db {
         // 密钥跟库文件放一起；内存库（单测）落到临时目录，避免在仓库里生成文件。
         let key_path = match path.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => dir.join("secret.bin"),
-            _ => std::env::temp_dir().join(format!("hivecast-memory-{}.bin", std::process::id())),
+            _ => std::env::temp_dir().join(format!("omnirec-memory-{}.bin", std::process::id())),
         };
         let secret = crate::secret::Secret::load_or_create(&key_path)?;
         let db = Self {
@@ -2369,7 +2369,7 @@ impl Db {
         tx.execute_batch(TASK_EVENT_FTS_SCHEMA).map_err(db_err)?;
         // 即使旧库有回填标记，也要确认当前表能执行真正的 FTS 查询。
         tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM task_event_fts WHERE task_event_fts MATCH 'hivecast')",
+            "SELECT EXISTS(SELECT 1 FROM task_event_fts WHERE task_event_fts MATCH 'omnirec')",
             [],
             |row| row.get::<_, bool>(0),
         )
@@ -2441,7 +2441,7 @@ impl Db {
     }
 
     /// 追加一条阶段事件。id 由 SQLite 自增，传入值会被忽略。
-    pub fn task_event(&self, event: &hivecast_ipc::TaskEvent) -> Result<(), AppError> {
+    pub fn task_event(&self, event: &omnirec_ipc::TaskEvent) -> Result<(), AppError> {
         self.with_task_event_index(|conn, _| {
             conn.execute(
                 "INSERT INTO task_event (task_id, run_id, kind, stage, state, percent, message, at)
@@ -2502,7 +2502,7 @@ impl Db {
         only_failed: bool,
         platform: Option<&str>,
         limit: usize,
-    ) -> Result<hivecast_ipc::TaskEventSearch, AppError> {
+    ) -> Result<omnirec_ipc::TaskEventSearch, AppError> {
         let query = query.trim();
         // trigram 索引至少 3 个字符；短词与纯标点直接走 LIKE 和阶段/状态标签。
         let can_use_fts = query.chars().count() >= 3 && query.chars().any(char::is_alphanumeric);
@@ -2525,7 +2525,7 @@ impl Db {
         platform: Option<&str>,
         limit: usize,
         use_fts: bool,
-    ) -> rusqlite::Result<hivecast_ipc::TaskEventSearch> {
+    ) -> rusqlite::Result<omnirec_ipc::TaskEventSearch> {
         let pattern = like_pattern(query);
         let has_query = i64::from(!query.is_empty());
         let only_failed = i64::from(only_failed);
@@ -2607,7 +2607,7 @@ impl Db {
         hit_args.push(SqlValue::Integer(limit as i64));
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(hit_args.iter()), |row| {
-            Ok(hivecast_ipc::TaskEventHit {
+            Ok(omnirec_ipc::TaskEventHit {
                 id: row.get(0)?,
                 task_id: row.get(1)?,
                 run_id: row.get(2)?,
@@ -2627,7 +2627,7 @@ impl Db {
             })
         })?;
         let hits = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(hivecast_ipc::TaskEventSearch { total, hits })
+        Ok(omnirec_ipc::TaskEventSearch { total, hits })
     }
 
     /// 一页事件：before 为 (at, id) 游标，只取更早的事件；返回是否还有更早页。
@@ -2636,7 +2636,7 @@ impl Db {
         run_ids: &[String],
         before: Option<(i64, i64)>,
         limit: usize,
-    ) -> Result<hivecast_ipc::TaskEventPage, AppError> {
+    ) -> Result<omnirec_ipc::TaskEventPage, AppError> {
         self.task_event_window(run_ids, before, None, limit)
     }
 
@@ -2646,7 +2646,7 @@ impl Db {
         run_ids: &[String],
         after_id: i64,
         limit: usize,
-    ) -> Result<hivecast_ipc::TaskEventPage, AppError> {
+    ) -> Result<omnirec_ipc::TaskEventPage, AppError> {
         self.task_event_window(run_ids, None, Some(after_id), limit)
     }
 
@@ -2656,9 +2656,9 @@ impl Db {
         before: Option<(i64, i64)>,
         after_id: Option<i64>,
         limit: usize,
-    ) -> Result<hivecast_ipc::TaskEventPage, AppError> {
+    ) -> Result<omnirec_ipc::TaskEventPage, AppError> {
         if run_ids.is_empty() {
-            return Ok(hivecast_ipc::TaskEventPage {
+            return Ok(omnirec_ipc::TaskEventPage {
                 events: Vec::new(),
                 has_more: false,
             });
@@ -2697,7 +2697,7 @@ impl Db {
             let mut stmt = conn.prepare(&sql).map_err(db_err)?;
             let rows = stmt
                 .query_map(rusqlite::params_from_iter(values), |row| {
-                    Ok(hivecast_ipc::TaskEvent {
+                    Ok(omnirec_ipc::TaskEvent {
                         id: row.get(0)?,
                         task_id: row.get(1)?,
                         run_id: row.get(2)?,
@@ -2724,7 +2724,7 @@ impl Db {
         if after_id.is_none() {
             events.reverse();
         }
-        Ok(hivecast_ipc::TaskEventPage { events, has_more })
+        Ok(omnirec_ipc::TaskEventPage { events, has_more })
     }
 
     pub fn task_finish(
@@ -4314,7 +4314,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn temp_db(tag: &str) -> (Db, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("hivecast-db-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("omnirec-db-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("建临时目录失败");
         let path = dir.join("t.db");
@@ -4503,7 +4503,7 @@ mod tests {
     fn orphan_close_uses_part_mtime_for_duration() {
         use std::time::{Duration, UNIX_EPOCH};
         let (db, _path) = temp_db("orphan");
-        let dir = std::env::temp_dir().join(format!("hivecast-orphan-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("omnirec-orphan-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("建目录失败");
         let final_path = dir.join("崩溃场.mp4");
         let part = crate::segment::part_name(&final_path, 0);
@@ -5451,7 +5451,7 @@ mod tests {
     #[test]
     fn task_events_and_running_start_are_persisted_in_order() {
         let (db, _path) = temp_db("task-events");
-        let record = hivecast_ipc::TaskRecord {
+        let record = omnirec_ipc::TaskRecord {
             id: "finalize:s1".into(),
             kind: "finalize".into(),
             title: "a.flv".into(),
@@ -5485,7 +5485,7 @@ mod tests {
             (160, "merging", "running", 5),
             (200, "done", "done", 100),
         ] {
-            db.task_event(&hivecast_ipc::TaskEvent {
+            db.task_event(&omnirec_ipc::TaskEvent {
                 id: 0,
                 task_id: "finalize:s1".into(),
                 run_id: Some("session:s1".into()),
@@ -5587,7 +5587,7 @@ mod tests {
                 300,
             ),
         ] {
-            db.task_event(&hivecast_ipc::TaskEvent {
+            db.task_event(&omnirec_ipc::TaskEvent {
                 id: 0,
                 task_id: task.into(),
                 run_id: Some(run.into()),
@@ -5655,7 +5655,7 @@ mod tests {
             ("postprocessing", "failed", "transcode failed", 20),
             ("recording", "done", "录制开始", 30),
         ] {
-            db.task_event(&hivecast_ipc::TaskEvent {
+            db.task_event(&omnirec_ipc::TaskEvent {
                 id: 0,
                 task_id: format!("task:{at}"),
                 run_id: Some(format!("task:{at}")),
@@ -5692,7 +5692,7 @@ mod tests {
     #[test]
     fn task_event_fts_backfills_old_events_once() {
         let (db, _path) = temp_db("task-event-fts-backfill");
-        db.task_event(&hivecast_ipc::TaskEvent {
+        db.task_event(&omnirec_ipc::TaskEvent {
             id: 0,
             task_id: "post:s-a1".into(),
             run_id: Some("session:s-a1".into()),
@@ -5746,7 +5746,7 @@ mod tests {
     #[test]
     fn broken_task_event_index_allows_startup_writes_and_later_backfill() {
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("hivecast.db");
+        let path = folder.path().join("omnirec.db");
         let db = Db::open(&path).unwrap();
         db.lock()
             .execute_batch(
@@ -5758,7 +5758,7 @@ mod tests {
 
         let db = Db::open(&path).unwrap();
         assert!(!db.fts_ready.load(std::sync::atomic::Ordering::Relaxed));
-        db.task_event(&hivecast_ipc::TaskEvent {
+        db.task_event(&omnirec_ipc::TaskEvent {
             id: 0,
             task_id: "post:legacy".into(),
             run_id: Some("session:legacy".into()),
@@ -5792,9 +5792,9 @@ mod tests {
     #[test]
     fn task_event_search_recovers_from_a_missing_index_without_restart() {
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("hivecast.db");
+        let path = folder.path().join("omnirec.db");
         let db = Db::open(&path).unwrap();
-        let mut event = hivecast_ipc::TaskEvent {
+        let mut event = omnirec_ipc::TaskEvent {
             id: 0,
             task_id: "phase:recovery".into(),
             run_id: Some("session:recovery".into()),
@@ -5844,8 +5844,8 @@ mod tests {
     #[test]
     fn task_event_writes_recover_when_the_index_fails_before_any_search() {
         let folder = tempfile::tempdir().unwrap();
-        let db = Db::open(&folder.path().join("hivecast.db")).unwrap();
-        let event = hivecast_ipc::TaskEvent {
+        let db = Db::open(&folder.path().join("omnirec.db")).unwrap();
+        let event = omnirec_ipc::TaskEvent {
             id: 0,
             task_id: "phase:retry".into(),
             run_id: Some("session:retry".into()),
@@ -5882,7 +5882,7 @@ mod tests {
     #[test]
     fn task_event_pruning_retries_the_transaction_after_index_failure() {
         let folder = tempfile::tempdir().unwrap();
-        let db = Db::open(&folder.path().join("hivecast.db")).unwrap();
+        let db = Db::open(&folder.path().join("omnirec.db")).unwrap();
         db.exec_batch_for_test(
             "INSERT INTO task_event (task_id, kind, stage, state, percent, message, at)
              VALUES ('phase:old', 'post', 'thumbnail', 'done', 100, 'old event', 10),
@@ -5901,7 +5901,7 @@ mod tests {
     fn task_events_keeps_the_newest_events_when_capped() {
         let (db, _path) = temp_db("task-event-newest");
         for at in 1..=5 {
-            db.task_event(&hivecast_ipc::TaskEvent {
+            db.task_event(&omnirec_ipc::TaskEvent {
                 id: 0,
                 task_id: "post:s1".into(),
                 run_id: Some("session:s1".into()),
@@ -5927,7 +5927,7 @@ mod tests {
     fn task_event_page_walks_older_with_a_stable_cursor() {
         let (db, _path) = temp_db("task-event-page");
         for at in 1..=5 {
-            db.task_event(&hivecast_ipc::TaskEvent {
+            db.task_event(&omnirec_ipc::TaskEvent {
                 id: 0,
                 task_id: "post:s1".into(),
                 run_id: Some("session:s1".into()),
@@ -5983,7 +5983,7 @@ mod tests {
         let db = Db::open(Path::new(":memory:")).unwrap();
         let ids: Vec<String> = vec!["session:parent".into(), "session:clip".into()];
         let append = |sequence: i64| {
-            db.task_event(&hivecast_ipc::TaskEvent {
+            db.task_event(&omnirec_ipc::TaskEvent {
                 id: 0,
                 task_id: "post:fixture".into(),
                 run_id: Some(ids[sequence as usize % ids.len()].clone()),
@@ -6026,7 +6026,7 @@ mod tests {
         let (db, _path) = temp_db("task-event-chunks");
         let ids: Vec<String> = (0..1_200).map(|i| format!("session:{i}")).collect();
         // 只给最后一个 Run 写事件；1200 个 IN 绑定必须自动分组，不能直接报错。
-        db.task_event(&hivecast_ipc::TaskEvent {
+        db.task_event(&omnirec_ipc::TaskEvent {
             id: 0,
             task_id: "phase:thumbnail:1199".into(),
             run_id: Some("session:1199".into()),
@@ -6109,7 +6109,7 @@ mod tests {
             ("recent", "session:3", 2_000),
             ("gone", "session:4", 100),
         ] {
-            db.task_event(&hivecast_ipc::TaskEvent {
+            db.task_event(&omnirec_ipc::TaskEvent {
                 id: 0,
                 task_id: task.into(),
                 run_id: Some(run.into()),
@@ -6159,7 +6159,7 @@ mod tests {
             )
             .expect("seed task");
         for (task, at) in [("job:1", 2_000), ("phase:post:s1", 2_000), ("gone", 2_000)] {
-            db.task_event(&hivecast_ipc::TaskEvent {
+            db.task_event(&omnirec_ipc::TaskEvent {
                 id: 0,
                 task_id: task.into(),
                 run_id: Some("session:s1".into()),
@@ -6200,7 +6200,7 @@ mod tests {
                     params![format!("t{i}"), 1_000 + i],
                 )
                 .expect("seed task");
-            db.task_event(&hivecast_ipc::TaskEvent {
+            db.task_event(&omnirec_ipc::TaskEvent {
                 id: 0,
                 task_id: format!("t{i}"),
                 run_id: Some(format!("session:{i}")),
@@ -6548,7 +6548,7 @@ mod tests {
     fn failed_burn_publication_clears_the_receipt() {
         let (db, _path) = temp_db("burn-rollback");
         let dir =
-            std::env::temp_dir().join(format!("hivecast-burn-rollback-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("omnirec-burn-rollback-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("show.flv");
         std::fs::write(&source, b"source").unwrap();

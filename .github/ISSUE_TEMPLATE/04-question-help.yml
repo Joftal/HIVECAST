@@ -22,7 +22,7 @@ body:
     id: env
     attributes:
       label: 版本与运行环境（可选）
-      placeholder: "HIVECAST v0.1.0 | macOS aarch64 | FFmpeg 9.0.2"
+      placeholder: "OmniRec v0.1.0 | macOS aarch64 | FFmpeg 9.0.2"
 
   - type: textarea
     id: question

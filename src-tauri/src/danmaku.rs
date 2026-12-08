@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
-use hivecast_ipc::{DanmakuBatch, DanmakuEmote, DanmakuMessage, RoomRecord, SuperChatInfo};
+use omnirec_ipc::{DanmakuBatch, DanmakuEmote, DanmakuMessage, RoomRecord, SuperChatInfo};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
@@ -1873,7 +1873,7 @@ mod tests {
 
     #[test]
     fn record_rules_keep_chat_and_unknown_kinds() {
-        let dir = std::env::temp_dir().join(format!("hivecast-danmaku-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-danmaku-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("record.jsonl");
         let writer =
@@ -1895,7 +1895,7 @@ mod tests {
 
     #[test]
     fn writer_omits_user_field_when_absent() {
-        let dir = std::env::temp_dir().join(format!("hivecast-danmaku-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-danmaku-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("user.jsonl");
         let writer = RecordWriter::new(&path, RecordRules::new(true, true, true)).expect("writer");
@@ -1927,7 +1927,7 @@ mod tests {
 
     #[test]
     fn finished_writer_drops_events_that_arrive_after_stop() {
-        let dir = std::env::temp_dir().join(format!("hivecast-danmaku-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-danmaku-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("late.jsonl");
         let writer = RecordWriter::new(&path, RecordRules::new(true, true, true)).expect("writer");
@@ -1946,7 +1946,7 @@ mod tests {
 
     #[test]
     fn writer_keeps_duplicate_events() {
-        let dir = std::env::temp_dir().join(format!("hivecast-danmaku-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-danmaku-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("duplicate.jsonl");
         let writer = RecordWriter::new(&path, RecordRules::default()).expect("writer");
@@ -1963,7 +1963,7 @@ mod tests {
 
     #[test]
     fn empty_record_file_is_removed() {
-        let dir = std::env::temp_dir().join(format!("hivecast-danmaku-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-danmaku-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("empty.jsonl");
         let writer =
@@ -2138,7 +2138,7 @@ mod tests {
 
     #[test]
     fn writer_persists_emote_for_replay() {
-        let dir = std::env::temp_dir().join(format!("hivecast-danmaku-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-danmaku-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("emote.jsonl");
         let writer = RecordWriter::new(&path, RecordRules::new(true, true, true)).expect("writer");
@@ -2221,7 +2221,7 @@ mod tests {
 
     #[test]
     fn writer_persists_super_chat_for_replay() {
-        let dir = std::env::temp_dir().join(format!("hivecast-danmaku-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omnirec-danmaku-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("super-chat.jsonl");
         let writer = RecordWriter::new(&path, RecordRules::new(true, true, true)).expect("writer");
@@ -2717,7 +2717,7 @@ async fn douyu_once(
             }
             _ = stats_tick.tick() => {
                 tracing::debug!(
-                    target: "hivecast_lib::danmaku",
+                    target: "omnirec_lib::danmaku",
                     room = %conn.room.room_key,
                     frames,
                     parsed,

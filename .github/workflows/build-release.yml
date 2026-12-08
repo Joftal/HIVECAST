@@ -162,7 +162,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.validate.outputs.version }}
-          HIVECAST_PUBLIC_MACOS: ${{ inputs.sign_macos && 'true' || 'false' }}
+          OMNIREC_PUBLIC_MACOS: ${{ inputs.sign_macos && 'true' || 'false' }}
           APPLE_SIGNING_IDENTITY: ${{ inputs.sign_macos && secrets.APPLE_SIGNING_IDENTITY || '' }}
           APPLE_CERTIFICATE: ${{ inputs.sign_macos && secrets.APPLE_CERTIFICATE || '' }}
           APPLE_CERTIFICATE_PASSWORD: ${{ inputs.sign_macos && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
@@ -173,8 +173,8 @@ jobs:
           set -euo pipefail
           bash scripts/build-dmg.sh --target aarch64-apple-darwin --no-build
           mkdir -p release-assets
-          dmg="release-assets/HIVECAST-v${VERSION}-macOS-arm64.dmg"
-          cp "src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/HIVECAST_${VERSION}_arm64.dmg" "$dmg"
+          dmg="release-assets/OmniRec-v${VERSION}-macOS-arm64.dmg"
+          cp "src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/OmniRec_${VERSION}_arm64.dmg" "$dmg"
           shasum -a 256 "$dmg"
 
       - name: Smoke test macOS app
@@ -186,7 +186,7 @@ jobs:
           mount="$(mktemp -d)"
           trap 'detach_dmg "$mount" || hdiutil detach "$mount" -force >/dev/null 2>&1 || true; rmdir "$mount" 2>/dev/null || true' EXIT
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" release-assets/*.dmg
-          bundle="$mount/HIVECAST.app"
+          bundle="$mount/OmniRec.app"
           codesign --verify --deep --strict "$bundle"
           executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")"
           archs="$(lipo -archs "$bundle/Contents/MacOS/$executable")"
@@ -195,12 +195,12 @@ jobs:
             echo "::error::macOS 产物架构与发布范围不符（期望 arm64，实际：$archs）"
             exit 1
           fi
-          "$bundle/Contents/MacOS/$executable" >/tmp/hivecast-smoke.log 2>&1 &
+          "$bundle/Contents/MacOS/$executable" >/tmp/omnirec-smoke.log 2>&1 &
           pid=$!
           sleep 10
           if ! kill -0 "$pid" 2>/dev/null; then
             echo "::error::应用启动后 10 秒内退出"
-            cat /tmp/hivecast-smoke.log
+            cat /tmp/omnirec-smoke.log
             exit 1
           fi
           kill "$pid"
@@ -215,24 +215,24 @@ jobs:
           $ErrorActionPreference = "Stop"
           pnpm tauri build --no-bundle
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = "src-tauri/target/release/hivecast.exe"
+          $exe = "src-tauri/target/release/omnirec.exe"
           if (-not (Test-Path $exe)) { throw "未找到 $exe" }
 
           cargo build --manifest-path src-tauri/installer-win/Cargo.toml --release --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $stub = "src-tauri/installer-win/target/release/hivecast-installer.exe"
+          $stub = "src-tauri/installer-win/target/release/omnirec-installer.exe"
           if (-not (Test-Path $stub)) { throw "未找到 $stub" }
 
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          $setupOut = "release-assets/HIVECAST-v$env:VERSION-Windows-x64-setup.exe"
+          $setupOut = "release-assets/OmniRec-v$env:VERSION-Windows-x64-setup.exe"
           . ./scripts/ci/windows-process.ps1
           Invoke-Installer $stub @("--pack", $stub, $exe, $env:VERSION, $setupOut)
 
           $stage = Join-Path $env:RUNNER_TEMP "portable-stage"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item $exe "$stage/HIVECAST.exe"
-          $zipOut = "release-assets/HIVECAST-v$env:VERSION-Windows-x64-portable.zip"
-          Compress-Archive -Path "$stage/HIVECAST.exe" -DestinationPath $zipOut -Force
+          Copy-Item $exe "$stage/omnirec.exe"
+          $zipOut = "release-assets/OmniRec-v$env:VERSION-Windows-x64-portable.zip"
+          Compress-Archive -Path "$stage/omnirec.exe" -DestinationPath $zipOut -Force
           Get-FileHash $setupOut, $zipOut -Algorithm SHA256 | Format-Table -AutoSize
 
       - name: Smoke test Windows app
@@ -242,23 +242,23 @@ jobs:
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $expectedHash = (Get-FileHash "src-tauri/target/release/hivecast.exe").Hash
+          $expectedHash = (Get-FileHash "src-tauri/target/release/omnirec.exe").Hash
 
           # 1. Verify modern Liquid Glass installer SFX self-test, silent install, launch, and silent uninstall.
           $setup = Get-Item "release-assets/*-Windows-x64-setup.exe"
           . ./scripts/ci/windows-process.ps1
           Invoke-Installer $setup.FullName @("--self-test")
-          $installDir = Join-Path $env:RUNNER_TEMP "HIVECAST 安装测试"
+          $installDir = Join-Path $env:RUNNER_TEMP "OmniRec 安装测试"
           Invoke-Installer $setup.FullName @("--silent", "--dir", $installDir, "--no-shortcut")
 
-          $installedExe = Join-Path $installDir "HIVECAST.exe"
+          $installedExe = Join-Path $installDir "omnirec.exe"
           $uninstExe = Join-Path $installDir "uninstall.exe"
-          if (-not (Test-Path $installedExe)) { throw "静默安装后未找到 HIVECAST.exe" }
+          if (-not (Test-Path $installedExe)) { throw "静默安装后未找到 omnirec.exe" }
           if (-not (Test-Path $uninstExe)) { throw "静默安装后未找到 uninstall.exe" }
           if ((Get-FileHash $installedExe).Hash -ne $expectedHash) {
-            throw "安装版 HIVECAST.exe 哈希校验失败"
+            throw "安装版 omnirec.exe 哈希校验失败"
           }
-          $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\HIVECAST"
+          $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\omnirec"
           $reg = Get-ItemProperty -Path $regPath
           if ($reg.DisplayVersion -ne $env:VERSION) {
             throw "卸载注册表版本不匹配: $($reg.DisplayVersion)"
@@ -284,12 +284,12 @@ jobs:
           }
 
           # 验证 Windows 安装目录优先模式：data / cache / logs / webview / Recording 全部落在安装目录内。
-          foreach ($sub in @("data\hivecast.db", "data\secret.bin", "cache", "logs", "webview", "Recording")) {
+          foreach ($sub in @("data\omnirec.db", "data\secret.bin", "cache", "logs", "webview", "Recording")) {
             if (-not (Test-Path -LiteralPath (Join-Path $installDir $sub))) {
               throw "安装目录优先模式未在安装目录生成预期路径：$sub"
             }
           }
-          $webviewMarker = Join-Path $installDir "webview\.hivecast-webview"
+          $webviewMarker = Join-Path $installDir "webview\.omnirec-webview"
           if (-not (Test-Path -LiteralPath $webviewMarker)) {
             throw "安装目录优先模式未写入 WebView2 创建标记：$webviewMarker"
           }
@@ -299,14 +299,14 @@ jobs:
           while ((Test-Path -LiteralPath $uninstExe) -and [DateTime]::UtcNow -lt $deadline) {
             Start-Sleep -Milliseconds 200
           }
-          if (Test-Path -LiteralPath $installedExe) { throw "静默卸载后 HIVECAST.exe 仍存在" }
+          if (Test-Path -LiteralPath $installedExe) { throw "静默卸载后 omnirec.exe 仍存在" }
           if (Test-Path -LiteralPath $uninstExe) { throw "静默卸载后 uninstall.exe 仍存在" }
           if (Test-Path $regPath) { throw "静默卸载后卸载注册表仍存在" }
-          $startShortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\HIVECAST.lnk"
+          $startShortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\OmniRec.lnk"
           if (Test-Path -LiteralPath $startShortcut) { throw "静默卸载后开始菜单快捷方式仍存在" }
           # 默认卸载应清除程序与运行期缓存/日志/webview，仅保留用户数据 data/ 与录像目录 Recording/。
           $remaining = @(Get-ChildItem -Force -LiteralPath $installDir | Select-Object -ExpandProperty Name | Sort-Object)
-          if (($remaining -join ',') -ne '.hivecast-install,data,Recording') {
+          if (($remaining -join ',') -ne '.omnirec-install,data,Recording') {
             if (Test-Path -LiteralPath (Join-Path $installDir "webview")) {
               Get-ChildItem -Force -Recurse -LiteralPath (Join-Path $installDir "webview") | ForEach-Object {
                 Write-Host ("webview 残留: " + $_.FullName.Substring($installDir.Length + 1))
@@ -314,8 +314,8 @@ jobs:
             }
             throw "默认卸载后安装目录残留不符合预期（期望安装标记、data、Recording）：$($remaining -join ', ')"
           }
-          if (-not (Test-Path -LiteralPath (Join-Path $installDir "data\hivecast.db"))) {
-            throw "默认卸载后 data\hivecast.db 被误删"
+          if (-not (Test-Path -LiteralPath (Join-Path $installDir "data\omnirec.db"))) {
+            throw "默认卸载后 data\omnirec.db 被误删"
           }
 
           # 验证卸载保留 data/ + Recording/ 后，重新安装到原目录可以无缝复用，且 --purge-data 可清除 data/ 仍保留 Recording/。
@@ -326,7 +326,7 @@ jobs:
             Start-Sleep -Milliseconds 200
           }
           $afterPurge = @(Get-ChildItem -Force -LiteralPath $installDir | Select-Object -ExpandProperty Name | Sort-Object)
-          if (($afterPurge -join ',') -ne ".hivecast-install,Recording") {
+          if (($afterPurge -join ',') -ne ".omnirec-install,Recording") {
             throw "--purge-data 卸载后应仅保留安装标记与 Recording/，实际：$($afterPurge -join ', ')"
           }
 
@@ -334,17 +334,17 @@ jobs:
           $zip = Get-Item "release-assets/*-Windows-x64-portable.zip"
           $folder = Join-Path $env:RUNNER_TEMP "绿色版 smoke"
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $folder
-          $exe = Join-Path $folder "HIVECAST.exe"
+          $exe = Join-Path $folder "omnirec.exe"
           if ((Get-FileHash $exe).Hash -ne $expectedHash) {
             throw "绿色版解压校验失败"
           }
           Write-Host "smoke ok (installer + portable) pid=$($p.Id)"
-          ./scripts/ci/windows-upgrade-smoke.ps1 -Setup $setup.FullName -Stub "src-tauri/installer-win/target/release/hivecast-installer.exe"
+          ./scripts/ci/windows-upgrade-smoke.ps1 -Setup $setup.FullName -Stub "src-tauri/installer-win/target/release/omnirec-installer.exe"
 
       - name: Upload packaged artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: hivecast-${{ matrix.artifact }}
+          name: omnirec-${{ matrix.artifact }}
           path: release-assets/*
           if-no-files-found: error
           retention-days: 14
@@ -395,9 +395,9 @@ jobs:
             exit 1
           fi
           packages=(
-            "HIVECAST-v${VERSION}-Windows-x64-setup.exe"
-            "HIVECAST-v${VERSION}-Windows-x64-portable.zip"
-            "HIVECAST-v${VERSION}-macOS-arm64.dmg"
+            "OmniRec-v${VERSION}-Windows-x64-setup.exe"
+            "OmniRec-v${VERSION}-Windows-x64-portable.zip"
+            "OmniRec-v${VERSION}-macOS-arm64.dmg"
           )
           attachments=()
           for package in "${packages[@]}"; do
@@ -439,7 +439,7 @@ jobs:
           gh release create "v$VERSION" "${attachments[@]}" release-assets/SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "HIVECAST v$VERSION" \
+            --title "OmniRec v$VERSION" \
             --notes-file release-notes.md \
             "${args[@]}"
 

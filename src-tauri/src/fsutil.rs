@@ -140,7 +140,7 @@ mod tests {
     fn wrapper_still_refuses_to_overwrite() {
         let dir = tempfile::tempdir().unwrap();
         let staged = tempfile::Builder::new()
-            .prefix(".hivecast-test-")
+            .prefix(".omnirec-test-")
             .tempfile_in(dir.path())
             .unwrap();
         std::fs::write(staged.path(), b"new").unwrap();
@@ -158,7 +158,7 @@ mod tests {
     fn wrapper_publishes_a_new_name() {
         let dir = tempfile::tempdir().unwrap();
         let staged = tempfile::Builder::new()
-            .prefix(".hivecast-test-")
+            .prefix(".omnirec-test-")
             .tempfile_in(dir.path())
             .unwrap();
         std::fs::write(staged.path(), b"new").unwrap();
@@ -169,20 +169,20 @@ mod tests {
     }
 
     /// 在挂载的 exFAT/FAT32 目录上运行：
-    /// `HIVECAST_EXFAT_DIR=/Volumes/... cargo test exfat -- --ignored --nocapture`
+    /// `OMNIREC_EXFAT_DIR=/Volumes/... cargo test exfat -- --ignored --nocapture`
     #[test]
     #[ignore = "需要一块可写的 exFAT/FAT32 测试盘"]
     fn exfat_noclobber_regression() {
-        let dir = std::env::var_os("HIVECAST_EXFAT_DIR")
+        let dir = std::env::var_os("OMNIREC_EXFAT_DIR")
             .map(std::path::PathBuf::from)
-            .expect("设置 HIVECAST_EXFAT_DIR");
+            .expect("设置 OMNIREC_EXFAT_DIR");
         let staged = tempfile::Builder::new()
-            .prefix(".hivecast-exfat-")
+            .prefix(".omnirec-exfat-")
             .tempfile_in(&dir)
             .unwrap();
         std::fs::write(staged.path(), b"exfat").unwrap();
         let raw = staged.into_temp_path();
-        let dest = dir.join(format!("hivecast-exfat-{}.bin", uuid::Uuid::new_v4()));
+        let dest = dir.join(format!("omnirec-exfat-{}.bin", uuid::Uuid::new_v4()));
 
         #[cfg(unix)]
         {
@@ -194,7 +194,7 @@ mod tests {
             );
 
             let staged = tempfile::Builder::new()
-                .prefix(".hivecast-exfat-")
+                .prefix(".omnirec-exfat-")
                 .tempfile_in(&dir)
                 .unwrap();
             std::fs::write(staged.path(), b"exfat").unwrap();
@@ -211,7 +211,7 @@ mod tests {
 
         // 双端均验证目标已存在时绝不覆盖且返回 AlreadyExists。
         let second = tempfile::Builder::new()
-            .prefix(".hivecast-exfat-")
+            .prefix(".omnirec-exfat-")
             .tempfile_in(&dir)
             .unwrap();
         std::fs::write(second.path(), b"overwrite").unwrap();
@@ -230,7 +230,7 @@ mod tests {
         std::fs::write(&dest, b"old").unwrap();
 
         let staged = tempfile::Builder::new()
-            .prefix(".hivecast-test-")
+            .prefix(".omnirec-test-")
             .tempfile_in(dir.path())
             .unwrap();
         let err = persist_named_fallback(
@@ -245,7 +245,7 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), b"old");
 
         let staged_path = tempfile::Builder::new()
-            .prefix(".hivecast-test-")
+            .prefix(".omnirec-test-")
             .tempfile_in(dir.path())
             .unwrap()
             .into_temp_path();
@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(destination_state(&dest), DestState::Exists);
 
         let staged = tempfile::Builder::new()
-            .prefix(".hivecast-test-")
+            .prefix(".omnirec-test-")
             .tempfile_in(dir.path())
             .unwrap()
             .into_temp_path();

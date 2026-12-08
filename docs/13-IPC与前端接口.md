@@ -141,7 +141,7 @@ if !emitter.has_listeners("danmaku://message") { return; }
 
 ## 5. 与参考项目 API 的映射
 
-| bililive-go | HIVECAST 命令 | 说明 |
+| bililive-go | OmniRec 命令 | 说明 |
 | --- | --- | --- |
 | `GET /api/lives` | `rooms_list` | 数组 → 分页对象 |
 | `POST /api/lives` | `rooms_add` | 支持批量 |
