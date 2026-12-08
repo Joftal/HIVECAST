@@ -1094,7 +1094,7 @@ document.getElementById("browseBtn").addEventListener("click", () => {
   state.browsing = true;
   document.getElementById("browseBtn").disabled = true;
   document.getElementById("installBtn").disabled = true;
-  send("browse", { currentDir: document.getElementById("installDirInput").value });
+  send("browse", { currentDir: document.getElementById("installDirInput").value, lang: state.lang });
 });
 document.getElementById("installBtn").addEventListener("click", () => {
   if (state.busy || state.browsing) return;
@@ -1107,11 +1107,12 @@ document.getElementById("installBtn").addEventListener("click", () => {
   setProgress(2, 0);
   send("install", {
     dir: state.installDir,
-    desktopShortcut: document.getElementById("shortcutCheck").checked
+    desktopShortcut: document.getElementById("shortcutCheck").checked,
+    lang: state.lang
   });
 });
 document.getElementById("launchBtn").addEventListener("click", () => {
-  send("launch", { exePath: state.installedExe });
+  send("launch", { exePath: state.installedExe, lang: state.lang });
 });
 document.getElementById("finishBtn").addEventListener("click", () => send("close"));
 document.getElementById("uninstallDoneBtn").addEventListener("click", () => send("close"));
@@ -1126,7 +1127,8 @@ document.getElementById("confirmUninstallBtn").addEventListener("click", () => {
   setProgress(35, 0);
   send("uninstall", {
     dir: state.installDir,
-    purgeData: document.getElementById("purgeDataCheck").checked
+    purgeData: document.getElementById("purgeDataCheck").checked,
+    lang: state.lang
   });
 });
 

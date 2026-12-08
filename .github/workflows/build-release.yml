@@ -53,14 +53,20 @@ jobs:
       - name: Check version and release channel
         id: check
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           PRERELEASE: ${{ inputs.prerelease }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           set -euo pipefail
           node scripts/ci/set-version.mjs --check "$VERSION"
           if [[ "$VERSION" == *-* ]]; then IS_PRE=true; else IS_PRE=false; fi
           if [[ "$IS_PRE" != "$PRERELEASE" ]]; then
             echo "::error::版本号 $VERSION 与 prerelease=$PRERELEASE 不一致：带 - 后缀必须勾选预发布，正式版不能勾选"
+            exit 1
+          fi
+          if [[ "$PUBLISH" == "true" ]] && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
+            echo "::error::tag v$VERSION 已存在，提前中止发布避免浪费双端构建"
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"

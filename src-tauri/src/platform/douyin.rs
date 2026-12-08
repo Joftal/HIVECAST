@@ -330,7 +330,11 @@ impl PlatformAdapter for DouyinAdapter {
             area_name: None,
             // status: 2 直播中，4 已结束；room_status 同理（0 在播，2 结束）。
             is_live: payload.status == 2,
-            started_at: payload.start_time.or(payload.create_time),
+            started_at: if payload.status == 2 {
+                payload.start_time.or(payload.create_time)
+            } else {
+                None
+            },
             online: payload
                 .user_count_str
                 .as_deref()

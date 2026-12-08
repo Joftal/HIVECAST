@@ -1532,7 +1532,11 @@ async fn revalidate_inner(db: &Db, app: &AppHandle, force: bool) {
                 let _ = refresh_once(db, app, true).await;
             }
         }
-        Ok(Check::Transient) | Err(_) => {}
+        Ok(Check::Transient) | Err(_) => {
+            // 瞬态网络失败不锁死整整 6 小时：回退到 10 分钟后重试。
+            let retry_clock = now.saturating_sub(REVALIDATE_EVERY.saturating_sub(600));
+            REVALIDATED_AT.store(retry_clock, Ordering::Relaxed);
+        }
     }
 }
 

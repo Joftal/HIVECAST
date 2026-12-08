@@ -89,7 +89,7 @@ async fn fetch_chunk(room_ids: &[String], cookie: &str) -> Result<BatchStatuses,
         .header(reqwest::header::COOKIE, cookie)
         .send()
         .await
-        .map_err(|err| PlatformError::Network(format!("{FEED_API} → {err}")))?;
+        .map_err(|err| PlatformError::Network(format!("{FEED_API} → {}", err.without_url())))?;
 
     if !response.status().is_success() {
         let status = response.status().as_u16();
@@ -113,7 +113,7 @@ async fn fetch_chunk(room_ids: &[String], cookie: &str) -> Result<BatchStatuses,
     if body.trim().is_empty() {
         return Err(PlatformError::Upstream {
             code: 0,
-            message: "抖音关注批量状态返回空响应（Cookie、a_bogus 或风控校验失败）".into(),
+            message: "抖音关注批量状态返回空响应（Cookie 或签名参数无效）".into(),
         });
     }
     let root: Value = serde_json::from_str(&body)

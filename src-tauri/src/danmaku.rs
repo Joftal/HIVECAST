@@ -222,6 +222,11 @@ impl DanmakuHub {
         let rooms = self.rooms.lock().expect("弹幕房间表被污染");
         let Some(conn) = rooms.get(&room.id) else {
             drop(rooms);
+            // 并发 shutdown/release 移除房间时先关闭并清理新建的 0 字节文件，避免媒体目录留空 .jsonl。
+            let (finished_path, count) = writer.finish();
+            if count == 0 {
+                let _ = std::fs::remove_file(&finished_path);
+            }
             self.release(&room.id);
             return None;
         };
@@ -3300,7 +3305,11 @@ async fn run_huya_room(app: AppHandle, conn: Arc<RoomConn>) {
         if conn.closed.load(Ordering::SeqCst) {
             break;
         }
-        match huya_once(&app, &conn, &mut backoff).await {
+        let mut batch: Vec<DanmakuMessage> = Vec::new();
+        let result = huya_once(&app, &conn, &mut batch, &mut backoff).await;
+        // 无论正常退出还是断线重连，先冲刷最后一批，避免丢失断连前 200ms 内的弹幕。
+        flush(&app, &conn, &mut batch);
+        match result {
             Ok(()) => break,
             Err(err) => {
                 tracing::warn!(room = %conn.room.room_key, %err, "虎牙弹幕连接中断");
@@ -3324,6 +3333,7 @@ fn huya_read_timed_out(last: Instant, now: Instant) -> bool {
 async fn huya_once(
     app: &AppHandle,
     conn: &Arc<RoomConn>,
+    batch: &mut Vec<DanmakuMessage>,
     backoff: &mut Duration,
 ) -> Result<(), String> {
     let ids = huya_ids(&conn.room.room_key).await?;
@@ -3380,7 +3390,6 @@ async fn huya_once(
 
     let mut window_start = Instant::now();
     let mut count = 0u32;
-    let mut batch: Vec<DanmakuMessage> = Vec::new();
     // 固定节拍的 200ms 批次定时器。不能在 select! 里每轮新建 sleep：
     // 弹幕连续不断时 sleep 会被反复取消，flush 永远轮不到，整批消息卡到断线。
     let mut batch_tick = tokio::time::interval(BATCH_WINDOW);
@@ -3403,7 +3412,7 @@ async fn huya_once(
                         }
                         for event in huya_events(&data, ids.uid) {
                             // 不去重：平台重复帧也完整保留，录制落盘优先。
-                            accept(conn, &mut window_start, &mut count, &mut batch, event.message);
+                            accept(conn, &mut window_start, &mut count, batch, event.message);
                         }
                     }
                     Some(Ok(WsMessage::Close(_))) => return Err("虎牙弹幕连接被服务端关闭".into()),
@@ -3414,7 +3423,7 @@ async fn huya_once(
             }
             _ = batch_tick.tick() => {
                 if huya_read_timed_out(last_rx, Instant::now()) { return Err("虎牙弹幕接收超时".into()); }
-                flush(app, conn, &mut batch);
+                flush(app, conn, batch);
             }
         }
 
@@ -3942,6 +3951,11 @@ async fn run_douyin_room(app: AppHandle, conn: Arc<RoomConn>) {
             _ = wait_closed(&conn) => break,
         }
         backoff = (backoff * 2).min(Duration::from_secs(60));
+    }
+
+    let writers = conn.writers.lock().expect("弹幕写入器被污染");
+    for writer in writers.iter() {
+        writer.finish();
     }
 }
 

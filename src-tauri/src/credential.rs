@@ -205,13 +205,21 @@ pub fn normalize(raw: &str) -> Result<String, String> {
                 if !piece.chars().any(|c| c.is_whitespace() || c.is_control()) {
                     continue;
                 }
-                return Err(format!("无法识别的 Cookie 片段：{piece}"));
+                return Err("无法识别的 Cookie 格式，请检查粘贴内容".into());
             };
             let name = name.trim();
-            if name.is_empty() || name.contains(' ') {
-                return Err(format!("Cookie 名不合法：{name}"));
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_graphic() && !matches!(b, b';' | b'=' | b','))
+            {
+                return Err("Cookie 名称包含非法字符".into());
             }
-            pairs.push((name.to_string(), value.trim().to_string()));
+            let value = value.trim();
+            if !value.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+                return Err("Cookie 值仅支持可见 ASCII 字符，请重新从浏览器复制".into());
+            }
+            pairs.push((name.to_string(), value.to_string()));
         }
     }
     if pairs.is_empty() {
@@ -453,5 +461,20 @@ mod tests {
             names("bili_jct=x; SESSDATA=y; bili_jct=z"),
             vec!["SESSDATA".to_string(), "bili_jct".to_string()]
         );
+    }
+
+    #[test]
+    fn rejects_non_ascii_and_never_echoes_secret_in_error() {
+        let secret = "SUPER_SECRET_TOKEN_9981";
+        let err = normalize(&format!("bad name={secret}")).unwrap_err();
+        assert!(!err.contains(secret), "报错不得回显敏感凭据片段: {err}");
+        assert!(!err.contains("bad name"), "报错不得回显原始字段名: {err}");
+
+        let err_non_ascii = normalize("SESSDATA=中文值").unwrap_err();
+        assert!(
+            !err_non_ascii.contains("SESSDATA") && !err_non_ascii.contains("中文值"),
+            "非 ASCII Cookie 应被拒且不得回显原文: {err_non_ascii}"
+        );
+        assert!(normalize("SESSDATA=abc\x07def").is_err());
     }
 }

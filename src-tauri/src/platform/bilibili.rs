@@ -298,7 +298,11 @@ impl PlatformAdapter for BilibiliAdapter {
             cover_url: data.user_cover.or(data.keyframe),
             area_name: data.area_name.or(data.parent_area_name),
             is_live: data.live_status == 1,
-            started_at: data.live_time.as_ref().and_then(LiveTime::unix),
+            started_at: if data.live_status == 1 {
+                data.live_time.as_ref().and_then(LiveTime::unix)
+            } else {
+                None
+            },
             online: Some(data.online.max(0) as u64),
             stable_id: Some(data.room_id.to_string()),
             extra: json!({

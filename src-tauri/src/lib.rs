@@ -306,6 +306,8 @@ pub fn run() {
             {
                 let theme = window.theme().unwrap_or(tauri::Theme::Light);
                 crate::tray::sync_window_icon(&window, theme);
+                // 托盘在窗口创建前已初始化，建窗后按真实系统明暗主题同步托盘图标。
+                crate::tray::refresh(&handle);
             }
 
             let window_tracker = Arc::new(crate::window_state::WindowStateTracker::default());
@@ -497,8 +499,8 @@ pub fn run() {
             // 在最终退出时幂等收尾，并补写尚在防抖期的窗口几何。
             crate::window_state::flush_now(handle);
             tauri::async_runtime::block_on(drain_app_tasks(handle));
-            logging::shutdown();
             tracing::info!("应用退出收尾完成");
+            logging::shutdown();
         }
     });
 }

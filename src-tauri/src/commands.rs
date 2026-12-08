@@ -2064,9 +2064,9 @@ pub async fn post_retry(
         crate::post::ManualPost::Retry,
     )
     .await;
-    let _ = app.emit(EVENT_ROOMS_CHANGED, ());
     if outcome.state != crate::post::STATE_DONE {
         // 失败/取消必须冒泡成错误：前端此前只按 Ok 提示成功，会把失败说成完成（文档 196-11）。
+        let _ = app.emit(EVENT_ROOMS_CHANGED, ());
         let message = outcome.error.unwrap_or_else(|| "后处理未完成".to_string());
         return Err(if outcome.state == crate::post::STATE_CANCELLED {
             AppError::User(message)
@@ -2074,6 +2074,19 @@ pub async fn post_retry(
             AppError::Ffmpeg(message)
         });
     }
+    if let Some(src) = outcome.delete_source.as_deref() {
+        match crate::post::trash_async(src.to_path_buf()).await {
+            Ok(()) => {
+                if let Err(err) = state.db.set_source_deleted(&session_id, true) {
+                    tracing::warn!(%err, session_id = %session_id, file = %src.display(), "后处理重试已将源移入回收站但更新数据库失败");
+                }
+            }
+            Err(err) => {
+                tracing::warn!(session_id = %session_id, file = %src.display(), %err, "后处理重试移入回收站失败，保留源文件");
+            }
+        }
+    }
+    let _ = app.emit(EVENT_ROOMS_CHANGED, ());
     Ok(PostResult {
         kind: "post".into(),
         path: outcome.path.display().to_string(),

@@ -48,7 +48,7 @@ export function Button({
     <ArcButton
       type={type}
       title={title}
-      onClick={onClick}
+      onClick={ariaDisabled ? undefined : onClick}
       onBlur={onBlur}
       disabled={disabled}
       aria-disabled={ariaDisabled || undefined}

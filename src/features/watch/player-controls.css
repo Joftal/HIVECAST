@@ -423,7 +423,7 @@
 
 .dm-settings__row {
   display: grid;
-  grid-template-columns: 48px minmax(0, 1fr) 34px;
+  grid-template-columns: minmax(48px, max-content) minmax(0, 1fr) minmax(34px, max-content);
   align-items: center;
   gap: 10px;
   height: 37px;

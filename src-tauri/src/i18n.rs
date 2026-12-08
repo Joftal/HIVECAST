@@ -60,14 +60,51 @@ pub fn text(zh: &'static str, en: &'static str) -> &'static str {
     }
 }
 
-/// 系统语言：LC_ALL > LC_MESSAGES > LANG，空值继续往下找。
+/// 系统语言：优先环境变量（LC_ALL > LC_MESSAGES > LANG），无环境变量时走各平台原生系统语言 API。
 fn system_is_english() -> bool {
-    ["LC_ALL", "LC_MESSAGES", "LANG"]
+    if let Some(value) = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
         .filter_map(|key| std::env::var(key).ok())
         .find(|value| !value.trim().is_empty())
-        .map(|value| !value.trim().to_lowercase().starts_with("zh"))
-        .unwrap_or(false)
+    {
+        return !value.trim().to_lowercase().starts_with("zh");
+    }
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        // Primary language ID 0x04 = LANG_CHINESE
+        let lang_id = unsafe { GetUserDefaultUILanguage() };
+        (lang_id & 0x03ff) != 0x04
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleLanguages"])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if let Some(first) = text
+                    .lines()
+                    .map(|l| {
+                        l.trim()
+                            .trim_matches(|c| matches!(c, '(' | ')' | '"' | ','))
+                    })
+                    .find(|l| !l.is_empty())
+                {
+                    return !first.to_lowercase().starts_with("zh");
+                }
+            }
+        }
+        false
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        false
+    }
 }
 
 /// 翻译一条后端文案。中文环境或未命中时原样返回。

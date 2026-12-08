@@ -127,7 +127,9 @@ const SplitStage = forwardRef<SplitStageHandle, Props>(function SplitStage(
     if (!dragRef.current) return;
     dragRef.current = null;
     setDragging(null);
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
     onTreeChange(treeRef.current, true);
   };
 

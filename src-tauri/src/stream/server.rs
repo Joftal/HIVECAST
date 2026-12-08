@@ -140,13 +140,13 @@ impl SessionDir {
         }
     }
 
-    fn read(&self, name: &str) -> std::io::Result<Vec<u8>> {
-        use std::io::{ErrorKind, Read};
+    fn open_file(&self, name: &str) -> std::io::Result<(std::fs::File, u64)> {
+        use std::io::ErrorKind;
         if safe_relative_path(name).is_none() {
             return Err(ErrorKind::InvalidInput.into());
         }
         #[cfg(unix)]
-        let mut file = {
+        let file = {
             use std::os::fd::{AsRawFd, FromRawFd};
             let mut file = self.directory.try_clone()?;
             for component in name.split('/') {
@@ -170,7 +170,7 @@ impl SessionDir {
             file
         };
         #[cfg(windows)]
-        let mut file = {
+        let file = {
             use std::os::windows::{
                 ffi::OsStringExt,
                 fs::{MetadataExt, OpenOptionsExt},
@@ -208,13 +208,68 @@ impl SessionDir {
             }
             file
         };
-        if !file.metadata()?.is_file() {
+        let meta = file.metadata()?;
+        if !meta.is_file() {
             return Err(ErrorKind::InvalidInput.into());
         }
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        Ok(bytes)
+        Ok((file, meta.len()))
     }
+}
+
+/// 解析单一 `Range: bytes=start-end` 头（含开区间 `start-` 与尾区间 `-suffix`）。
+fn parse_byte_range(header_val: &str, total: u64) -> Option<Result<(u64, u64), ()>> {
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    // 不支持多段 multipart range，回落到 200 整文件或拒绝。
+    if spec.contains(',') {
+        return None;
+    }
+    let (start_s, end_s) = spec.split_once('-')?;
+    if total == 0 {
+        return Some(Err(()));
+    }
+    let (start, end) = if start_s.is_empty() {
+        let suffix: u64 = end_s.trim().parse().ok()?;
+        if suffix == 0 {
+            return Some(Err(()));
+        }
+        (total.saturating_sub(suffix), total - 1)
+    } else {
+        let start: u64 = start_s.trim().parse().ok()?;
+        if start >= total {
+            return Some(Err(()));
+        }
+        let end = if end_s.trim().is_empty() {
+            total - 1
+        } else {
+            end_s.trim().parse::<u64>().ok()?.min(total - 1)
+        };
+        if end < start {
+            return Some(Err(()));
+        }
+        (start, end)
+    };
+    Some(Ok((start, end)))
+}
+
+fn stream_file_slice(file: tokio::fs::File, remaining: u64) -> Body {
+    use tokio::io::AsyncReadExt;
+    const CHUNK_SIZE: usize = 64 * 1024;
+    let stream = futures_util::stream::unfold((file, remaining), |(mut file, left)| async move {
+        if left == 0 {
+            return None;
+        }
+        let to_read = (left as usize).min(CHUNK_SIZE);
+        let mut buf = vec![0u8; to_read];
+        match file.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<_, std::io::Error>(buf), (file, left - n as u64)))
+            }
+            Err(err) => Some((Err(err), (file, 0))),
+        }
+    });
+    Body::from_stream(stream)
 }
 
 fn allowed_origin(origin: &str) -> bool {
@@ -352,8 +407,8 @@ async fn serve_file(
     };
 
     let name = relative.to_owned();
-    let bytes = match tokio::task::spawn_blocking(move || dir.read(&name)).await {
-        Ok(Ok(bytes)) => bytes,
+    let (std_file, total) = match tokio::task::spawn_blocking(move || dir.open_file(&name)).await {
+        Ok(Ok(opened)) => opened,
         _ => {
             tracing::debug!(session = %session, file = %relative, "读取播放缓存文件失败");
             return StatusCode::NOT_FOUND.into_response();
@@ -367,16 +422,55 @@ async fn serve_file(
         "public, max-age=30"
     };
 
-    let mut res = Response::new(Body::from(bytes));
+    let mut file = tokio::fs::File::from_std(std_file);
+    let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let (status, content_range, length) =
+        match range_header.and_then(|r| parse_byte_range(r, total)) {
+            Some(Ok((start, end))) => {
+                use tokio::io::AsyncSeekExt;
+                if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+                let len = end - start + 1;
+                (
+                    StatusCode::PARTIAL_CONTENT,
+                    Some(format!("bytes {start}-{end}/{total}")),
+                    len,
+                )
+            }
+            Some(Err(())) => {
+                let mut res = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+                if let Ok(val) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                    res.headers_mut().insert(header::CONTENT_RANGE, val);
+                }
+                if !origin.is_empty() {
+                    res.headers_mut().extend(cors_headers(&headers, &origin));
+                }
+                return res;
+            }
+            None => (StatusCode::OK, None, total),
+        };
+
+    let mut res = Response::new(stream_file_slice(file, length));
+    *res.status_mut() = status;
     let h = res.headers_mut();
     h.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static(content_type(relative)),
     );
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     h.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static(cache_control),
     );
+    if let Ok(val) = HeaderValue::from_str(&length.to_string()) {
+        h.insert(header::CONTENT_LENGTH, val);
+    }
+    if let Some(cr) = content_range {
+        if let Ok(val) = HeaderValue::from_str(&cr) {
+            h.insert(header::CONTENT_RANGE, val);
+        }
+    }
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -390,13 +484,19 @@ async fn serve_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+
     #[test]
     fn session_reads_ordinary_file_and_rejects_link() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("init.mp4"), b"test").unwrap();
         let dir = SessionDir::open(root.path()).unwrap();
-        assert_eq!(dir.read("init.mp4").unwrap(), b"test");
-        assert!(dir.read("../other.mp4").is_err());
+        let (mut f, len) = dir.open_file("init.mp4").unwrap();
+        assert_eq!(len, 4);
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf, b"test");
+        assert!(dir.open_file("../other.mp4").is_err());
         assert_eq!(
             allowed_origin("http://localhost:1420"),
             cfg!(debug_assertions)
@@ -404,7 +504,68 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("init.mp4", root.path().join("link.mp4")).unwrap();
-            assert!(dir.read("link.mp4").is_err());
+            assert!(dir.open_file("link.mp4").is_err());
         }
+    }
+
+    #[test]
+    fn parse_byte_range_handles_valid_suffix_and_invalid_ranges() {
+        assert_eq!(parse_byte_range("bytes=0-9", 100), Some(Ok((0, 9))));
+        assert_eq!(parse_byte_range("bytes=90-", 100), Some(Ok((90, 99))));
+        assert_eq!(parse_byte_range("bytes=-10", 100), Some(Ok((90, 99))));
+        assert_eq!(parse_byte_range("bytes=50-999", 100), Some(Ok((50, 99))));
+        assert_eq!(parse_byte_range("bytes=100-110", 100), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=10-5", 100), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=-0", 100), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=0-1", 0), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=0-1,2-3", 100), None);
+    }
+
+    #[tokio::test]
+    async fn serve_file_streams_partial_content_and_rejects_unsatisfiable_range() {
+        let server = StreamServer::start().await.unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("seg.mp4"), b"0123456789abcdefghij").unwrap();
+        server.register("s-range", root.path().to_path_buf());
+        let url = server.asset_url("s-range", "seg.mp4");
+
+        let client = reqwest::Client::new();
+        let partial = client
+            .get(&url)
+            .header(reqwest::header::RANGE, "bytes=4-9")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(partial.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            partial
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes 4-9/20")
+        );
+        assert_eq!(
+            partial
+                .headers()
+                .get(reqwest::header::ACCEPT_RANGES)
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes")
+        );
+        assert_eq!(partial.bytes().await.unwrap().as_ref(), b"456789");
+
+        let invalid = client
+            .get(&url)
+            .header(reqwest::header::RANGE, "bytes=50-60")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), reqwest::StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            invalid
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes */20")
+        );
     }
 }

@@ -54,20 +54,28 @@ enum IpcCommand {
     Browse {
         #[serde(rename = "currentDir")]
         current_dir: String,
+        #[serde(default)]
+        lang: Option<String>,
     },
     Install {
         dir: String,
         #[serde(rename = "desktopShortcut")]
         desktop_shortcut: bool,
+        #[serde(default)]
+        lang: Option<String>,
     },
     Launch {
-        #[serde(rename = "exePath")]
+        #[serde(rename = "exePath", default)]
         exe_path: String,
+        #[serde(default)]
+        lang: Option<String>,
     },
     Uninstall {
         dir: String,
         #[serde(rename = "purgeData", default)]
         purge_data: bool,
+        #[serde(default)]
+        lang: Option<String>,
     },
 }
 
@@ -151,37 +159,52 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
 
     win_os::apply_window_material(window.hwnd(), dark);
 
-    // Keep WebView2 user data inside %TEMP% so Downloads stays spotless.
-    let wv2_dir = env::temp_dir().join("hivecast-installer-wv2");
-    let mut web_context = WebContext::new(Some(wv2_dir));
+    // Keep WebView2 user data inside %TEMP% per-process so exit cleanup can remove it cleanly.
+    let wv2_dir = env::temp_dir().join(format!("hivecast-installer-wv2-{}", std::process::id()));
+    let mut web_context = Some(WebContext::new(Some(wv2_dir.clone())));
     let ipc_proxy = proxy.clone();
-    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_html(html)
-        .with_devtools(false)
-        .with_ipc_handler(move |req| {
-            let _ = ipc_proxy.send_event(AppEvent::Ipc(req.body().clone()));
-        })
-        .build(&window)
-        .map_err(|e| format!("无法初始化 WebView2 界面：{e}"))?;
+    let mut webview = Some(
+        WebViewBuilder::new_with_web_context(web_context.as_mut().expect("web context"))
+            .with_html(html)
+            .with_devtools(false)
+            .with_ipc_handler(move |req| {
+                let _ = ipc_proxy.send_event(AppEvent::Ipc(req.body().clone()));
+            })
+            .build(&window)
+            .map_err(|e| format!("无法初始化 WebView2 界面：{e}"))?,
+    );
 
     window.set_visible(true);
 
     let mut busy = false;
     let mut browsing = false;
+    let mut current_zh = zh;
+    let mut trusted_exe: Option<PathBuf> = None;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
+            Event::LoopDestroyed => {
+                // 先释放 WebView2 与上下文，再清理本次安装器在 %TEMP% 下创建的临时目录。
+                drop(webview.take());
+                drop(web_context.take());
+                let _ = std::fs::remove_dir_all(&wv2_dir);
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if !busy {
+                if !busy && !browsing {
                     *control_flow = ControlFlow::Exit;
                 }
             }
             Event::UserEvent(AppEvent::EmitJs(payload)) => {
                 if matches!(payload["type"].as_str(),Some("dirSelected" | "browseCancelled")) { browsing = false; }
+                if payload["type"].as_str() == Some("installDone") {
+                    if let Some(p) = payload["exePath"].as_str().filter(|s| !s.is_empty()) {
+                        trusted_exe = Some(PathBuf::from(p));
+                    }
+                }
                 if matches!(
                     payload["type"].as_str(),
                     Some("installDone" | "uninstallDone" | "installDirError"
@@ -189,9 +212,11 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
                 ) {
                     busy = false;
                 }
-                if let Ok(json) = serde_json::to_string(&payload) {
-                    let js = format!("window.__installerEvent && window.__installerEvent({json});");
-                    let _ = webview.evaluate_script(&js);
+                if let Some(wv) = webview.as_ref() {
+                    if let Ok(json) = serde_json::to_string(&payload) {
+                        let js = format!("window.__installerEvent && window.__installerEvent({json});");
+                        let _ = wv.evaluate_script(&js);
+                    }
                 }
             }
             Event::UserEvent(AppEvent::Ipc(raw)) => {
@@ -206,7 +231,7 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
                         window.set_minimized(true);
                     }
                     IpcCommand::Close => {
-                        if !busy {
+                        if !busy && !browsing {
                             *control_flow = ControlFlow::Exit;
                         }
                     }
@@ -220,13 +245,17 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
                             let _ = worker_proxy.send_event(AppEvent::EmitJs(serde_json::json!({"type":"dirInspected","dir":dir,"existing":existing})));
                         });
                     }
-                    IpcCommand::Browse { current_dir } => {
+                    IpcCommand::Browse { current_dir, lang } => {
                         if mode != GuiMode::Install || busy || browsing { return; }
+                        if let Some(l) = lang.as_deref() {
+                            current_zh = l != "en";
+                        }
+                        let dialog_zh = current_zh;
                         browsing = true;
                         let worker_proxy = proxy.clone();
                         let init = PathBuf::from(current_dir);
                         thread::spawn(move || {
-                            if let Some(chosen) = win_os::pick_folder(&init) {
+                            if let Some(chosen) = win_os::pick_folder(&init, dialog_zh) {
                                 let resolved = install::normalize_browsed_dir(&chosen);
                                 let existing = install::has_existing_install(&resolved);
                                 let _ = worker_proxy.send_event(AppEvent::EmitJs(
@@ -244,10 +273,15 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
                     IpcCommand::Install {
                         dir,
                         desktop_shortcut,
+                        lang,
                     } => {
                         if mode != GuiMode::Install || busy || browsing {
                             return;
                         }
+                        if let Some(l) = lang.as_deref() {
+                            current_zh = l != "en";
+                        }
+                        let is_zh = current_zh;
                         busy = true;
                         let worker_proxy = proxy.clone();
                         thread::spawn(move || {
@@ -272,28 +306,59 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
                                     ));
                                 }
                                 Err(error) => {
-                                    let _ = worker_proxy.send_event(AppEvent::EmitJs(
-                                        serde_json::json!(error),
-                                    ));
+                                    let mut payload = serde_json::json!(error);
+                                    if !is_zh {
+                                        if let Some(msg) = payload["message"].as_str().map(str::to_owned) {
+                                            payload["message"] = serde_json::Value::String(localize_error_en(&msg));
+                                        }
+                                    }
+                                    let _ = worker_proxy.send_event(AppEvent::EmitJs(payload));
                                 }
                             }
                         });
                     }
-                    IpcCommand::Launch { exe_path } => {
-                        if !exe_path.trim().is_empty() {
-                            let _ = win_os::launch_app(&PathBuf::from(exe_path));
+                    IpcCommand::Launch { exe_path: _, lang } => {
+                        if let Some(l) = lang.as_deref() {
+                            current_zh = l != "en";
+                        }
+                        let Some(exe) = trusted_exe.as_ref().filter(|p| p.is_file()) else {
+                            let msg = if current_zh {
+                                "找不到已安装的 HIVECAST.exe，无法启动。"
+                            } else {
+                                "Cannot find the installed HIVECAST.exe to launch."
+                            };
+                            let _ = proxy.send_event(AppEvent::EmitJs(
+                                serde_json::json!({ "type": "error", "message": msg }),
+                            ));
+                            return;
+                        };
+                        if let Err(err) = win_os::launch_app(exe) {
+                            let msg = if current_zh {
+                                format!("启动 HIVECAST 失败：{err}")
+                            } else {
+                                format!("Failed to launch HIVECAST: {err}")
+                            };
+                            let _ = proxy.send_event(AppEvent::EmitJs(
+                                serde_json::json!({ "type": "error", "message": msg }),
+                            ));
+                            return;
                         }
                         *control_flow = ControlFlow::Exit;
                     }
-                    IpcCommand::Uninstall { dir, purge_data } => {
+                    IpcCommand::Uninstall { dir, purge_data, lang } => {
                         if mode != GuiMode::Uninstall {
                             return;
                         }
+                        if let Some(l) = lang.as_deref() {
+                            current_zh = l != "en";
+                        }
+                        let is_zh = current_zh;
                         let target = match install::validate_install_dir(&dir) {
                             Ok(p) => p,
                             Err(msg) => {
+                                let localized = if is_zh { msg } else { localize_error_en(&msg) };
                                 let _ = proxy.send_event(AppEvent::EmitJs(
-                                    serde_json::json!({ "type": "error", "message": msg }),
+                                    serde_json::json!({ "type": "error", "message": localized }),
                                 ));
                                 return;
                             }
@@ -313,8 +378,9 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
                                 ));
                             }
                             Err(msg) => {
+                                let localized = if is_zh { msg } else { localize_error_en(&msg) };
                                 let _ = worker_proxy.send_event(AppEvent::EmitJs(
-                                    serde_json::json!({ "type": "error", "message": msg }),
+                                    serde_json::json!({ "type": "error", "message": localized }),
                                 ));
                             }
                         });
@@ -324,4 +390,27 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
             _ => {}
         }
     });
+}
+
+/// 在英文界面下将安装器后端常见中文提示转为英文，避免中英混杂。
+fn localize_error_en(msg: &str) -> String {
+    if msg.contains("正在运行") {
+        return "HIVECAST is currently running. Please close it first and try again.".into();
+    }
+    if msg.contains("不能为空") {
+        return "Install folder cannot be empty.".into();
+    }
+    if msg.contains("必须是包含盘符的绝对路径") || msg.contains("绝对路径") {
+        return "Please choose an absolute path with a drive letter.".into();
+    }
+    if msg.contains("系统目录") || msg.contains("根目录") {
+        return "Cannot install into a drive root or Windows system directory.".into();
+    }
+    if msg.contains("其他程序") || msg.contains("非空") {
+        return "The chosen folder is not empty and does not belong to HIVECAST. Choose an empty folder or a subfolder.".into();
+    }
+    if msg.contains("权限") || msg.contains("拒绝访问") {
+        return format!("Permission denied: {msg}");
+    }
+    msg.to_string()
 }

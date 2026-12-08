@@ -82,7 +82,9 @@ pub fn parse_cli_for_exe(
             other if other.starts_with("/D=") => {
                 dir = Some(PathBuf::from(&other[3..]));
             }
-            _ => {}
+            other => {
+                return Err(format!("未知参数：{other}"));
+            }
         }
         i += 1;
     }
@@ -638,5 +640,15 @@ mod tests {
             check_target_dir_policy(&nonempty, None),
             Err(TargetDirError::NonEmpty)
         ));
+    }
+
+    #[test]
+    fn cli_rejects_unknown_flags() {
+        let err = parse_cli(&["--unknown-flag".into()]).unwrap_err();
+        assert!(
+            err.contains("--unknown-flag"),
+            "未知参数必须显式报错: {err}"
+        );
+        assert!(parse_cli(&["--silent".into(), "stray-arg".into()]).is_err());
     }
 }

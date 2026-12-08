@@ -451,7 +451,12 @@ impl StreamBroker {
             .get(gate_key)
             .map(|failure| failure.attempts + 1)
             .unwrap_or(1);
-        let delay = backoff(attempts);
+        let base = backoff(attempts);
+        let delay = err
+            .retry_after()
+            .map(Duration::from_secs)
+            .map(|ra| ra.clamp(base, Duration::from_secs(600)))
+            .unwrap_or(base);
         inner.failures.insert(
             gate_key.to_string(),
             Failure {
@@ -770,5 +775,45 @@ mod tests {
         assert!(inner.groups.is_empty());
         assert!(inner.infos.is_empty());
         assert!(inner.failures.contains_key(&room_gate(&room)));
+    }
+
+    #[test]
+    fn note_failure_respects_and_clamps_server_retry_after() {
+        let broker = StreamBroker::new();
+        let key = "bilibili:42";
+        {
+            let mut inner = broker.inner.lock().unwrap();
+            broker.note_failure(
+                &mut inner,
+                key,
+                &PlatformError::Throttled { retry_after: 45 },
+            );
+        }
+        let err = broker.backoff_error(key).expect("应处于退避冷却中");
+        let wait = err.retry_after().expect("应返回 retry_after");
+        assert!(
+            (40..=45).contains(&wait),
+            "应遵循服务端 retry_after=45s，而非硬编码 5s，实际={wait}"
+        );
+
+        let cap_key = "bilibili:43";
+        {
+            let mut inner = broker.inner.lock().unwrap();
+            broker.note_failure(
+                &mut inner,
+                cap_key,
+                &PlatformError::Throttled {
+                    retry_after: 99_999,
+                },
+            );
+        }
+        let capped = broker
+            .backoff_error(cap_key)
+            .and_then(|e| e.retry_after())
+            .expect("应处于退避冷却中");
+        assert!(
+            capped <= 600,
+            "极端 retry_after 必须限制在 600s 上限内，实际={capped}"
+        );
     }
 }

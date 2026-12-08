@@ -1328,13 +1328,19 @@ impl Db {
         if duration_ms <= 0 {
             return Ok(());
         }
-        self.lock()
-            .execute(
-                "UPDATE record_session SET duration_ms = ?2 WHERE id = ?1",
-                params![id, duration_ms],
-            )
-            .map_err(db_err)?;
-        Ok(())
+        let mut guard = self.lock();
+        let tx = guard.transaction().map_err(db_err)?;
+        tx.execute(
+            "UPDATE record_session SET duration_ms = ?2 WHERE id = ?1",
+            params![id, duration_ms],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "UPDATE room SET last_session_duration_ms = ?2 WHERE last_session_id = ?1",
+            params![id, duration_ms],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)
     }
 
     /// 源已经移进回收站后单独打标；失败只影响展示，不影响播放。
@@ -2242,6 +2248,11 @@ impl Db {
         .map_err(db_err)?;
         sync_media_files_on(&conn, id, Some(file_path), source_path, source_deleted)
             .map_err(db_err)?;
+        conn.execute(
+            "UPDATE room SET last_session_file_size = ?2 WHERE last_session_id = ?1",
+            params![id, file_size],
+        )
+        .map_err(db_err)?;
         conn.commit().map_err(db_err)
     }
 
@@ -3153,6 +3164,7 @@ impl Db {
             for setting in [
                 crate::settings::KEY_MEDIA_ROOT,
                 crate::settings::KEY_LOG_DIR,
+                crate::settings::KEY_FFMPEG_PATH,
             ] {
                 let raw: Option<String> = tx
                     .query_row(
@@ -6697,5 +6709,53 @@ mod tests {
         assert_eq!(row.avatar_url.as_deref(), Some("https://a.jpg"));
         assert_eq!(row.cover_url.as_deref(), Some("https://c.jpg"));
         assert_eq!(row.area_name.as_deref(), Some("颜值"));
+    }
+
+    #[test]
+    fn relocate_portable_library_updates_ffmpeg_path_and_session_updates_sync_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old-root");
+        let new = dir.path().join("new-root");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        let db = Db::open(Path::new(":memory:")).expect("内存库");
+        db.set_setting("install.portable_root", &old.to_string_lossy())
+            .unwrap();
+        db.set_setting(
+            crate::settings::KEY_FFMPEG_PATH,
+            &old.join("bin/ffmpeg").to_string_lossy(),
+        )
+        .unwrap();
+        db.relocate_portable_library(&new).unwrap();
+        assert_eq!(
+            db.get_setting(crate::settings::KEY_FFMPEG_PATH)
+                .unwrap()
+                .as_deref(),
+            Some(new.join("bin/ffmpeg").to_string_lossy().as_ref()),
+            "便携迁移必须同步重定位 ffmpeg.path"
+        );
+
+        db.exec_batch_for_test(
+            "INSERT INTO room(id,platform,room_key,canonical_url,created_at,updated_at,last_session_id)
+             VALUES('r-sync','bilibili','100','https://live.bilibili.com/100',1,1,'s-sync');
+             INSERT INTO record_session(id,room_id,started_at,status,duration_ms,file_size)
+             VALUES('s-sync','r-sync',100,'finished',1000,100);",
+        )
+        .unwrap();
+        db.update_session_duration("s-sync", 9_500).unwrap();
+        db.update_session_post_file(
+            "s-sync",
+            "/tmp/remuxed.mp4",
+            4096,
+            None,
+            "remux",
+            "done",
+            false,
+            None,
+        )
+        .unwrap();
+        let room = db.get_room("r-sync").unwrap().unwrap();
+        assert_eq!(room.last_session_duration_ms, 9_500);
+        assert_eq!(room.last_session_file_size, 4096);
     }
 }

@@ -441,6 +441,16 @@ export function ToastStack({ label = "Notifications", position = "bottom-right",
     if (!hotkey) return;
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (!event.altKey || event.metaKey || event.ctrlKey || event.code !== "KeyT") return;
+      const active = event.target as HTMLElement | null;
+      if (
+        active &&
+        (active.isContentEditable ||
+          active.tagName === "INPUT" ||
+          active.tagName === "TEXTAREA" ||
+          active.closest?.("input, textarea, [contenteditable='true'], [contenteditable='']"))
+      ) {
+        return;
+      }
       const target = listRef.current?.querySelector<HTMLElement>(":scope > li:not([inert]) button");
       if (!target) return;
       event.preventDefault();

@@ -10,8 +10,9 @@
 //! 改成按 t = 时长 x (k + 0.5) / 9 逐点跳转，九格严格等距，
 //! 且每次只解码目标帧附近，两小时的录像也不用整段解码。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -43,10 +44,25 @@ pub struct ThumbReady {
 pub struct Thumbs {
     dir: PathBuf,
     slots: Arc<Semaphore>,
+    /// 同一 session_id 去重，避免并发列表刷新与收尾重复启动多份缩略图 FFmpeg。
+    in_flight: Mutex<HashSet<String>>,
     /// 缩略图也走回环 HTTP：前端 img 直接吃 http://127.0.0.1，
     /// 不用为 asset 协议单独开权限，CSP 里现成的 img-src 就够。
     server: Arc<StreamServer>,
     jobs: Arc<crate::jobs::Jobs>,
+}
+
+struct InFlightGuard<'a> {
+    set: &'a Mutex<HashSet<String>>,
+    id: String,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.set.lock() {
+            guard.remove(&self.id);
+        }
+    }
 }
 
 pub(crate) fn remove_image(dir: &Path, session_id: &str) {
@@ -67,6 +83,7 @@ impl Thumbs {
         Self {
             dir,
             slots: Arc::new(Semaphore::new(CONCURRENCY)),
+            in_flight: Mutex::new(HashSet::new()),
             server,
             jobs,
         }
@@ -108,7 +125,23 @@ impl Thumbs {
     ) {
         for (session_id, source, duration_ms) in items {
             if self.url_for(&session_id).is_some() {
+                if tracked {
+                    self.jobs.emit_session(
+                        &session_id,
+                        "thumbnail",
+                        "thumbnail",
+                        "done",
+                        100,
+                        None,
+                    );
+                }
                 continue;
+            }
+            {
+                let mut set = self.in_flight.lock().expect("缩略图去重表被污染");
+                if !set.insert(session_id.clone()) {
+                    continue;
+                }
             }
             tracing::debug!(id = %session_id, duration_ms, "缩略图已排队");
             if tracked {
@@ -124,8 +157,25 @@ impl Thumbs {
             let this = self.clone();
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
+                let _guard = InFlightGuard {
+                    set: &this.in_flight,
+                    id: session_id.clone(),
+                };
+                let emit_early_terminal = |state: &str, msg: Option<&str>| {
+                    if tracked {
+                        this.jobs.emit_session(
+                            &session_id,
+                            "thumbnail",
+                            "thumbnail",
+                            state,
+                            0,
+                            msg,
+                        );
+                    }
+                };
                 let Ok(_permit) = this.slots.acquire().await else {
                     tracing::warn!(id = %session_id, "缩略图队列已关闭，跳过生成");
+                    emit_early_terminal("cancelled", Some("缩略图队列已关闭"));
                     return;
                 };
                 // 排队期间可能已经被别的请求生成好了。
@@ -144,13 +194,16 @@ impl Thumbs {
                 }
                 use tauri::Manager;
                 let Some(state) = app.try_state::<crate::state::AppState>() else {
+                    emit_early_terminal("cancelled", Some("应用状态不可用"));
                     return;
                 };
                 let Ok(group) = state.db.session_media_lock(&session_id) else {
+                    emit_early_terminal("failed", Some("无法获取录像缩略图读锁"));
                     return;
                 };
                 let _media = group.read_owned().await;
                 if !matches!(state.db.get_session(&session_id), Ok(Some(_))) {
+                    emit_early_terminal("cancelled", Some("录像已移除"));
                     return;
                 }
                 match this

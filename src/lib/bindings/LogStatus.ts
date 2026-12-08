@@ -27,15 +27,15 @@ currentFile: string | null,
 /**
  * 目录里的日志文件数（含分段）
  */
-fileCount: bigint,
+fileCount: number,
 /**
  * 日志文件总字节数
  */
-totalBytes: bigint,
+totalBytes: number,
 /**
  * 因队列满/pending 溢出/写失败被丢弃的日志片段数（按写入批次计，不是行数）
  */
-dropped: bigint,
+dropped: number,
 /**
  * 最近一次写失败原因
  */

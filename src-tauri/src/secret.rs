@@ -114,13 +114,59 @@ fn fresh_key(path: &Path) -> Result<Vec<u8>, AppError> {
         .and_then(|_| staged.as_file().sync_all())
         .map_err(|e| io_err(path, e))?;
     match crate::fsutil::persist_named_noclobber(staged, path) {
-        Ok(_) => {}
+        Ok(_) => {
+            #[cfg(windows)]
+            harden_windows_secret_acl(path);
+        }
         Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
             return read_key(path).map_err(|e| io_err(path, e))
         }
         Err(e) => return Err(io_err(path, e.error)),
     }
     Ok(bytes)
+}
+
+/// 在 Windows NTFS 上为便携/独立 `secret.bin` 收缩访问控制列表，仅允许当前用户访问；
+/// 对不支持 NTFS ACL 的 ExFAT/FAT32 卷静默降级并记录告警，不阻断启动。
+#[cfg(windows)]
+fn harden_windows_secret_acl(path: &Path) {
+    let sid = crate::process::background("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| {
+            let line = String::from_utf8_lossy(&out.stdout);
+            line.trim()
+                .rsplit(',')
+                .next()
+                .map(|s| s.trim().trim_matches('"').to_string())
+                .filter(|s| s.starts_with("S-1-"))
+        });
+    let principal = match sid {
+        Some(sid) => format!("*{sid}:(F)"),
+        None => match std::env::var("USERNAME") {
+            Ok(user) if !user.trim().is_empty() => format!("{}:(F)", user.trim()),
+            _ => return,
+        },
+    };
+    let res = crate::process::background("icacls")
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r", &principal])
+        .output();
+    match res {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            tracing::warn!(
+                path = %path.display(),
+                code = ?out.status.code(),
+                "设置 secret.bin NTFS 访问权限未生效（可能是非 NTFS 卷）"
+            );
+        }
+        Err(err) => {
+            tracing::warn!(path = %path.display(), %err, "调用 icacls 收缩 secret.bin 权限失败");
+        }
+    }
 }
 
 #[cfg(test)]

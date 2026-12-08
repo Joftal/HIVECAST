@@ -154,9 +154,9 @@ export default function DanmakuSettingsPanel({
                 onChange={(value) =>
                   apply({ fontFamily: value as DanmakuFontFamily })
                 }
-                menuVariant="video"
+                menuVariant={embedded ? "default" : "video"}
                 portalContainer={portalContainer}
-                className="w-[112px]"
+                className="min-w-[112px]"
               />
               <div className={cx("dm-settings__checkbox-row dm-settings__bold", prefs.bold && "is-checked")}>
                 <Checkbox

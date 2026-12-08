@@ -220,12 +220,17 @@ pub fn is_app_running() -> bool {
 }
 
 /// Show native folder picker dialog via STA PowerShell (initial directory passed via env var).
-pub fn pick_folder(initial: &Path) -> Option<PathBuf> {
+pub fn pick_folder(initial: &Path, zh: bool) -> Option<PathBuf> {
+    let description = if zh {
+        "选择 HIVECAST 安装目录"
+    } else {
+        "Choose HIVECAST install folder"
+    };
     let script = r#"
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 Add-Type -AssemblyName System.Windows.Forms
 $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-$dlg.Description = '选择 HIVECAST 安装目录'
+$dlg.Description = $env:HIVECAST_BROWSE_TITLE
 $dlg.ShowNewFolderButton = $true
 $init = $env:HIVECAST_INIT_DIR
 while ($init -and -not (Test-Path -LiteralPath $init)) {
@@ -251,6 +256,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
             script,
         ])
         .env("HIVECAST_INIT_DIR", initial)
+        .env("HIVECAST_BROWSE_TITLE", description)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .output()

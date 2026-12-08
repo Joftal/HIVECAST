@@ -105,24 +105,52 @@ function clockMs(ms: number): string {
   return clock(ms / 1000);
 }
 
-/* 录制时钟共享一个 1s tick：只有挂载中的 LiveDuration 重渲染，页面本身不 tick。*/
+/* 录制时钟共享一个 1s tick：只有挂载中的 LiveDuration 重渲染，页面隐藏时自动停表省电。*/
 let liveTick = Date.now();
 let liveTimer: number | null = null;
+let liveVisAttached = false;
 const liveListeners = new Set<() => void>();
+function startLiveTimer() {
+  if (liveTimer !== null || liveListeners.size === 0 || (typeof document !== "undefined" && document.hidden)) {
+    return;
+  }
+  liveTimer = window.setInterval(() => {
+    liveTick = Date.now();
+    liveListeners.forEach((notify) => notify());
+  }, 1000);
+}
+function stopLiveTimer() {
+  if (liveTimer !== null) {
+    window.clearInterval(liveTimer);
+    liveTimer = null;
+  }
+}
+function onLiveVisibilityChange() {
+  if (typeof document === "undefined") return;
+  if (document.hidden) {
+    stopLiveTimer();
+  } else if (liveListeners.size > 0) {
+    liveTick = Date.now();
+    liveListeners.forEach((notify) => notify());
+    startLiveTimer();
+  }
+}
 function subscribeLiveTick(listener: () => void) {
   liveTick = Date.now();
   liveListeners.add(listener);
-  if (liveTimer === null) {
-    liveTimer = window.setInterval(() => {
-      liveTick = Date.now();
-      liveListeners.forEach((notify) => notify());
-    }, 1000);
+  if (!liveVisAttached && typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onLiveVisibilityChange);
+    liveVisAttached = true;
   }
+  startLiveTimer();
   return () => {
     liveListeners.delete(listener);
-    if (liveListeners.size === 0 && liveTimer !== null) {
-      window.clearInterval(liveTimer);
-      liveTimer = null;
+    if (liveListeners.size === 0) {
+      stopLiveTimer();
+      if (liveVisAttached && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onLiveVisibilityChange);
+        liveVisAttached = false;
+      }
     }
   };
 }
@@ -454,7 +482,11 @@ function Thumb({
   locale: string;
   fluid?: boolean;
 }) {
-  const src = room.coverUrl ?? room.avatarUrl ?? null;
+  const [failedUrls, setFailedUrls] = useState<string[]>([]);
+  const candidates = [room.coverUrl, room.avatarUrl].filter(
+    (u): u is string => typeof u === "string" && u.length > 0 && !failedUrls.includes(u),
+  );
+  const src = candidates[0] ?? null;
   const footer = room.isLive ? compactNumber(room.online ?? 0, locale) : lastAt ? recent(lastAt) : "";
   return (
     <div
@@ -462,7 +494,11 @@ function Thumb({
       style={fluid ? undefined : { width: w, height: h }}
     >
       {src ? (
-        <StableImage src={src} className="h-full w-full object-cover" />
+        <StableImage
+          src={src}
+          onError={() => setFailedUrls((prev) => (prev.includes(src) ? prev : [...prev, src]))}
+          className="h-full w-full object-cover"
+        />
       ) : (
         <div className="flex h-full w-full items-center justify-center text-[15px] font-semibold text-faint">
           {room.hostName.slice(0, 1) || "?"}

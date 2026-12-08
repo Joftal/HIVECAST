@@ -721,33 +721,37 @@ impl ViewManager {
         for arg in view_ffmpeg_args(&candidate) {
             command.arg(arg);
         }
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(ffmpeg_log(&dir));
+        command.stdin(Stdio::null()).stdout(Stdio::null());
 
         {
             // The broker request above may return after shutdown removed this slot.
             // Spawn and register under the same lock that marks it closed.
             let mut state = handle.lock();
             if state.closed || state.generation != generation {
-                let _ = std::fs::remove_dir(&dir);
+                drop(command);
+                let _ = std::fs::remove_dir_all(&dir);
                 return Err(AppError::User("会话已取消".into()));
             }
-            let child = command.spawn().map_err(|err| {
-                tracing::warn!(
-                    room_id = %handle.room.id,
-                    quality = %candidate.name,
-                    line = %group.name,
-                    %err,
-                    "启动观看转封装失败"
-                );
-                if err.kind() == std::io::ErrorKind::NotFound {
-                    AppError::FfmpegMissing
-                } else {
-                    AppError::Ffmpeg(format!("启动转封装失败：{err}"))
+            command.stderr(ffmpeg_log(&dir));
+            let child = match command.spawn() {
+                Ok(child) => child,
+                Err(err) => {
+                    tracing::warn!(
+                        room_id = %handle.room.id,
+                        quality = %candidate.name,
+                        line = %group.name,
+                        %err,
+                        "启动观看转封装失败"
+                    );
+                    drop(command);
+                    let _ = std::fs::remove_dir_all(&dir);
+                    return Err(if err.kind() == std::io::ErrorKind::NotFound {
+                        AppError::FfmpegMissing
+                    } else {
+                        AppError::Ffmpeg(format!("启动转封装失败：{err}"))
+                    });
                 }
-            })?;
+            };
             crate::process::track_child(&child);
             self.server.register(&session_id, dir.clone());
             state.child = Some(child);

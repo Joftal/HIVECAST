@@ -147,10 +147,12 @@ impl PlatformAdapter for HuyaAdapter {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        // 虎牙页面没有 B 站那种 accept_qn/current_qn 授权字段，vMultiStreamInfo
-        // 也不随登录态变化（匿名同样列出 4K）。这里按实际取流探测：只有 CDN
-        // 真的给出 4K 数据时才解锁 4K，探测不确定时不隐藏高档位。
-        let cap_qn = probed_quality_cap(&stream).await;
+        // 仅在请求 4K 及以上画质（>=20000）时才发 4K 探针，非 4K 请求直接跳过避免多余等待。
+        let cap_qn = if qn >= 20_000 {
+            probed_quality_cap(&stream).await
+        } else {
+            15_100
+        };
         let quality = pick_quality(&stream, qn, cap_qn);
 
         let mut groups: Vec<StreamGroup> = Vec::new();
@@ -785,7 +787,7 @@ fn parse_is_replay(body: &str) -> bool {
     body.contains("\"live_status_text\":\"重播中\"")
 }
 
-/// 页面里的字符串是 JSON 转义过的，中文会写成 \uXXXX。
+/// 页面里的字符串是 JSON 转义过的，中文会写成 \uXXXX，emoji 为 UTF-16 代理对 \uD8xx\uDCxx。
 fn unescape(value: &str) -> String {
     if !value.contains('\\') {
         return value.to_string();
@@ -800,9 +802,33 @@ fn unescape(value: &str) -> String {
         match chars.next() {
             Some('u') => {
                 let hex: String = chars.by_ref().take(4).collect();
-                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                    Some(decoded) => out.push(decoded),
-                    None => out.push('\\'),
+                match u16::from_str_radix(&hex, 16) {
+                    Ok(code) if (0xD800..=0xDBFF).contains(&code) => {
+                        // 高代理：尝试读取紧随的 \uXXXX 低代理并按 UTF-16 合并为完整标量。
+                        let mut decoded = None;
+                        let mut clone = chars.clone();
+                        if clone.next() == Some('\\') && clone.next() == Some('u') {
+                            let low_hex: String = clone.by_ref().take(4).collect();
+                            if let Ok(low) = u16::from_str_radix(&low_hex, 16) {
+                                if (0xDC00..=0xDFFF).contains(&low) {
+                                    if let Some(Ok(c)) = char::decode_utf16([code, low]).next() {
+                                        decoded = Some(c);
+                                        chars = clone;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(c) = decoded {
+                            out.push(c);
+                        } else {
+                            out.push(char::REPLACEMENT_CHARACTER);
+                        }
+                    }
+                    Ok(code) => match char::from_u32(u32::from(code)) {
+                        Some(decoded) => out.push(decoded),
+                        None => out.push(char::REPLACEMENT_CHARACTER),
+                    },
+                    Err(_) => out.push('\\'),
                 }
             }
             Some('/') => out.push('/'),
@@ -1086,6 +1112,7 @@ mod tests {
         assert!(parse_is_on(r#"{"isOn":"true"}"#));
         assert!(!parse_is_on(r#"{"isOn":false}"#));
         assert_eq!(unescape(r#"\u4e2d\u6587"#), "中文");
+        assert_eq!(unescape(r#"\uD83D\uDE00\u4e2d"#), "😀中");
         assert_eq!(
             field(r#"{"nick":"\u5c0f\u660e","b":2}"#, "nick"),
             Some(r#"\u5c0f\u660e"#)

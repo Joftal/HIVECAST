@@ -1066,10 +1066,13 @@ pub struct LogStatus {
     /// 当前正在写的文件（没有则为空）
     pub current_file: Option<String>,
     /// 目录里的日志文件数（含分段）
+    #[ts(type = "number")]
     pub file_count: u64,
     /// 日志文件总字节数
+    #[ts(type = "number")]
     pub total_bytes: u64,
     /// 因队列满/pending 溢出/写失败被丢弃的日志片段数（按写入批次计，不是行数）
+    #[ts(type = "number")]
     pub dropped: u64,
     /// 最近一次写失败原因
     pub last_error: Option<String>,

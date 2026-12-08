@@ -56,10 +56,14 @@ impl Default for DouyuAdapter {
 /// 用机器名派生一个稳定的 32 位十六进制 did。
 ///
 /// 斗鱼把 did 当设备指纹：每次重启都换等于换设备，会让登录态与匿名流频繁失效。
-/// 这里不落库也能做到跨重启稳定，代价是同机多实例共用（可接受）。
+/// macOS GUI 启动时常不带 HOSTNAME 环境变量，因此回退到 `libc::gethostname` / `USER`。
 fn device_id() -> String {
     let seed = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(system_hostname)
+        .or_else(|| std::env::var("USER").ok().filter(|s| !s.trim().is_empty()))
         .unwrap_or_default();
     let material = format!("hivecast/douyu/{seed}");
     md5::compute(material.as_bytes())
@@ -67,6 +71,35 @@ fn device_id() -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+fn system_hostname() -> Option<String> {
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        // SAFETY: buffer is valid writable memory of length buf.len().
+        let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+        if rc == 0 {
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            let name = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// 若已登录 Cookie 自带 `dy_did`，取流签名优先对齐 Cookie 中的 `dy_did`，否则回落本机派生值。
+fn effective_did(fallback: &str) -> String {
+    crate::credential::get("douyu")
+        .and_then(|cookie| crate::credential::value(&cookie, "dy_did").map(str::to_owned))
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,6 +183,8 @@ struct PlayData {
     rate: i64,
     #[serde(default)]
     rtmp_cdn: String,
+    #[serde(default, rename = "videoLoop")]
+    video_loop: i64,
     #[serde(default)]
     multirates: Vec<MultiRate>,
     #[serde(default, rename = "cdnsWithName")]
@@ -251,8 +286,9 @@ impl PlatformAdapter for DouyuAdapter {
         let room_key = self.real_room_key(&room.room_key).await?;
         let referer = Self::referer(&room_key);
         let rate = rate_for_qn(qn);
+        let did = effective_did(&self.did);
 
-        let enc = fetch_encryption(&self.did, &referer).await?;
+        let enc = fetch_encryption(&did, &referer).await?;
         let ts = enc.date.unwrap_or_else(crate::clock::now_secs);
         let enc_data = enc.data.ok_or_else(|| PlatformError::Upstream {
             code: enc.error,
@@ -276,7 +312,7 @@ impl PlatformAdapter for DouyuAdapter {
         let first = request_play(
             &room_key,
             &referer,
-            &self.did,
+            &did,
             &enc_data.enc_data,
             ts,
             &auth,
@@ -292,7 +328,7 @@ impl PlatformAdapter for DouyuAdapter {
             code: first.error,
             message: non_empty(&first.msg, "斗鱼取流返回空数据"),
         })?;
-        if data.rtmp_url.is_empty() || data.rtmp_live.is_empty() {
+        if data.video_loop != 0 || data.rtmp_url.is_empty() || data.rtmp_live.is_empty() {
             return Err(PlatformError::NotLive);
         }
 
@@ -325,7 +361,7 @@ impl PlatformAdapter for DouyuAdapter {
                 let fetched = request_play(
                     &room_key,
                     &referer,
-                    &self.did,
+                    &did,
                     &enc_data.enc_data,
                     ts,
                     &auth,
@@ -432,11 +468,12 @@ impl PlatformAdapter for DouyuAdapter {
                 }
             }
         }
-        let mut qualities: Vec<QualityInfo> = quality_map
-            .into_values()
-            .map(|(_, quality)| quality)
-            .collect();
-        qualities.sort_by_key(|quality| std::cmp::Reverse(quality.qn));
+        let mut ranked: Vec<(i64, QualityInfo)> = quality_map.into_values().collect();
+        // 原画 (qn=10000) 恒置顶；其余档位按真实码率降序排列，避免未知 rate 的 1000+rate 排在蓝光 8M 之前。
+        ranked.sort_by_key(|(bit, quality)| {
+            std::cmp::Reverse((quality.qn == 10000, *bit, quality.qn))
+        });
+        let qualities: Vec<QualityInfo> = ranked.into_iter().map(|(_, quality)| quality).collect();
 
         Ok(StreamPlan { groups, qualities })
     }

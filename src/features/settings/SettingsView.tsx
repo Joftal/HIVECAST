@@ -1566,7 +1566,7 @@ export default function SettingsView({
                     <span>
                       {t("settings.logFiles", {
                         n: logStatus.fileCount,
-                        size: formatBytes(Number(logStatus.totalBytes)),
+                        size: formatBytes(logStatus.totalBytes),
                       })}
                     </span>
                     {logCurrentName ? <span className="font-mono text-muted">{logCurrentName}</span> : null}

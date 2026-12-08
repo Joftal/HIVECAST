@@ -10,16 +10,50 @@ use crate::platform::PlatformError;
 pub const USER_AGENT: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
+/// 平台接口响应体上限（16 MiB），防止异常或无限响应导致内存暴涨。
+const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
 pub fn client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .user_agent(USER_AGENT)
+            .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(10))
             .gzip(true)
             .build()
             .expect("构建 HTTP 客户端失败")
     })
+}
+
+async fn read_body_capped(
+    mut response: reqwest::Response,
+    url: &str,
+) -> Result<Vec<u8>, PlatformError> {
+    if let Some(len) = response.content_length() {
+        if len > MAX_RESPONSE_BYTES as u64 {
+            return Err(PlatformError::Parse(format!(
+                "{} → 响应体超过上限（{} 字节）",
+                redact_url(url),
+                len
+            )));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| PlatformError::Parse(request_error(url, err)))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return Err(PlatformError::Parse(format!(
+                "{} → 响应体超过上限（>{MAX_RESPONSE_BYTES} 字节）",
+                redact_url(url)
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
 
 /// 带响应元信息的结果。斗鱼签名要求用服务器时间（响应 Date 头）而不是本地时钟，
@@ -337,10 +371,9 @@ async fn get_json_fetched<T: DeserializeOwned>(
         send_anon(request, url).await?
     };
     let date = parse_date(response.headers());
-    let data = response
-        .json::<T>()
-        .await
-        .map_err(|err| PlatformError::Parse(request_error(url, err)))?;
+    let bytes = read_body_capped(response, url).await?;
+    let data = serde_json::from_slice::<T>(&bytes)
+        .map_err(|err| PlatformError::Parse(format!("{} → {err}", redact_url(url))))?;
     Ok(Fetched { data, date })
 }
 
@@ -368,10 +401,9 @@ pub async fn get_json_with_headers<T: DeserializeOwned>(
         .filter_map(|value| value.to_str().ok())
         .map(|value| value.to_string())
         .collect();
-    let data = response
-        .json::<T>()
-        .await
-        .map_err(|err| PlatformError::Parse(request_error(url, err)))?;
+    let bytes = read_body_capped(response, url).await?;
+    let data = serde_json::from_slice::<T>(&bytes)
+        .map_err(|err| PlatformError::Parse(format!("{} → {err}", redact_url(url))))?;
     Ok(FetchedWithHeaders { data, set_cookies })
 }
 
@@ -388,10 +420,8 @@ pub async fn get_text(
 
     let response = send(request, url).await?;
     let date = parse_date(response.headers());
-    let body = response
-        .text()
-        .await
-        .map_err(|err| PlatformError::Parse(request_error(url, err)))?;
+    let bytes = read_body_capped(response, url).await?;
+    let body = String::from_utf8_lossy(&bytes).into_owned();
     Ok((body, date))
 }
 
@@ -413,10 +443,9 @@ pub async fn post_form_json<T: DeserializeOwned>(
 
     let response = send(request, url).await?;
     let date = parse_date(response.headers());
-    let data = response
-        .json::<T>()
-        .await
-        .map_err(|err| PlatformError::Parse(request_error(url, err)))?;
+    let bytes = read_body_capped(response, url).await?;
+    let data = serde_json::from_slice::<T>(&bytes)
+        .map_err(|err| PlatformError::Parse(format!("{} → {err}", redact_url(url))))?;
     Ok(Fetched { data, date })
 }
 

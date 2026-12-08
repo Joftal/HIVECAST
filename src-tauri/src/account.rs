@@ -450,9 +450,21 @@ pub async fn bilibili_qr_poll(db: &Db, qrcode_key: &str) -> Result<QrPoll, AppEr
                 "登录信息不完整（缺少 SESSDATA/bili_jct/DedeUserID），请刷新二维码",
             ));
         }
-        let mut base = credential::get("bilibili").unwrap_or_default();
+        let existing = credential::get("bilibili").unwrap_or_default();
+        let same_account = match (
+            credential::value(&existing, "DedeUserID"),
+            credential::value(&landing, "DedeUserID"),
+        ) {
+            (Some(old_uid), Some(new_uid)) => old_uid == new_uid,
+            _ => false,
+        };
+        let mut base = if same_account {
+            existing
+        } else {
+            String::new()
+        };
         if poll_data.refresh_token.is_empty() {
-            // 重新扫码换号时，旧号的 ac_time_value 不能留给新号。
+            // 重新扫码换号或本次未发 refresh_token 时，旧号的 ac_time_value 不能留给新号。
             base = credential::without(&base, "ac_time_value");
         }
         let mut merged = credential::merge(&base, &landing);

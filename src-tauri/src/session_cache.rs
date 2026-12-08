@@ -34,13 +34,27 @@ pub fn clean(root: &Path) -> io::Result<()> {
     if !ordinary(root, true) {
         return Ok(());
     }
+    let mut first_err: Option<io::Error> = None;
+    let mut note_err = |err: io::Error| {
+        if err.kind() != io::ErrorKind::NotFound && first_err.is_none() {
+            first_err = Some(err);
+        }
+    };
     for entry in fs::read_dir(root)? {
-        let entry = entry?;
+        let entry = match entry {
+            Ok(e) => e,
+            Err(err) => {
+                note_err(err);
+                continue;
+            }
+        };
         let name = entry.file_name();
         let name = name.to_string_lossy();
         let dir = entry.path();
         if root.ends_with("view") && name == "ffmpeg.log" && ordinary(&dir, false) {
-            fs::remove_file(&dir)?;
+            if let Err(err) = fs::remove_file(&dir) {
+                note_err(err);
+            }
             continue;
         }
         let id = if root.ends_with("play") {
@@ -58,8 +72,21 @@ pub fn clean(root: &Path) -> io::Result<()> {
         if !session_id(id) || !ordinary(&dir, true) {
             continue;
         }
-        for file in fs::read_dir(&dir)? {
-            let file = file?;
+        let children = match fs::read_dir(&dir) {
+            Ok(iter) => iter,
+            Err(err) => {
+                note_err(err);
+                continue;
+            }
+        };
+        for file in children {
+            let file = match file {
+                Ok(f) => f,
+                Err(err) => {
+                    note_err(err);
+                    continue;
+                }
+            };
             let name = file.file_name();
             let name = name.to_string_lossy();
             let published = name.strip_suffix(".tmp").unwrap_or(&name);
@@ -74,14 +101,23 @@ pub fn clean(root: &Path) -> io::Result<()> {
             if (segment || matches!(published, "index.m3u8" | "init.mp4") || name == "ffmpeg.log")
                 && ordinary(&file.path(), false)
             {
-                fs::remove_file(file.path())?;
+                if let Err(err) = fs::remove_file(file.path()) {
+                    note_err(err);
+                }
             }
         }
-        if fs::read_dir(&dir)?.next().is_none() {
-            fs::remove_dir(dir)?;
+        if let Ok(mut remaining) = fs::read_dir(&dir) {
+            if remaining.next().is_none() {
+                if let Err(err) = fs::remove_dir(&dir) {
+                    note_err(err);
+                }
+            }
         }
     }
-    Ok(())
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

@@ -221,13 +221,15 @@ impl Jobs {
                 }
                 let bucket = job.percent / 25;
                 let key = (stage.to_string(), state.to_string(), bucket);
-                if key != job.last_event_key {
-                    job.last_event_key = key;
-                    event = Some((job.clone(), now));
-                }
-                if now_ms - job.last_write_ms >= 1_000 || job.percent == 100 || started_edge {
-                    job.last_write_ms = now_ms;
-                    to_persist = Some(job.record());
+                if job.persisted {
+                    if key != job.last_event_key {
+                        job.last_event_key = key;
+                        event = Some((job.clone(), now));
+                    }
+                    if now_ms - job.last_write_ms >= 1_000 || job.percent == 100 || started_edge {
+                        job.last_write_ms = now_ms;
+                        to_persist = Some(job.record());
+                    }
                 }
             }
         }
@@ -291,9 +293,12 @@ impl Jobs {
             job
         });
         let now = now_ts();
-        if let Some(db) = self.db() {
-            if let Err(err) = db.task_finish(id, state, message, now) {
-                tracing::warn!(task = id, error = %err, "写入任务结束状态失败");
+        let should_persist = finished.as_ref().is_none_or(|job| job.persisted);
+        if should_persist {
+            if let Some(db) = self.db() {
+                if let Err(err) = db.task_finish(id, state, message, now) {
+                    tracing::warn!(task = id, error = %err, "写入任务结束状态失败");
+                }
             }
         }
         if let (Some(db), Some(mut job)) = (self.db(), finished) {
@@ -423,7 +428,9 @@ impl Drop for JobGuard {
         if self.finished {
             return;
         }
-        self.jobs.finish(&self.id, "done", None);
+        // 未显式调用 finish 就析构意味着提前返回/panic，不能误记为 done。
+        self.jobs
+            .finish(&self.id, "interrupted", Some("任务未正常结束"));
     }
 }
 
@@ -522,5 +529,35 @@ mod tests {
         assert_eq!(jobs.board(10).running[0].percent, 42);
         jobs.finish_external("manual:s1", "done", None);
         assert!(jobs.list().is_empty());
+    }
+
+    #[test]
+    fn silent_job_writes_no_history_or_events_and_dropped_guard_marks_interrupted() {
+        let db = Arc::new(Db::open(std::path::Path::new(":memory:")).unwrap());
+        let jobs = Jobs::new();
+        jobs.attach_db(db.clone());
+
+        // 1. begin_silent 仅在内存中可见，不向 task_history / task_event 写脏行。
+        {
+            let silent = jobs.begin_silent("thumb", "clip.mp4", None);
+            silent.progress(50, "running", Some("working"));
+            silent.finish("done", None);
+        }
+        assert!(db.task_history(10).unwrap().is_empty());
+        assert!(db
+            .task_event_page(&["session:s-silent".into()], None, 10)
+            .unwrap()
+            .events
+            .is_empty());
+
+        // 2. 持久化的 JobGuard 若未显式 finish 直接被丢弃（panic / cancel），必须落盘为 interrupted。
+        {
+            let guard = jobs.begin_for("remux", "abandoned.mp4", None, Some("s-drop".into()), None);
+            guard.progress(30, "converting", None);
+            drop(guard);
+        }
+        let history = db.task_history(10).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].state, "interrupted");
     }
 }

@@ -211,8 +211,8 @@ export function clampRatio(ratio: number, dir: Split["dir"], avail: number): num
   const minCell = dir === "row" ? MIN_CELL_WIDTH : MIN_CELL_HEIGHT;
   const min = Math.max(MIN_RATIO, avail > 0 ? minCell / avail : MIN_RATIO);
   const max = Math.min(MAX_RATIO, 1 - min);
-  if (!Number.isFinite(ratio)) return 0.5;
-  return Math.min(Math.max(ratio, min), Math.max(min, max));
+  if (!Number.isFinite(ratio) || min >= max) return 0.5;
+  return Math.min(Math.max(ratio, min), max);
 }
 
 export type SavedLayout = { count: number; tree: SplitNode; rooms: (string | null)[] };

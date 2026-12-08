@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   applyRoomOpen,
   buildTree,
+  clampRatio,
   layoutVariant,
   parseLayout,
   portraitTree,
@@ -54,4 +55,11 @@ test("parseLayout rejects non-integer counts/indices, duplicate rooms, and null 
   assert.equal(parseLayout(JSON.stringify({ version: 1, count: 2, tree: two, rooms: ["A"] })), null);
   const empty = parseLayout(JSON.stringify({ version: 1, count: 0, tree: buildTree(1), rooms: [] }));
   assert.deepEqual(empty?.rooms, []);
+});
+
+test("clampRatio centers at 0.5 when container is narrower than min bounds", () => {
+  assert.equal(clampRatio(0.9, "row", 300), 0.5);
+  assert.equal(clampRatio(0.1, "col", 200), 0.5);
+  const normal = clampRatio(0.9, "row", 1200);
+  assert.ok(normal > 0.5 && normal < 0.9);
 });
