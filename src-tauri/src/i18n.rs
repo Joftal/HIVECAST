@@ -77,7 +77,7 @@ fn system_is_english() -> bool {
         }
         // Primary language ID 0x04 = LANG_CHINESE
         let lang_id = unsafe { GetUserDefaultUILanguage() };
-        return (lang_id & 0x03ff) != 0x04;
+        (lang_id & 0x03ff) != 0x04
     }
     #[cfg(target_os = "macos")]
     {
@@ -99,7 +99,7 @@ fn system_is_english() -> bool {
                 }
             }
         }
-        return false;
+        false
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {

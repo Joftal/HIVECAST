@@ -539,7 +539,7 @@ mod tests {
 
         // 1. begin_silent 仅在内存中可见，不向 task_history / task_event 写脏行。
         {
-            let silent = jobs.begin_silent("thumb", "clip.mp4", None, Some("s-silent".into()));
+            let silent = jobs.begin_silent("thumb", "clip.mp4", None);
             silent.progress(50, "running", Some("working"));
             silent.finish("done", None);
         }

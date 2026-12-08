@@ -65,8 +65,7 @@ enum IpcCommand {
         lang: Option<String>,
     },
     Launch {
-        #[serde(rename = "exePath", default)]
-        exe_path: String,
+        // The UI may send exePath, but only trusted_exe captured from installDone is used.
         #[serde(default)]
         lang: Option<String>,
     },
@@ -317,7 +316,7 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
                             }
                         });
                     }
-                    IpcCommand::Launch { exe_path: _, lang } => {
+                    IpcCommand::Launch { lang } => {
                         if let Some(l) = lang.as_deref() {
                             current_zh = l != "en";
                         }

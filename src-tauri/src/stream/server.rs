@@ -526,8 +526,8 @@ mod tests {
         let server = StreamServer::start().await.unwrap();
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("seg.mp4"), b"0123456789abcdefghij").unwrap();
-        server.register("s-range", root.path()).unwrap();
-        let url = server.url("s-range", "seg.mp4");
+        server.register("s-range", root.path().to_path_buf());
+        let url = server.asset_url("s-range", "seg.mp4");
 
         let client = reqwest::Client::new();
         let partial = client
