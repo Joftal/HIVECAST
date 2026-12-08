@@ -3,7 +3,7 @@
 本轮把 `assets/icons/` 的 V4.3 图标包接入 Tauri 打包、安装器、macOS 菜单栏、Windows 托盘、README 与 Vite/Pages 网页图标，并在 macOS 27.2.1 arm64 与 Windows 11 x64 真机上完成四态与深浅任务栏复验。
 
 - 应用代码候选：`b50e942`（`feat: integrate OmniRec V4.3 icons and four-state tray` + Windows 编译修正）
-- 文档提交：`b5cc5d6`；macOS 与 Windows 测试机最终 HEAD 均为 `b5cc5d6`，工作区干净
+- macOS 与 Windows 测试机最终 HEAD 与本地 `main` 一致，工作区干净
 - 结论：主图标、四态托盘、深浅主题、Dock/Finder、Windows 安装器与资源管理器图标均通过；无阻断项
 
 ## 1 配置落点
