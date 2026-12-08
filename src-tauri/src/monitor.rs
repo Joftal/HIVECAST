@@ -204,11 +204,24 @@ pub fn spawn(
                 base_secs,
             );
             snapshot_statuses(&schedule, &statuses);
+            // 自动检测关闭或所有房间都被手动暂停时显示「已暂停」；
+            // 只有真的还有房间在轮询时才算监控中。
+            let (configured_rooms, monitoring_rooms) = rooms_cache
+                .as_ref()
+                .map(|(_, rooms)| {
+                    (
+                        rooms.len(),
+                        rooms.iter().filter(|room| !room.monitor_paused).count(),
+                    )
+                })
+                .unwrap_or((0, 0));
+            let auto_monitoring = base_secs > 0;
             let tray_status = TrayStatus::from_activity(
                 recorder.active_count() > 0,
-                base_secs > 0 && !schedule.is_empty(),
+                auto_monitoring && monitoring_rooms > 0,
+                configured_rooms > 0 && (monitoring_rooms == 0 || !auto_monitoring),
             );
-            TrayAppearance::current(tray_status).sync(&app, &mut tray_appearance);
+            TrayAppearance::current(&app, tray_status).sync(&app, &mut tray_appearance);
             tokio::time::sleep(TICK).await;
         }
     });
