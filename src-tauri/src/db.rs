@@ -1771,32 +1771,26 @@ impl Db {
     }
 
     /// 媒体库单行映射：列表和整组补齐共用，避免两处 SELECT 漂移。
+    /// 不在 SQLite 锁内做磁盘 stat，文件存在性由锁外 `populate_media_presence` 统一填充。
     fn media_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         let path: String = row.get(5)?;
         let source_path: Option<String> = row.get(16)?;
         let source_deleted = row.get::<_, i64>(19)? != 0;
-        let has_source = !source_deleted
-            && source_path.as_deref().is_some_and(|source| {
-                source != path && Path::new(source).is_absolute() && Path::new(source).is_file()
-            });
         let burn_path: Option<String> = row.get(21)?;
-        let has_burn = burn_path.as_deref().is_some_and(|burn| {
-            burn != path && Path::new(burn).is_absolute() && Path::new(burn).is_file()
-        });
         Ok(MediaItem {
             id: row.get(0)?,
             room_id: row.get(1)?,
             platform: row.get(2)?,
             title: row.get(3)?,
             host_name: row.get(4)?,
-            path: path.clone(),
+            path,
             size: row.get(6)?,
             duration_ms: row.get(7)?,
             started_at: row.get(8)?,
             status: row.get(9)?,
             danmaku_count: row.get(10)?,
             danmaku_path: row.get(11)?,
-            has_file: Path::new(&path).is_absolute() && Path::new(&path).is_file(),
+            has_file: false,
             thumbnail_url: None,
             group_id: row.get(12)?,
             clip_index: row.get(13)?,
@@ -1807,67 +1801,52 @@ impl Db {
             post_state: row.get(18)?,
             source_deleted,
             post_error: row.get(20)?,
-            has_source,
+            has_source: false,
             burn_path,
             burn_state: row.get(22)?,
             burn_error: row.get(23)?,
-            has_burn,
+            has_burn: false,
         })
+    }
+
+    /// 在释放 SQLite 全局锁后再做文件 stat，避免慢磁盘/外置盘阻塞其它库读写。
+    fn populate_media_presence(items: &mut [MediaItem]) {
+        for item in items {
+            item.has_file = Path::new(&item.path).is_absolute() && Path::new(&item.path).is_file();
+            item.has_source = !item.source_deleted
+                && item.source_path.as_deref().is_some_and(|source| {
+                    source != item.path
+                        && Path::new(source).is_absolute()
+                        && Path::new(source).is_file()
+                });
+            item.has_burn = item.burn_path.as_deref().is_some_and(|burn| {
+                burn != item.path && Path::new(burn).is_absolute() && Path::new(burn).is_file()
+            });
+        }
     }
 
     /// 媒体库列表：会话左连房间，筛选/排序/分页全部下推到 SQL。
     ///
-    /// has_file 在这里就判断好：前端逐个文件调元数据接口太慢，
-    /// 每次进媒体库查一次磁盘，量级是几百条，可以接受。
+    /// has_file 在释放 SQLite 锁后统一查磁盘，避免最多 1500 次 stat 持有全局库锁。
     pub fn media_list(&self, filter: &MediaFilter) -> Result<(Vec<MediaItem>, i64), AppError> {
-        let conn = self.lock();
-        let (where_sql, args) = media_where(filter, true);
+        let (mut items, total) = {
+            let conn = self.lock();
+            let (where_sql, args) = media_where(filter, true);
 
-        let total: i64 = conn
-            .query_row(
-                &format!(
-                    "SELECT COUNT(*) FROM record_session s JOIN room r ON r.id = s.room_id{where_sql}"
-                ),
-                rusqlite::params_from_iter(args.iter()),
-                |row| row.get(0),
-            )
-            .map_err(db_err)?;
+            let total: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM record_session s JOIN room r ON r.id = s.room_id{where_sql}"
+                    ),
+                    rusqlite::params_from_iter(args.iter()),
+                    |row| row.get(0),
+                )
+                .map_err(db_err)?;
 
-        let mut page_args = args;
-        page_args.push(SqlValue::Integer(filter.limit.clamp(1, 500) as i64));
-        page_args.push(SqlValue::Integer(filter.offset as i64));
-        let sql = format!(
-            "SELECT s.id, s.room_id, r.platform, r.title, r.host_name, s.file_path,
-                    s.file_size, s.duration_ms, s.started_at, s.status, s.danmaku_count,
-                    s.danmaku_path,
-                    COALESCE(s.group_id, s.id), s.clip_index, s.split_reason,
-                    (SELECT COUNT(*) FROM record_session x
-                      WHERE COALESCE(x.group_id, x.id) = COALESCE(s.group_id, s.id)),
-                    s.source_path, s.post_mode, s.post_state, s.source_deleted, s.post_error,
-                    s.burn_path, s.burn_state, s.burn_error
-               FROM record_session s
-               JOIN room r ON r.id = s.room_id{where_sql}
-              ORDER BY {}
-              LIMIT ? OFFSET ?",
-            filter.order_by()
-        );
-        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
-        let rows = stmt
-            .query_map(
-                rusqlite::params_from_iter(page_args.iter()),
-                Self::media_item_from_row,
-            )
-            .map_err(db_err)?;
-        let items = rows.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
-        Ok((items, total))
-    }
-
-    /// 取一整场直播的全部片段：分页只按片段返回时，前端可能拿不到整组，
-    /// 单独用这个接口补齐，避免“+N”点了没反应。
-    pub fn media_group_items(&self, group_id: &str) -> Result<Vec<MediaItem>, AppError> {
-        let conn = self.lock();
-        let mut stmt = conn
-            .prepare(
+            let mut page_args = args;
+            page_args.push(SqlValue::Integer(filter.limit.clamp(1, 500) as i64));
+            page_args.push(SqlValue::Integer(filter.offset as i64));
+            let sql = format!(
                 "SELECT s.id, s.room_id, r.platform, r.title, r.host_name, s.file_path,
                         s.file_size, s.duration_ms, s.started_at, s.status, s.danmaku_count,
                         s.danmaku_path,
@@ -1877,15 +1856,53 @@ impl Db {
                         s.source_path, s.post_mode, s.post_state, s.source_deleted, s.post_error,
                         s.burn_path, s.burn_state, s.burn_error
                    FROM record_session s
-                   JOIN room r ON r.id = s.room_id
-                  WHERE COALESCE(s.group_id, s.id) = ?1
-                  ORDER BY s.clip_index ASC, s.started_at ASC",
-            )
-            .map_err(db_err)?;
-        let rows = stmt
-            .query_map([group_id], Self::media_item_from_row)
-            .map_err(db_err)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+                   JOIN room r ON r.id = s.room_id{where_sql}
+                  ORDER BY {}
+                  LIMIT ? OFFSET ?",
+                filter.order_by()
+            );
+            let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+            let rows = stmt
+                .query_map(
+                    rusqlite::params_from_iter(page_args.iter()),
+                    Self::media_item_from_row,
+                )
+                .map_err(db_err)?;
+            let items = rows.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
+            (items, total)
+        };
+        Self::populate_media_presence(&mut items);
+        Ok((items, total))
+    }
+
+    /// 取一整场直播的全部片段：分页只按片段返回时，前端可能拿不到整组，
+    /// 单独用这个接口补齐，避免“+N”点了没反应。
+    pub fn media_group_items(&self, group_id: &str) -> Result<Vec<MediaItem>, AppError> {
+        let mut items = {
+            let conn = self.lock();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id, s.room_id, r.platform, r.title, r.host_name, s.file_path,
+                            s.file_size, s.duration_ms, s.started_at, s.status, s.danmaku_count,
+                            s.danmaku_path,
+                            COALESCE(s.group_id, s.id), s.clip_index, s.split_reason,
+                            (SELECT COUNT(*) FROM record_session x
+                              WHERE COALESCE(x.group_id, x.id) = COALESCE(s.group_id, s.id)),
+                            s.source_path, s.post_mode, s.post_state, s.source_deleted, s.post_error,
+                            s.burn_path, s.burn_state, s.burn_error
+                       FROM record_session s
+                       JOIN room r ON r.id = s.room_id
+                      WHERE COALESCE(s.group_id, s.id) = ?1
+                      ORDER BY s.clip_index ASC, s.started_at ASC",
+                )
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map([group_id], Self::media_item_from_row)
+                .map_err(db_err)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(db_err)?
+        };
+        Self::populate_media_presence(&mut items);
+        Ok(items)
     }
 
     /// 各平台在当前筛选条件下的条数（忽略平台筛选本身）。
@@ -2882,41 +2899,44 @@ impl Db {
     }
 
     pub fn media_files(&self, session_id: &str) -> Result<Vec<MediaFile>, AppError> {
-        let conn = self.lock();
-        let mut stmt = conn
-            .prepare(
-                "SELECT session_id, path, role, size, format, state, created_at, deleted_at
-                   FROM media_file WHERE session_id = ?1
-                  ORDER BY CASE role WHEN 'main' THEN 0 WHEN 'source' THEN 1 WHEN 'burn' THEN 2 ELSE 3 END,
-                           created_at ASC, path ASC",
-            )
-            .map_err(db_err)?;
-        let rows = stmt
-            .query_map(params![session_id], |row| {
-                let path: String = row.get(1)?;
-                let stored: String = row.get(5)?;
-                let exists = Path::new(&path).is_absolute() && Path::new(&path).is_file();
-                let state = if stored == "deleted" {
-                    "deleted".to_string()
-                } else if exists {
+        let mut files = {
+            let conn = self.lock();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT session_id, path, role, size, format, state, created_at, deleted_at
+                       FROM media_file WHERE session_id = ?1
+                      ORDER BY CASE role WHEN 'main' THEN 0 WHEN 'source' THEN 1 WHEN 'burn' THEN 2 ELSE 3 END,
+                               created_at ASC, path ASC",
+                )
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map(params![session_id], |row| {
+                    Ok(MediaFile {
+                        session_id: row.get(0)?,
+                        path: row.get(1)?,
+                        role: row.get(2)?,
+                        size: row.get(3)?,
+                        format: row.get(4)?,
+                        state: row.get(5)?,
+                        exists: false,
+                        created_at: row.get(6)?,
+                        deleted_at: row.get(7)?,
+                    })
+                })
+                .map_err(db_err)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(db_err)?
+        };
+        for file in &mut files {
+            file.exists = Path::new(&file.path).is_absolute() && Path::new(&file.path).is_file();
+            if file.state != "deleted" {
+                file.state = if file.exists {
                     "present".to_string()
                 } else {
                     "missing".to_string()
                 };
-                Ok(MediaFile {
-                    session_id: row.get(0)?,
-                    size: row.get(3)?,
-                    format: row.get(4)?,
-                    path,
-                    role: row.get(2)?,
-                    state,
-                    exists,
-                    created_at: row.get(6)?,
-                    deleted_at: row.get(7)?,
-                })
-            })
-            .map_err(db_err)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+            }
+        }
+        Ok(files)
     }
 
     pub(crate) fn register_recovery_copy(

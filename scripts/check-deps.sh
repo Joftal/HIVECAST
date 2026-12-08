@@ -45,6 +45,7 @@ step "前端检查与构建"
 pnpm check:i18n
 pnpm check:docs
 pnpm build
+node --test scripts/ci/release-regression.test.mjs scripts/watch-layout.test.mjs scripts/ui-regression.test.mjs
 
 for manifest in src-tauri/Cargo.toml src-tauri/ipc-types/Cargo.toml src-tauri/installer-win/Cargo.toml; do
   step "Rust $manifest"

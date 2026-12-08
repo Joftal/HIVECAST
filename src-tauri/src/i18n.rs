@@ -167,6 +167,11 @@ fn exact(msg: &str) -> Option<&'static str> {
             "This stream is AV1-only, which the recording pipeline does not support yet."
         }
         "当前系统没有可打开的回收站目录" => "No trash folder is available on this system.",
+        "移入回收站超时，已保留原文件" => "Moving to Trash timed out; the original file was kept.",
+        "移入回收站被取消" => "Moving to Trash was cancelled.",
+        "源文件与系统回收站不在同一磁盘，为避免占满系统盘已保留原文件，请手动删除" => {
+            "The source file is on a different volume from Trash. To avoid filling the system disk, it was kept; delete it manually."
+        }
         "录像不存在" => "Recording not found.",
         "源文件不存在" => "Source file not found.",
         "录像正在清理，请稍后重试" => "The recording is being cleaned up. Try again shortly.",

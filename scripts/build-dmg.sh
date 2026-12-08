@@ -80,12 +80,14 @@ case "$PUBLIC" in
   true|false) ;;
   *) echo "HIVECAST_PUBLIC_MACOS 必须是 true 或 false" >&2; exit 1 ;;
 esac
+source "$ROOT/scripts/detach-dmg.sh"
+
 STAGE="$(mktemp -d)"
 KEYCHAIN=""
 MOUNT_DIR=""
 cleanup() {
   local rc=$?
-  if [[ -n "$MOUNT_DIR" ]]; then hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true; fi
+  if [[ -n "$MOUNT_DIR" ]]; then detach_dmg "$MOUNT_DIR" || hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true; fi
   if [[ -n "$KEYCHAIN" ]]; then security delete-keychain "$KEYCHAIN" >/dev/null || true; fi
   rm -rf "$STAGE"
   exit "$rc"
@@ -99,15 +101,18 @@ require_env() {
     exit 1
   fi
 }
+
+if [[ "$PUBLIC" == false ]] && ! codesign --verify --deep --strict "$APP" 2>/dev/null; then
+  # 确保原始构建产物 HIVECAST.app 与 DMG 内副本一致完成 ad-hoc 重签。
+  codesign --force --deep --sign - "$APP"
+fi
+
 APP_COPY="$STAGE/payload/HIVECAST.app"
 mkdir -p "$STAGE/payload"
 ditto "$APP" "$APP_COPY"
 
 if [[ "$PUBLIC" == true ]]; then
   require_env APPLE_SIGNING_IDENTITY "需要 Developer ID Application 身份"
-  require_env APPLE_ID "需要公证账号"
-  require_env APPLE_TEAM_ID "需要开发者团队 ID"
-  require_env APPLE_PASSWORD "需要公证专用密码"
   case "$APPLE_SIGNING_IDENTITY" in "Developer ID Application:"*) ;; *) echo "需要 Developer ID Application 身份" >&2; exit 1;; esac
   signing_args=(--force --timestamp --sign "$APPLE_SIGNING_IDENTITY")
   if [[ -n "${APPLE_CERTIFICATE:-}" ]]; then
@@ -123,14 +128,73 @@ if [[ "$PUBLIC" == true ]]; then
     signing_args+=(--keychain "$KEYCHAIN")
   fi
   codesign --options runtime "${signing_args[@]}" "$APP_COPY"
-  notary=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_PASSWORD")
+  if [[ -n "${APPLE_NOTARY_PROFILE:-}" ]]; then
+    notary=(--keychain-profile "$APPLE_NOTARY_PROFILE")
+  elif [[ -n "${APPLE_API_KEY:-}" ]]; then
+    require_env APPLE_API_KEY_ID "需要 App Store Connect API Key ID"
+    require_env APPLE_API_ISSUER "需要 App Store Connect API Issuer ID"
+    api_key_file="$STAGE/AuthKey.p8"
+    (umask 077 && printf '%s' "$APPLE_API_KEY" | base64 -D > "$api_key_file")
+    notary=(--key "$api_key_file" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
+  else
+    require_env APPLE_ID "需要公证账号"
+    require_env APPLE_TEAM_ID "需要开发者团队 ID"
+    require_env APPLE_PASSWORD "需要公证专用密码"
+    if [[ -z "$KEYCHAIN" ]]; then
+      KEYCHAIN="$STAGE/notary.keychain-db"
+      pass="$(openssl rand -hex 24)"
+      security create-keychain -p "$pass" "$KEYCHAIN"
+      security unlock-keychain -p "$pass" "$KEYCHAIN"
+      security set-keychain-settings -lut 3600 "$KEYCHAIN"
+    fi
+    notary_profile="hivecast-notary-$$"
+    # 通过伪终端写入临时钥匙串配置，避免在命令行参数中暴露 APPLE_PASSWORD。
+    NOTARY_PROFILE="$notary_profile" NOTARY_KEYCHAIN="$KEYCHAIN" python3 - <<'PY'
+import os, pty, select, subprocess, sys
+cmd = [
+    "xcrun", "notarytool", "store-credentials", os.environ["NOTARY_PROFILE"],
+    "--apple-id", os.environ["APPLE_ID"],
+    "--team-id", os.environ["APPLE_TEAM_ID"],
+    "--keychain", os.environ["NOTARY_KEYCHAIN"],
+    "--no-validate",
+]
+master, slave = pty.openpty()
+proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+os.close(slave)
+sent = False
+buf = b""
+try:
+    while True:
+        r, _, _ = select.select([master], [], [], 0.2)
+        if r:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf += chunk
+            if not sent and b"password" in buf.lower():
+                os.write(master, (os.environ["APPLE_PASSWORD"] + "\n").encode("utf-8"))
+                sent = True
+        if proc.poll() is not None and not r:
+            break
+finally:
+    os.close(master)
+rc = proc.wait()
+if rc != 0:
+    sys.stderr.write(buf.decode("utf-8", errors="replace"))
+    sys.exit(rc)
+PY
+    notary=(--keychain-profile "$notary_profile" --keychain "$KEYCHAIN")
+  fi
   ditto -c -k --keepParent "$APP_COPY" "$STAGE/app.zip"
   xcrun notarytool submit "$STAGE/app.zip" "${notary[@]}" --wait
   xcrun stapler staple "$APP_COPY"
   xcrun stapler validate "$APP_COPY"
   spctl --assess --type execute "$APP_COPY"
 elif ! codesign --verify --deep --strict "$APP_COPY" 2>/dev/null; then
-  codesign --force --sign - "$APP_COPY"
+  codesign --force --deep --sign - "$APP_COPY"
 fi
 codesign --verify --deep --strict "$APP_COPY"
 ln -s /Applications "$STAGE/payload/Applications"
@@ -176,7 +240,6 @@ python3 "$DS_GEN" \
   --apps-x 500 \
   --apps-y 206 >/dev/null
 sync
-source "$ROOT/scripts/detach-dmg.sh"
 detach_dmg "$MOUNT_DIR"
 MOUNT_DIR=""
 hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG" >/dev/null

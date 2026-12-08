@@ -8,11 +8,13 @@
 //! 现在只转播放点附近的一个窗口（WINDOW_MS），拖到窗口外就换一个窗口重开。
 //! 窗口起点会比播放点提前 LEAD_MS，往回拖一小段不用重开。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
+
+use futures_util::future::join_all;
 
 use hivecast_ipc::Playback;
 use tokio::process::Child;
@@ -88,13 +90,29 @@ impl Active {
     }
 }
 
+struct SlotReservation<'a> {
+    in_flight: &'a Mutex<HashSet<String>>,
+    slot: String,
+}
+
+impl Drop for SlotReservation<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.in_flight.lock() {
+            guard.remove(&self.slot);
+        }
+    }
+}
+
 pub struct LocalPlayer {
     root: PathBuf,
     server: Arc<StreamServer>,
     current: Mutex<HashMap<String, Active>>,
-    /// 只保护“打开/停止”的顺序；退出标志用原子量，stop_all 不必先等
-    /// 一次最长 16 秒的 open 完成才能置位。
-    opening: tokio::sync::Mutex<()>,
+    /// 正在启动转封装的槽位集合，用于与 `current` 联合做 `MAX_ACTIVE` 原子配额检查。
+    in_flight: Mutex<HashSet<String>>,
+    /// 按 session_id 隔离打开/停止串行锁，避免某条录像 12s 起播阻塞其它无关录像的删除/停播。
+    session_gates: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+    /// 仅在 `stop_all` 退出阶段拿写锁等待所有在途会话操作收敛；常规 `open`/`stop` 并发持读锁。
+    shutdown_gate: tokio::sync::RwLock<()>,
     closed: AtomicBool,
 }
 
@@ -104,9 +122,22 @@ impl LocalPlayer {
             root,
             server,
             current: Mutex::new(HashMap::new()),
-            opening: tokio::sync::Mutex::new(()),
+            in_flight: Mutex::new(HashSet::new()),
+            session_gates: Mutex::new(HashMap::new()),
+            shutdown_gate: tokio::sync::RwLock::new(()),
             closed: AtomicBool::new(false),
         })
+    }
+
+    fn session_gate(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self.session_gates.lock().expect("本地回放锁表被污染");
+        gates.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = gates.get(session_id).and_then(Weak::upgrade) {
+            return existing;
+        }
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        gates.insert(session_id.to_string(), Arc::downgrade(&gate));
+        gate
     }
 
     /// 打开一条录像的某个位置；已在放且位置落在当前窗口里就直接复用。
@@ -117,7 +148,9 @@ impl LocalPlayer {
         position_ms: Option<i64>,
         variant: PlaybackVariant,
     ) -> Result<Playback, AppError> {
-        let _gate = self.opening.lock().await;
+        let _shutdown = self.shutdown_gate.read().await;
+        let session_gate = self.session_gate(session_id);
+        let _gate = session_gate.lock().await;
         if self.closed.load(Ordering::SeqCst) {
             return Err(AppError::User("应用正在退出".into()));
         }
@@ -259,12 +292,14 @@ impl LocalPlayer {
             }
         }
 
-        {
+        let _reservation = {
             let guard = self.current.lock().expect("本地回放状态被污染");
-            if guard.len() >= MAX_ACTIVE {
+            let mut in_flight = self.in_flight.lock().expect("本地回放在途槽位被污染");
+            let active_count = guard.len() + in_flight.len();
+            if active_count >= MAX_ACTIVE {
                 tracing::warn!(
                     session_id,
-                    active = guard.len(),
+                    active = active_count,
                     limit = MAX_ACTIVE,
                     "本地回放被拒绝：并发已达上限"
                 );
@@ -272,7 +307,12 @@ impl LocalPlayer {
                     "最多同时回放 {MAX_ACTIVE} 条，先停掉一条再开"
                 )));
             }
-        }
+            in_flight.insert(slot.clone());
+            SlotReservation {
+                in_flight: &self.in_flight,
+                slot: slot.clone(),
+            }
+        };
 
         let (seek_ms, nominal_window_ms) = window_for(wanted, duration_ms);
         let ffmpeg = ffmpeg::binary();
@@ -406,7 +446,9 @@ impl LocalPlayer {
 
     /// 只停指定版本（删源时只停 source，不牵连正在播的 main/burn）。
     pub async fn stop_variant(&self, session_id: &str, variant: PlaybackVariant) {
-        let _gate = self.opening.lock().await;
+        let _shutdown = self.shutdown_gate.read().await;
+        let session_gate = self.session_gate(session_id);
+        let _gate = session_gate.lock().await;
         let key = format!("{session_id}:{}", variant.slot());
         let removed = {
             let mut guard = self.current.lock().expect("本地回放状态被污染");
@@ -420,7 +462,9 @@ impl LocalPlayer {
 
     /// 只停指定的一条（媒体库删某条录像时用，不能牵连其它正在放的）。
     pub async fn stop(&self, session_id: &str) {
-        let _gate = self.opening.lock().await;
+        let _shutdown = self.shutdown_gate.read().await;
+        let session_gate = self.session_gate(session_id);
+        let _gate = session_gate.lock().await;
         let removed = {
             let mut guard = self.current.lock().expect("本地回放状态被污染");
             let prefix = format!("{session_id}:");
@@ -437,18 +481,21 @@ impl LocalPlayer {
             tracing::debug!(session_id, "停止本地回放：当前没有在放");
         } else {
             tracing::info!(session_id, count = removed.len(), "停止本地回放");
-            for active in removed {
-                teardown(self.server.as_ref(), active).await;
-            }
+            join_all(
+                removed
+                    .into_iter()
+                    .map(|active| teardown(self.server.as_ref(), active)),
+            )
+            .await;
         }
     }
 
-    /// 退出前停掉全部回放。
+    /// 退出前并行停掉全部回放，避免多路顺序收尾耗尽 15s 退出预算。
     pub async fn stop_all(&self) {
         // 先置退出标志，让正在等待首个分片的 open 在 120ms 内自行退出；
-        // 再拿 opening 锁，最多等它把 FFmpeg 收回，而不是被 12s+4s 拖住。
+        // 再拿 shutdown_gate 写锁等待所有在途会话收敛，最后并行 teardown。
         self.closed.store(true, Ordering::SeqCst);
-        let _gate = self.opening.lock().await;
+        let _gate = self.shutdown_gate.write().await;
         let all = {
             let mut guard = self.current.lock().expect("本地回放状态被污染");
             std::mem::take(&mut *guard)
@@ -456,9 +503,11 @@ impl LocalPlayer {
         if !all.is_empty() {
             tracing::info!(count = all.len(), "退出前停止全部本地回放");
         }
-        for (_, active) in all {
-            teardown(self.server.as_ref(), active).await;
-        }
+        join_all(
+            all.into_values()
+                .map(|active| teardown(self.server.as_ref(), active)),
+        )
+        .await;
     }
 }
 
@@ -694,7 +743,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let player = LocalPlayer::new(root.path().to_owned(), StreamServer::start().await.unwrap());
         let db = Db::open(&root.path().join("test.db")).unwrap();
-        let gate = player.opening.lock().await;
+        let gate = player.shutdown_gate.read().await;
         let closing = player.stop_all();
         tokio::pin!(closing);
         assert!(futures_util::poll!(&mut closing).is_pending());
@@ -1097,5 +1146,23 @@ mod tests {
             .is_none());
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stopping_other_session_does_not_block_on_unrelated_open_gate() {
+        let root = tempfile::tempdir().unwrap();
+        let player = LocalPlayer::new(
+            root.path().join("cache"),
+            StreamServer::start().await.unwrap(),
+        );
+        // 模拟会话 A 正在持锁启动 FFmpeg（最长可达 12 秒）
+        let gate_a = player.session_gate("sess-a");
+        let _held_a = gate_a.lock().await;
+
+        let started = Instant::now();
+        tokio::time::timeout(Duration::from_millis(500), player.stop("sess-b"))
+            .await
+            .expect("停止无关会话 sess-b 不应被 sess-a 的回放锁阻塞");
+        assert!(started.elapsed() < Duration::from_millis(250));
     }
 }

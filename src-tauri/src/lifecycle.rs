@@ -165,7 +165,7 @@ pub fn should_quit_on_close<R: Runtime>(app: &AppHandle<R>, tray_ready: bool) ->
     }
     crate::window_state::flush_now(app);
     let state = app.state::<AppState>();
-    let action = settings::load(&state.db).close_action;
+    let action = settings::close_action(&state.db);
     if tray_ready && action == CLOSE_TRAY {
         tracing::info!(target: "hivecast_lib::lifecycle", "关闭窗口，继续后台运行");
         hide_main(app);

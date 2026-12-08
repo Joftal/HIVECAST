@@ -83,7 +83,19 @@ try {
         }
         if (-not (Test-Path (Join-Path $reuseDir "data\secret.bin"))) { throw "Missing real profile" }
     } finally {
-        if (-not $appProcess.HasExited) { Stop-Process -Id $appProcess.Id; $appProcess.WaitForExit() }
+        if (-not $appProcess.HasExited) { Stop-Process -Id $appProcess.Id -Force -ErrorAction SilentlyContinue; $appProcess.WaitForExit() }
+        # WebView2 子进程可能比主进程晚退出；等待释放 webview 目录句柄，避免卸载误报残留。
+        $webviewWait = [DateTime]::UtcNow.AddSeconds(15)
+        $running = @()
+        while ([DateTime]::UtcNow -lt $webviewWait) {
+            $running = @(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue)
+            if ($running.Count -eq 0) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        if ($running.Count -gt 0) {
+            $running | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 1
+        }
     }
     Set-Content -LiteralPath (Join-Path $reuseDir "Recording\clip.mp4") -Value "vid" -NoNewline
     $reuseUninst = Join-Path $reuseDir "uninstall.exe"

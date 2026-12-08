@@ -11,7 +11,7 @@ export default defineConfig({
   server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**"] } },
   build: {
     target: "safari15",
-    sourcemap: true,
+    sourcemap: false,
     // hls.js 单库约 540 kB 且已按需懒加载，阈值留足单库余量，业务主包仍保持在 300 kB 以下。
     chunkSizeWarningLimit: 600,
     rolldownOptions: {

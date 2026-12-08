@@ -32,7 +32,9 @@ use hivecast_ipc::StreamDescriptor;
 #[tauri::command]
 pub async fn app_info(state: State<'_, AppState>) -> Result<AppInfo, AppError> {
     let mut info = state.info.clone();
-    info.ffmpeg_path = crate::ffmpeg::path_string();
+    info.ffmpeg_path = tokio::task::spawn_blocking(crate::ffmpeg::path_string)
+        .await
+        .map_err(|err| AppError::Internal(err.to_string()))?;
     Ok(info)
 }
 
@@ -1352,25 +1354,30 @@ pub async fn recording_usage(
         .get_session(&session_id)?
         .ok_or_else(|| AppError::User("录像不存在".into()))?;
     let path = session.file_path.map(std::path::PathBuf::from);
-    // 录制中 ffmpeg 用 segment 封装，落盘的是 .partNNNN.hivecast-ts，主文件要等收尾合并后才出现；
-    // 只 stat 主文件会让详情抽屉在整场录制期间一直显示「已写入 —」。两边取较大值，收尾后互不重复。
-    let bytes = path
-        .as_deref()
-        .map(|path| {
-            let master = std::fs::metadata(path)
-                .map(|meta| meta.len() as i64)
-                .unwrap_or(0);
-            let parts = crate::segment::parts_total(path) as i64;
-            master.max(parts)
-        })
-        .unwrap_or(0);
-    let dir = path
-        .as_deref()
-        .and_then(std::path::Path::parent)
-        .map(std::path::Path::to_path_buf)
-        .unwrap_or_else(|| state.recorder.media_root());
-    let disk_free = available_space(&dir).unwrap_or(0) as i64;
-    Ok(RecordingUsage { bytes, disk_free })
+    let fallback_root = state.recorder.media_root();
+    tokio::task::spawn_blocking(move || {
+        // 录制中 ffmpeg 用 segment 封装，落盘的是 .partNNNN.hivecast-ts，主文件要等收尾合并后才出现；
+        // 只 stat 主文件会让详情抽屉在整场录制期间一直显示「已写入 —」。两边取较大值，收尾后互不重复。
+        let bytes = path
+            .as_deref()
+            .map(|path| {
+                let master = std::fs::metadata(path)
+                    .map(|meta| meta.len() as i64)
+                    .unwrap_or(0);
+                let parts = crate::segment::parts_total(path) as i64;
+                master.max(parts)
+            })
+            .unwrap_or(0);
+        let dir = path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or(fallback_root);
+        let disk_free = available_space(&dir).unwrap_or(0) as i64;
+        RecordingUsage { bytes, disk_free }
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))
 }
 
 #[tauri::command]
@@ -2132,7 +2139,9 @@ pub async fn media_delete_source(
     crate::post::validate_media(std::path::Path::new(main))
         .await
         .map_err(|err| AppError::User(format!("主文件校验未通过，不能删除源封装：{err}")))?;
-    crate::post::trash(std::path::Path::new(source)).map_err(AppError::Internal)?;
+    crate::post::trash_async(PathBuf::from(source))
+        .await
+        .map_err(AppError::Internal)?;
     state.db.set_source_deleted(&session_id, true)?;
     tracing::info!(target: "hivecast_lib::commands", session_id = %session_id, source, "已把源封装移入回收站");
     let _ = app.emit(EVENT_ROOMS_CHANGED, ());
@@ -2529,21 +2538,17 @@ async fn execute_merge(
     let mut merged =
         postprocess::merge_into(staged.clone(), &plan.files, expected, progress.as_ref()).await?;
     let auto_ass = crate::settings::load(db).record_danmaku_auto_ass;
-    let chat = merge_danmaku_files(&sources, &staged, auto_ass);
-    if !chat.warnings.is_empty() {
-        let warning = chat.warnings.join("\n");
-        tracing::warn!(%warning, "合并视频已完成，部分弹幕文件处理失败");
-        merged.warning = Some(warning);
-    }
-    let mut session = merge_registration(
-        work_id,
-        plan.room_id.as_deref().unwrap_or_default(),
-        &merged,
-        chat.path.as_deref(),
-    );
-    session.danmaku_path = chat.path.as_ref().map(|_| "out.jsonl".to_owned());
-    merged.path = "out.mp4".into();
+    let room_id = plan.room_id.clone().unwrap_or_default();
     let pending = tokio::task::spawn_blocking(move || {
+        let chat = merge_danmaku_files(&sources, &staged, auto_ass);
+        if !chat.warnings.is_empty() {
+            let warning = chat.warnings.join("\n");
+            tracing::warn!(%warning, "合并视频已完成，部分弹幕文件处理失败");
+            merged.warning = Some(warning);
+        }
+        let mut session = merge_registration(work_id, &room_id, &merged, chat.path.as_deref());
+        session.danmaku_path = chat.path.as_ref().map(|_| "out.jsonl".to_owned());
+        merged.path = "out.mp4".into();
         let pending = PendingMerge {
             sidecars: merge_publication::sidecars(&staged)?,
             result: merged,
@@ -4529,7 +4534,13 @@ pub async fn settings_update(
     state: State<'_, AppState>,
     settings: Settings,
 ) -> Result<Settings, AppError> {
-    let saved = match crate::settings::save(&state.db, &settings, Path::new(&state.info.cache_dir))
+    let db = state.db.clone();
+    let cache_dir = PathBuf::from(&state.info.cache_dir);
+    let saved = match tokio::task::spawn_blocking(move || {
+        crate::settings::save(&db, &settings, &cache_dir)
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
     {
         Ok(saved) => saved,
         Err(err) => {
@@ -4539,7 +4550,16 @@ pub async fn settings_update(
     };
     crate::i18n::set_preference(&saved.language);
     crate::settings::apply(&saved, &state.recorder);
-    if let Err(reason) = crate::logging::apply_settings(&saved.log_dir, saved.log_retention_days) {
+    let log_dir = saved.log_dir.clone();
+    let log_retention_days = saved.log_retention_days;
+    let log_apply = tokio::task::spawn_blocking(move || {
+        let res = crate::logging::apply_settings(&log_dir, log_retention_days);
+        crate::logging::cleanup(log_retention_days);
+        res
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?;
+    if let Err(reason) = log_apply {
         tracing::warn!(error = %reason, "日志目录切换失败，已回落到默认目录");
         let pair = crate::logging::take_fallback();
         let body = match pair {
@@ -4565,7 +4585,6 @@ pub async fn settings_update(
             tracing::warn!(%err, "系统通知发送失败");
         }
     }
-    crate::logging::cleanup(saved.log_retention_days);
     tracing::info!(
         target: "hivecast_lib::settings",
         log_dir = %saved.log_dir,
@@ -4925,7 +4944,14 @@ pub async fn media_list(
         limit: limit.unwrap_or(60) as usize,
         offset: offset.unwrap_or(0) as usize,
     };
-    let (mut items, total) = state.db.media_list(&filter)?;
+    let db = state.db.clone();
+    let (mut items, total, platform_counts) = tokio::task::spawn_blocking(move || {
+        let (items, total) = db.media_list(&filter)?;
+        let platform_counts = db.media_platform_counts(&filter)?;
+        Ok::<_, AppError>((items, total, platform_counts))
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))??;
     let mut pending = Vec::new();
     for item in &mut items {
         crate::i18n::localize_burn_message("burn", &mut item.burn_error);
@@ -4937,7 +4963,6 @@ pub async fn media_list(
     }
     tracing::debug!(target: "hivecast_lib::commands", total, page = items.len(), thumbs_queued = pending.len(), "媒体库列表");
     state.thumbs.ensure(app, pending);
-    let platform_counts = state.db.media_platform_counts(&filter)?;
     Ok(MediaPage {
         items,
         total,
@@ -4952,7 +4977,11 @@ pub async fn media_group_clips(
     state: State<'_, AppState>,
     group_id: String,
 ) -> Result<Vec<MediaItem>, AppError> {
-    let mut items = state.db.media_group_items(&group_id)?;
+    let db = state.db.clone();
+    let gid = group_id.clone();
+    let mut items = tokio::task::spawn_blocking(move || db.media_group_items(&gid))
+        .await
+        .map_err(|err| AppError::Internal(err.to_string()))??;
     let mut pending = Vec::new();
     for item in &mut items {
         crate::i18n::localize_burn_message("burn", &mut item.burn_error);

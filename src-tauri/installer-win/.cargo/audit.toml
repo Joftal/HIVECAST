@@ -1,0 +1,9 @@
+# cargo-audit 配置：只豁免无法由本项目修复的上游传递告警。
+# 与主 crate src-tauri/.cargo/audit.toml 对齐；新增豁免必须写明上游原因。
+[advisories]
+ignore = [
+  # wry/tao 在非 Windows 目标依赖 gtk 0.18 -> glib 0.18.5；上游尚未发布兼容 gtk 0.18 的修复。
+  "RUSTSEC-2024-0429",
+  # proc-macro-error 来自上游传递依赖链路，当前无 fixed upgrade。
+  "RUSTSEC-2024-0370",
+]

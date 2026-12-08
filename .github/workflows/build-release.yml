@@ -120,7 +120,10 @@ jobs:
         run: |
           pnpm check:docs
           pnpm check:i18n
-          node --test scripts/ci/release-regression.test.mjs scripts/watch-layout.test.mjs
+          node --test scripts/ci/release-regression.test.mjs scripts/watch-layout.test.mjs scripts/ui-regression.test.mjs
+          if [[ "${RUNNER_OS:-}" != "Windows" ]]; then
+            bash scripts/ci/review-shell.test.sh
+          fi
 
       - name: Test Rust core
         shell: bash
@@ -130,6 +133,8 @@ jobs:
           cargo fmt --check
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked --lib
+          cargo fmt --manifest-path ipc-types/Cargo.toml --check
+          cargo clippy --manifest-path ipc-types/Cargo.toml --all-targets --locked -- -D warnings
           cargo test --manifest-path ipc-types/Cargo.toml --locked
           cargo fmt --manifest-path installer-win/Cargo.toml --check
           cargo clippy --manifest-path installer-win/Cargo.toml --all-targets --locked -- -D warnings
@@ -171,8 +176,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          source scripts/detach-dmg.sh
           mount="$(mktemp -d)"
-          trap 'hdiutil detach "$mount" >/dev/null; rmdir "$mount"' EXIT
+          trap 'detach_dmg "$mount" || hdiutil detach "$mount" -force >/dev/null 2>&1 || true; rmdir "$mount" 2>/dev/null || true' EXIT
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" release-assets/*.dmg
           bundle="$mount/HIVECAST.app"
           codesign --verify --deep --strict "$bundle"

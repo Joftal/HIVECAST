@@ -2196,6 +2196,23 @@ pub fn trash_dir() -> Option<PathBuf> {
     }
 }
 
+/// 跨卷移入回收站允许回退复制的最大文件体积（64 MiB）：
+/// 避免把外置盘上数 GB 的直播录像复制塞爆系统盘 `~/.Trash`。
+#[cfg(unix)]
+const CROSS_VOLUME_TRASH_COPY_LIMIT: u64 = 64 * 1024 * 1024;
+/// 移入系统回收站的异步超时上限，防止异常卷/Shell 无限阻塞调用方。
+const TRASH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// 异步把文件移入系统回收站（在阻塞线程池执行并带超时保护）。
+pub async fn trash_async(path: PathBuf) -> Result<(), String> {
+    let handle = tokio::task::spawn_blocking(move || trash(&path));
+    match tokio::time::timeout(TRASH_TIMEOUT, handle).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(err)) => Err(format!("移入回收站任务异常：{err}")),
+        Err(_) => Err("移入回收站超时，已保留原文件".into()),
+    }
+}
+
 /// 把文件移入系统回收站。失败时返回错误，调用方保留源文件。
 pub fn trash(path: &Path) -> Result<(), String> {
     if !path.exists() {
@@ -2208,17 +2225,7 @@ pub fn trash(path: &Path) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        const RECYCLE: &str = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:HIVECAST_RECYCLE_PATH,'OnlyErrorDialogs','SendToRecycleBin')";
-        let output = crate::process::background("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", RECYCLE])
-            .env("HIVECAST_RECYCLE_PATH", path.as_os_str())
-            .output()
-            .map_err(|err| err.to_string())?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-        }
+        trash_windows_silent(path)
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -2251,6 +2258,71 @@ pub fn trash(path: &Path) -> Result<(), String> {
     #[cfg(not(any(unix, target_os = "windows")))]
     {
         Err("当前系统不支持回收站".into())
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn trash_windows_silent(path: &Path) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE,
+        SHFILEOPSTRUCTW,
+    };
+
+    let absolute = std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf());
+    let raw = absolute.to_string_lossy();
+    let normalized = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(local) = raw.strip_prefix(r"\\?\") {
+        local.to_string()
+    } else {
+        raw.into_owned()
+    }
+    .replace('/', "\\");
+
+    // SHFileOperationW 要求 pFrom 以双 NUL 结尾，且完全静默不弹交互窗口。
+    let wide: Vec<u16> = OsStr::new(&normalized)
+        .encode_wide()
+        .chain([0, 0])
+        .collect();
+
+    #[allow(clippy::unnecessary_cast)]
+    let flags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: std::ptr::null_mut(),
+        wFunc: FO_DELETE,
+        pFrom: wide.as_ptr(),
+        pTo: std::ptr::null(),
+        fFlags: flags,
+        fAnyOperationsAborted: 0,
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: std::ptr::null(),
+    };
+
+    // SAFETY: wide lives across the call and is double-NUL terminated; COM initialized per-thread.
+    let (code, aborted) = unsafe {
+        let hr = CoInitializeEx(
+            std::ptr::null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        );
+        let code = SHFileOperationW(&mut op);
+        if hr >= 0 {
+            CoUninitialize();
+        }
+        (code, op.fAnyOperationsAborted != 0)
+    };
+    if code == 0 && !aborted {
+        Ok(())
+    } else if aborted {
+        Err("移入回收站被取消".into())
+    } else {
+        Err(format!("移入回收站失败（Win32 错误码 {code:#x}）"))
     }
 }
 
@@ -2290,6 +2362,51 @@ fn unique_target(dir: &Path, path: &Path) -> PathBuf {
     target
 }
 
+#[cfg(target_os = "macos")]
+fn macos_volume_trash_dir(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let target_dev = std::fs::metadata(path).ok()?.dev();
+    let mut cur = path.parent()?.to_path_buf();
+    while let Some(parent) = cur.parent() {
+        let Ok(meta) = std::fs::metadata(parent) else {
+            break;
+        };
+        if meta.dev() != target_dev {
+            // `cur` 是该文件所在卷的挂载点根目录。
+            break;
+        }
+        cur = parent.to_path_buf();
+    }
+    // 系统根卷使用 ~/.Trash，只有独立外置卷才使用 <mount>/.Trashes/<uid>。
+    if cur == Path::new("/") {
+        return None;
+    }
+    // SAFETY: geteuid is always safe and side-effect free.
+    let uid = unsafe { libc::geteuid() };
+    Some(cur.join(".Trashes").join(uid.to_string()))
+}
+
+#[cfg(unix)]
+fn fallback_cross_volume_trash(
+    path: &Path,
+    target: &Path,
+    copy_limit: u64,
+    rename_err: &std::io::Error,
+) -> Result<(), String> {
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX);
+    if size > copy_limit {
+        return Err(
+            "源文件与系统回收站不在同一磁盘，为避免占满系统盘已保留原文件，请手动删除".into(),
+        );
+    }
+    if let Err(err) = std::fs::copy(path, target) {
+        let _ = std::fs::remove_file(target);
+        return Err(format!("复制到回收站失败：{err}"));
+    }
+    std::fs::remove_file(path)
+        .map_err(|err| format!("移入回收站后删除源失败：{err}（{rename_err}）"))
+}
+
 #[cfg(unix)]
 fn move_to_target(path: &Path, target: &Path) -> Result<(), String> {
     if let Some(parent) = target.parent() {
@@ -2297,12 +2414,20 @@ fn move_to_target(path: &Path, target: &Path) -> Result<(), String> {
     }
     match std::fs::rename(path, target) {
         Ok(()) => Ok(()),
-        Err(rename_err) => {
-            // 跨卷时 rename 会失败：复制后删除，仍保留「回收站」语义。
-            std::fs::copy(path, target).map_err(|err| format!("复制到回收站失败：{err}"))?;
-            std::fs::remove_file(path)
-                .map_err(|err| format!("移入回收站后删除源失败：{err}（{rename_err}）"))
+        Err(rename_err) if rename_err.raw_os_error() == Some(libc::EXDEV) => {
+            // macOS 外置卷优先原子移入该卷自带的 .Trashes/<uid>，避免跨盘复制 GB 级录像。
+            #[cfg(target_os = "macos")]
+            if let Some(vol_trash) = macos_volume_trash_dir(path) {
+                if std::fs::create_dir_all(&vol_trash).is_ok() {
+                    let vol_target = unique_target(&vol_trash, path);
+                    if std::fs::rename(path, &vol_target).is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
+            fallback_cross_volume_trash(path, target, CROSS_VOLUME_TRASH_COPY_LIMIT, &rename_err)
         }
+        Err(rename_err) => Err(format!("移入回收站失败：{rename_err}")),
     }
 }
 
@@ -2316,6 +2441,33 @@ mod tests {
             std::path::Path::new("{input}.mp4"),
         );
         assert_eq!(arg, "{input}.mp4={output}.ts");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cross_volume_trash_refuses_large_copy_and_preserves_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("huge_recording.mp4");
+        let dst = dir.path().join("trash_target.mp4");
+        std::fs::write(&src, vec![b'x'; 256]).unwrap();
+
+        let exdev = std::io::Error::from_raw_os_error(libc::EXDEV);
+        let err = super::fallback_cross_volume_trash(&src, &dst, 128, &exdev).unwrap_err();
+        assert!(err.contains("不在同一磁盘"), "unexpected err: {err}");
+        assert!(src.exists(), "超大跨卷源文件必须保留，不得被删除");
+        assert!(!dst.exists(), "拒绝复制后不得在回收站留下残留文件");
+
+        // 小文件仍允许安全回退复制并删除原文件
+        super::fallback_cross_volume_trash(&src, &dst, 1024, &exdev).unwrap();
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(&dst).unwrap().len(), 256);
+    }
+
+    #[tokio::test]
+    async fn trash_async_accepts_already_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.flv");
+        super::trash_async(missing).await.unwrap();
     }
 
     #[cfg(windows)]

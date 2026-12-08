@@ -216,6 +216,15 @@ pub fn burn_options(settings: &Settings) -> BurnOptions {
     .sanitized()
 }
 
+/// 仅读取关窗动作单键，不触发 media_root 的磁盘 canonicalize（供 GUI 主线程关窗回调调用）。
+pub fn close_action(db: &Db) -> String {
+    db.get_setting(KEY_CLOSE_ACTION)
+        .ok()
+        .flatten()
+        .filter(|v| v == CLOSE_TRAY || v == CLOSE_QUIT)
+        .unwrap_or_else(|| CLOSE_TRAY.to_string())
+}
+
 /// 从库里读出设置；缺失或损坏的项回落到默认值。
 pub fn load(db: &Db) -> Settings {
     let mut settings = base_defaults();
@@ -1285,5 +1294,16 @@ mod tests {
             res.is_ok(),
             "带只读属性的 Windows 标准文件夹应允许保存：{res:?}"
         );
+    }
+
+    #[test]
+    fn close_action_reads_single_key_directly() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("close_action.db")).unwrap();
+        assert_eq!(close_action(&db), CLOSE_TRAY);
+        db.set_setting(KEY_CLOSE_ACTION, CLOSE_QUIT).unwrap();
+        assert_eq!(close_action(&db), CLOSE_QUIT);
+        db.set_setting(KEY_CLOSE_ACTION, "invalid").unwrap();
+        assert_eq!(close_action(&db), CLOSE_TRAY);
     }
 }

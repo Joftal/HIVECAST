@@ -548,9 +548,11 @@ pub(crate) async fn drain_app_tasks(app: &tauri::AppHandle) {
                 crate::process::begin_shutdown();
                 let drain = async {
                     state.recorder.begin_shutdown();
-                    state.local.stop_all().await;
-                    state.recorder.shutdown_all(app).await;
-                    state.view.shutdown_all(app).await;
+                    tokio::join!(
+                        state.local.stop_all(),
+                        state.recorder.shutdown_all(app),
+                        state.view.shutdown_all(app),
+                    );
                     state.danmaku.shutdown_all();
                     crate::post::shutdown().await;
                     // A preflight can already have been admitted without a Jobs row yet.

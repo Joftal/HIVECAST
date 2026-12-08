@@ -1,4 +1,3 @@
-
 #!/usr/bin/env python3
 """从 app-icons-v2/ 生成运行时需要的全部图标资产。
 
