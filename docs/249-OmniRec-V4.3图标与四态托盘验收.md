@@ -72,7 +72,18 @@ SHA-256 = 986131c0bc2f642e04a3ea1309245e7184b2f1ee9968e41b22ac13f0942f511c
 
 ![macOS 菜单栏三套变体](assets/249/macos-tray-variants.png)
 
-`-light@2x` 深灰框版本由四态资源与像素检查覆盖；本轮测试机菜单栏为 VibrantDark，运行时未触发 VibrantLight 分支。Template 回退分支由 `tray::macos::decodes_all_status_variants` 覆盖四态 × 三主题的 32×32 解码。
+浅色菜单栏实测：临时把桌面壁纸换成浅色图片后，`NSStatusBarWindow` 返回 `NSAppearanceNameVibrantLight`，应用日志为 `dark_menubar=Some(false)`，运行时切换为 `-light@2x` 深灰框彩色图；截完图后壁纸已恢复原状。
+
+![macOS 浅色菜单栏四态](assets/249/macos-tray-icons-4states-light.png)
+
+| 状态 | 浅色菜单栏截图 |
+| --- | --- |
+| 待机 | ![macOS 浅色待机](assets/249/macos-menubar-idle-light.png) |
+| 监控中 | ![macOS 浅色监控](assets/249/macos-menubar-monitoring-light.png) |
+| 录制中 | ![macOS 浅色录制](assets/249/macos-menubar-recording-light.png) |
+| 已暂停 | ![macOS 浅色暂停](assets/249/macos-menubar-paused-light.png) |
+
+Template 回退分支由 `tray::macos::decodes_all_status_variants` 覆盖四态 × 三主题的 32×32 解码。
 
 ### 3.3 Dock、Finder、标题栏与关于
 
@@ -87,7 +98,7 @@ Dock 中出现 V4.3 多平台环绕图标，运行指示点在图标下方；Fin
 
 ## 4 Windows 验收
 
-环境：Windows 11 x64，1920×1080 桌面，125% DPI；Release `omnirec.exe` 与 `OmniRec-v0.1.0-Windows-x64-setup.exe`。测试使用 `C:\Temp\omnirec-icon-qa` 隔离数据目录，未操作真实账号与录像。为缩短状态切换等待，测试库把 `monitor.interval_sec` 临时设为 5 秒；产品默认值仍为 30 秒。
+环境：Windows 11 x64，1920×1080 桌面；Release `omnirec.exe` 与 `OmniRec-v0.1.0-Windows-x64-setup.exe`。测试使用 `C:\Temp\omnirec-*` 隔离目录，未操作真实账号与录像。为缩短状态切换等待，测试库把 `monitor.interval_sec` 临时设为 5 秒；产品默认值仍为 30 秒。原始深/浅任务栏四态截图在 100% 缩放（DPI 96）下采集；125%/150% 与安装全流程为后续补测，见 §4.5、§4.6。
 
 ### 4.1 编译、测试与打包
 
@@ -109,13 +120,13 @@ Windows 端 `omnirec.exe`（SHA-256 `A95E19F0…A604`，35,325 KB）与 setup（
 | 资源管理器实际渲染（16px，3× 放大） | ![Windows 资源管理器图标](assets/249/windows-explorer.png) |
 | 资源管理器窗口上下文 | ![Windows 资源管理器窗口](assets/249/windows-explorer-window.png) |
 
-### 4.2 深色任务栏四态
+### 4.2 深色任务栏四态（100%）
 
 系统 `SystemUsesLightTheme=0` 时，托盘按状态显示白色框 + 彩色中心；图标通过 `IsPromoted=1` 固定在任务栏通知区域。
 
 ![Windows 深色任务栏四态](assets/249/windows-dark-tray-4states.png)
 
-### 4.3 浅色任务栏四态
+### 4.3 浅色任务栏四态（100%）
 
 系统 `SystemUsesLightTheme=1` 时，托盘切换到深灰框 + 彩色中心；红点与黄杠仍保留。
 
@@ -126,6 +137,85 @@ Windows 端 `omnirec.exe`（SHA-256 `A95E19F0…A604`，35,325 KB）与 setup（
 录制 B 站测试房时，主窗口行内显示「录制中」，任务栏应用图标与通知区域托盘图标同时变为录制态。
 
 ![Windows 录制主窗口](assets/249/windows-window-recording.png)
+
+### 4.5 高 DPI 托盘选帧补测
+
+托盘按 `GetDpiForSystem()` 与 `GetSystemMetricsForDpi(SM_CXSMICON)` 选帧。补测在交互桌面 Session 1 读取实际 DPI，并通过 `SystemParametersInfo(SPI_SETLOGICALDPIOVERRIDE)` 切换缩放：
+
+| 缩放 | `GetDpiForSystem` | `SM_CXSMICON` | 实际选中 ICO 帧 |
+| --- | --- | --- | --- |
+| 100% | 96 | 16 | 16×16 |
+| 125% | 120 | 20 | 24×24 |
+| 150% | 144 | 24 | 24×24 |
+| 200%（理论） | 192 | 32 | 32×32 |
+
+125% 四态（浅色任务栏，图标为深灰框 + 彩色中心）：
+
+![Windows 125% 四态](assets/249/windows-125-tray-4states.png)
+
+150% 四态：
+
+![Windows 150% 四态](assets/249/windows-150-tray-4states.png)
+
+本测试机为 1920×1080 显示器，Windows 设置「缩放」下拉只提供 100% / 125% / 150% / 175%，没有 200% 选项；`SPI_SETLOGICALDPIOVERRIDE` 和 `DpiValue` 也最高到 175%（DPI 168）。因此 200% 无法在该显示器上做任务栏真机截图。
+
+![Windows 缩放选项上限](assets/249/windows-scale-options.png)
+
+200% 的选择逻辑用同一 API 与同一 ICO 复算：`GetSystemMetricsForDpi(SM_CXSMICON, 192)=32`，ICO 帧为 `16,24,32,48,64`，按「不小于目标尺寸的最小帧」选中 `32×32`，与 `tray::windows::decodes_each_variant_at_taskbar_dpi` 的断言一致。
+
+```text
+DPI_200_SM_CXSMICON=32
+ICO_FRAMES=16,24,32,48,64
+SELECTED_FRAME=32x32
+```
+
+### 4.6 安装、升级、卸载全流程补测
+
+使用 `OmniRec-v0.1.0` / `0.1.1` 两个自包含 setup，安装在 `C:\Temp\omnirec-install-qa\app`，全程未使用真实账号与录像。
+
+| 阶段 | 命令 | 结果 |
+| --- | --- | --- |
+| 安装 0.1.0 | `setup.exe --silent --dir ... --no-shortcut` | 退出码 0；生成 `omnirec.exe`、`uninstall.exe`、`.omnirec-install` |
+| 安装校验 | 哈希与卸载注册表 | `omnirec.exe` SHA-256 与 Release 产物一致；注册表键 `omnirec`，`DisplayName=OmniRec`，`DisplayVersion=0.1.0`，`DisplayIcon=...\omnirec.exe,0` |
+| 升级 0.1.1 | `setup-0.1.1.exe --silent --dir ... --no-shortcut` | 退出码 0；`DisplayVersion=0.1.1`，`InstallLocation` 与 `DisplayIcon` 保持，主程序哈希不变 |
+| 卸载 | `uninstall.exe --silent --purge-data` | 退出码 0；卸载注册表项 0 条；`omnirec` 进程 0；主程序、卸载器、数据、WebView 与日志已移除 |
+| 卸载残留 | 目录检查 | 仅保留空 `Recording` 媒体目录与 1 KB `.omnirec-install` 标记；这是保护用户录像的预期边界，测试目录最后手动清理 |
+
+安装后启动的主窗口（标题栏图标）：
+
+![Windows 安装后启动](assets/249/windows-installed-app.png)
+
+安装目录中的 `omnirec.exe` / `uninstall.exe`（16px 实际渲染，3× 放大）：
+
+![Windows 安装目录图标](assets/249/windows-installed-file-icons.png)
+
+安装目录窗口：
+
+![Windows 安装目录](assets/249/windows-installed-files.png)
+
+程序和功能中的 0.1.0 条目（图标来自 `DisplayIcon`）：
+
+![Windows 程序和功能 0.1.0](assets/249/windows-installed-programs-010.png)
+
+升级后的 0.1.1 条目：
+
+![Windows 程序和功能 0.1.1](assets/249/windows-installed-programs-011.png)
+
+关键日志：
+
+```text
+PACKED 0.1.0 16735562 0.1.1 16735562
+INSTALL_EXIT 0
+EXE_SHA A95E19F05BF426CE274A3EBDBA91CD4FE52A48D4103CA1BF00A367A9E3B1A604
+REG_VERSION 0.1.0
+REG_LOCATION C:\Temp\omnirec-install-qa\app
+REG_ICON C:\Temp\omnirec-install-qa\app\omnirec.exe,0
+UPGRADE_EXIT 0
+AFTER_VERSION 0.1.1
+UNINSTALL_EXIT 0
+AFTER_UNINSTALL_ENTRIES 0
+OMNIREC_PROCESSES 0
+```
 
 ## 5 自动化与回归
 
@@ -140,11 +230,14 @@ Windows 端 `omnirec.exe`（SHA-256 `A95E19F0…A604`，35,325 KB）与 setup（
 | macOS DMG + `.VolumeIcon.icns` | 字节一致，`hdiutil verify` 通过 |
 | Windows `cargo fmt` / `clippy` / 主程序测试 / 安装器测试 | 通过 |
 | Windows Release 主程序 + setup 打包 | 通过 |
-| Windows 深色/浅色任务栏四态与录制窗口 | 真机截图通过 |
+| Windows 深色/浅色任务栏四态与录制窗口（100%） | 真机截图通过 |
+| Windows 125% / 150% 任务栏四态 | 真机截图通过，DPI 120/144，选中 24px 帧 |
+| Windows 200% 选帧 | 显示器不提供 200% 选项；API 复算 `SM_CXSMICON=32`、选中 32px 帧 |
+| Windows 安装 / 升级 / 卸载 | 0.1.0 安装、0.1.1 升级、 `--purge-data` 卸载全部退出码 0，注册表与进程清理通过 |
 
 ## 6 边界与未覆盖
 
-- macOS 本轮测试机菜单栏为 `VibrantDark`；`VibrantLight` 分支由资源检查与主题选择代码覆盖，未在浅色菜单栏真机上截图。
-- Windows 任务栏截图使用 125% DPI 的 1920×1080 桌面；32/48/64px 选帧由单元测试覆盖，未逐一枚举 150%/200% 显示器。
-- 安装器截图只停留在安装向导首页，未执行安装、升级、卸载；安装包哈希与资源已由构建产物验证。
+- macOS `VibrantDark` 与 `VibrantLight` 均已真机触发并截图；浅色菜单栏通过临时浅色壁纸触发，测试后已恢复原壁纸。
+- Windows 测试机为 1920×1080，缩放下拉只到 175%，无法在该显示器上做 200% 任务栏真机截图；200% 的 `SM_CXSMICON=32` 与 32px 帧选择已用同一 API 和 ICO 复算。
+- 安装卸载后保留空 `Recording` 媒体目录与 `.omnirec-install` 标记；这是保护用户录像的既有行为，测试目录已手动清理。
 - 本轮不涉及 Linux 托盘；非 Windows/macOS 分支仅保留 `-dark-24x24.png` 编译兜底。
