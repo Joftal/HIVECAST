@@ -2,6 +2,10 @@
   <img src="assets/icons/brand/omnirec-logo-full-1024.png" alt="OmniRec" width="360" />
 </p>
 
+<p align="center">
+  <img src="assets/banner.jpeg" alt="OmniRec 全平台直播监控与自动录制工具" width="100%" />
+</p>
+
 # OmniRec
 
 OmniRec 是一款全平台直播监控与自动录制工具，在桌面端提供直播间监控、自动录制、弹幕记录、录制后处理与归档管理。
