@@ -2,8 +2,8 @@
 """Build the macOS ICNS and sync Vite's public files from the OmniRec icon suite."""
 
 from pathlib import Path
-from shutil import copyfile
-from struct import pack
+from shutil import copyfile, which
+from subprocess import run
 
 ROOT = Path(__file__).resolve().parents[1]
 ICONS = ROOT / "assets" / "icons"
@@ -11,29 +11,22 @@ MACOS = ICONS / "app_icon" / "macos"
 ICONSET = MACOS / "OmniRec.iconset"
 PUBLIC = ROOT / "public"
 
-# ICNS keeps different logical sizes separate even when their pixel dimensions match.
-ICNS_REPRESENTATIONS = (
-    (b"icp4", "16x16"),
-    (b"ic11", "16x16@2x"),
-    (b"icp5", "32x32"),
-    (b"ic12", "32x32@2x"),
-    (b"ic07", "128x128"),
-    (b"ic13", "128x128@2x"),
-    (b"ic08", "256x256"),
-    (b"ic14", "256x256@2x"),
-    (b"ic09", "512x512"),
-    (b"ic10", "512x512@2x"),
-)
+
+def build_icns():
+    iconutil = which("iconutil")
+    if iconutil is None:
+        raise SystemExit("生成 macOS ICNS 需要 iconutil；请在 macOS 上运行此脚本。")
+
+    # iconutil 把 16/32 px 写成 ARGB 块（ic04/ic05）。不要手工把它们
+    # 写成 PNG 块（icp4/icp5）：macOS 27 会把后者渲染成彩色噪声。
+    run(
+        [iconutil, "-c", "icns", str(ICONSET), "-o", str(MACOS / "OmniRec.icns")],
+        check=True,
+    )
 
 
 def main():
-    representations = []
-    for code, size in ICNS_REPRESENTATIONS:
-        png = (ICONSET / f"icon_{size}.png").read_bytes()
-        representations.append(pack(">4sI", code, 8 + len(png)) + png)
-
-    payload = b"".join(representations)
-    (MACOS / "OmniRec.icns").write_bytes(pack(">4sI", b"icns", 8 + len(payload)) + payload)
+    build_icns()
 
     for favicon in (ICONS / "web_favicon").iterdir():
         if favicon.suffix in {".png", ".ico"}:
