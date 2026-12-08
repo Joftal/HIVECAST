@@ -12,6 +12,8 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::WindowBuilder;
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
 use wry::{WebContext, WebViewBuilder};
 
 use crate::install;
@@ -22,6 +24,30 @@ const UI_HTML_TEMPLATE: &str = include_str!("ui.html");
 const BRAND_LOGO_PNG: &[u8] =
     include_bytes!("../../../assets/icons/brand/omnirec-logo-full-512.png");
 const BANNER_JPEG: &[u8] = include_bytes!("../assets/banner-1600.jpg");
+
+/// Primary monitor work area (taskbar excluded), in physical pixels.
+fn primary_work_area() -> Option<(i32, i32, i32, i32)> {
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            &mut rect as *mut _ as *mut core::ffi::c_void,
+            0,
+        )
+    };
+    (ok != 0).then_some((
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+    ))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuiMode {
@@ -150,19 +176,25 @@ pub fn run(mode: GuiMode, version: String) -> Result<(), String> {
         .build(&event_loop)
         .map_err(|e| format!("无法创建安装窗口：{e}"))?;
 
-    // Center on primary monitor and shrink the logical window on high-DPI screens
-    // so the bottom action buttons never fall below the work area.
+    // Center in the primary monitor work area and shrink the logical window on
+    // high-DPI screens so the bottom action buttons are never hidden by the taskbar.
     if let Some(monitor) = window.primary_monitor() {
         let mon_pos = monitor.position();
         let mon_size = monitor.size();
         let scale = monitor.scale_factor();
-        let max_w = (mon_size.width as f64 / scale - 32.0).max(400.0);
-        let max_h = (mon_size.height as f64 / scale - 48.0).max(440.0);
+        let (work_x, work_y, work_w, work_h) = primary_work_area().unwrap_or((
+            mon_pos.x,
+            mon_pos.y,
+            mon_size.width as i32,
+            mon_size.height as i32,
+        ));
+        let max_w = (work_w as f64 / scale - 32.0).max(400.0);
+        let max_h = (work_h as f64 / scale - 24.0).max(440.0);
         let logical = LogicalSize::new(500.0_f64.min(max_w), 660.0_f64.min(max_h));
         window.set_inner_size(logical);
         let physical = logical.to_physical::<i32>(scale);
-        let x = mon_pos.x + (mon_size.width as i32 - physical.width) / 2;
-        let y = mon_pos.y + (mon_size.height as i32 - physical.height) / 2;
+        let x = work_x + (work_w - physical.width) / 2;
+        let y = work_y + (work_h - physical.height) / 2;
         window.set_outer_position(PhysicalPosition::new(x.max(0), y.max(0)));
     }
 
