@@ -20,8 +20,8 @@ agent-desktop skills get platform
 
 ### 本项目约定
 
-- 应用名固定为 `OmniRec`。从仓库根目录访问开发 bundle 的路径为
-  `src-tauri/target/release/bundle/macos/OmniRec.app`。
+- 应用名固定为 `OmniRec`。构建包路径为
+  `src-tauri/target/release/bundle/macos/OmniRec.app`（仅在明确要求构建验收时使用）。
 - 优先使用 `snapshot` / `find` 获取 qualified ref，再执行 `click`、`set-value` 等语义操作；
   不要把屏幕坐标点击（如 `hcclick2`）作为首选。只有没有可访问性路径且用户明确允许物理输入时，才使用 `--headed`。
 - 每次动作后重新 `snapshot`，或用 `get` / `is` 验证结果。遇到 `STALE_REF` 或
@@ -31,6 +31,14 @@ agent-desktop skills get platform
   `~/Library/Application Support/com.omnirec.desktop/omnirec.db`。
 - 应用未启动时可用 `agent-desktop launch com.omnirec.desktop --activate`；
   测试结束后用 `agent-desktop close-app OmniRec` 正常退出。
+
+## 本地改动验证
+
+- 默认用 `pnpm app:dev` 启动开发版验证改动；在 App 内确认效果后，用
+  `agent-desktop close-app OmniRec` 正常关闭程序，并结束对应的 `tauri dev` 会话。
+- 只有用户明确要求用构建包验收时，才执行 `pnpm app:build`，并从
+  `src-tauri/target/release/bundle/macos/OmniRec.app` 启动验证。
+- 不要为简单的 UI 调整默认跑 release 构建。
 
 ## Windows 真机测试
 
