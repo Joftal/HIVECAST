@@ -15,8 +15,6 @@ import WatchSkeleton from "./features/watch/WatchSkeleton";
 import { detectSystemLanguage, setLanguage, setLanguagePreference, type Language } from "./i18n";
 import { formatAppNotice, isAppNoticeAllowed } from "./lib/appNoticeFormat";
 import { qualityText } from "./lib/platformText";
-import appMark from "../assets/icons/app_icon/png/omnirec-app-icon-24x24.png";
-import appMark2x from "../assets/icons/app_icon/png/omnirec-app-icon-48x48.png";
 import CloseDialog from "./features/close/CloseDialog";
 import {
   activeTasks,
@@ -423,17 +421,8 @@ export default function App() {
         style={{ paddingLeft: isMac ? 78 : 14, paddingRight: isWin ? 0 : 12 }}
         className="flex h-12 shrink-0 items-stretch border-b border-line"
       >
-        <div data-tauri-drag-region className="flex items-center gap-2 pr-2">
-          <img
-            src={appMark}
-            srcSet={`${appMark2x} 2x`}
-            alt=""
-            width={24}
-            height={24}
-            draggable={false}
-            className="h-6 w-6 shrink-0 select-none rounded-[6px]"
-          />
-          <span data-tauri-drag-region className="text-[11.5px] font-semibold tracking-[0.16em] text-ink">OmniRec</span>
+        <div data-tauri-drag-region className="flex items-center pr-2">
+          <span data-tauri-drag-region className="text-[11.5px] font-semibold text-ink">OmniRec</span>
         </div>
 
         <nav className="ml-2 flex items-stretch">
