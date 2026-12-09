@@ -4477,6 +4477,7 @@ pub fn filename_preview(
     strip_emoji: bool,
     group_dirs: bool,
     ext: Option<String>,
+    language: Option<String>,
 ) -> FilenamePreview {
     let template = template.trim().to_string();
     if let Err(error) = crate::filename::validate(&template) {
@@ -4488,13 +4489,28 @@ pub fn filename_preview(
         };
     }
 
+    // 示例主播/标题跟随界面语言，方便英文界面确认英文名会原样保留；
+    // 平台目录仍用实际落盘的中文平台名，避免预览与真实路径不一致。
+    let english = language
+        .as_deref()
+        .map(|value| value.trim().to_ascii_lowercase().starts_with("en"))
+        .unwrap_or_else(crate::i18n::is_english);
+    let (host, title, area) = if english {
+        (
+            "Example Streamer",
+            "[Example] Live Stream Title 🎮",
+            "Example Category",
+        )
+    } else {
+        ("示例主播", "【示例】直播标题 🎮", "示例分区")
+    };
     let parts = crate::filename::NameParts {
         platform_id: "bilibili",
         platform: "哔哩哔哩",
-        host: "老实憨厚的笑笑",
-        title: "【直播】今晚打排位 🎮",
-        area: "英雄联盟",
-        room_key: "6",
+        host,
+        title,
+        area,
+        room_key: "123456",
         qn: 10000,
     };
     let naming = crate::recorder::Naming {

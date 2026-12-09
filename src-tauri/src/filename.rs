@@ -331,10 +331,10 @@ mod tests {
         NameParts {
             platform_id: "bilibili",
             platform: "哔哩哔哩",
-            host: "老实憨厚的笑笑",
-            title: "今晚打排位 🎮",
-            area: "英雄联盟",
-            room_key: "6",
+            host: "示例主播",
+            title: "示例直播标题 🎮",
+            area: "示例分区",
+            room_key: "123456",
             qn: 10000,
         }
     }
@@ -349,8 +349,19 @@ mod tests {
         let time = local.strftime("%H-%M-%S").to_string();
         assert_eq!(
             stem,
-            format!("哔哩哔哩-老实憨厚的笑笑-今晚打排位 🎮-{date}_{time}")
+            format!("哔哩哔哩-示例主播-示例直播标题 🎮-{date}_{time}")
         );
+    }
+
+    #[test]
+    fn renders_english_names_verbatim() {
+        let mut parts = parts();
+        parts.host = "Example Streamer";
+        parts.title = "Live Q&A 2026";
+        let stem = render("{host}-{title}", &parts, 1_791_366_450, false, 120).expect("render");
+        assert_eq!(stem, "Example Streamer-Live Q&A 2026");
+        let stripped = render("{host}-{title}", &parts, 1_791_366_450, true, 120).expect("render");
+        assert_eq!(stripped, "Example Streamer-Live Q&A 2026");
     }
 
     #[test]

@@ -362,7 +362,8 @@ export default function SettingsView({
   onRegisterSave,
   onRegisterSync,
 }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n: i18nInstance } = useTranslation();
+  const previewLanguage = i18nInstance.resolvedLanguage ?? i18nInstance.language;
   const [page, setPage] = useState<PageKey>(initialPage ?? "account");
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -613,9 +614,12 @@ export default function SettingsView({
     return () => window.clearTimeout(timer);
   }, [focusId, page]);
 
-  // 文件名预览跟着输入实时算；防抖 200ms，避免每敲一个字都过一次 IPC。
+  // 记录上一次预览用的模板：只有连续改模板才防抖；开关这类离散操作立即刷新。
+  const previewTemplateRef = useRef<string | null>(null);
+
+  // 文件名预览跟着输入实时算；敲字防抖 200ms，避免每敲一个字都过一次 IPC。
+  // 刷新期间保留上一条预览，避免整行先消失再出现，导致下面的开关跟着上下跳。
   useLayoutEffect(() => {
-    setPreview(null);
     if (!settings || !isTauri()) return;
     let current = true;
     // 预览扩展名跟着后处理模式走，避免「保留源封装」时仍显示 .mp4。
@@ -625,20 +629,18 @@ export default function SettingsView({
         : settings.postMode === "custom"
           ? settings.postCustomOutputExt
           : "flv";
+    const template = settings.mediaFilenameTemplate;
+    const typing = previewTemplateRef.current !== null && previewTemplateRef.current !== template;
+    previewTemplateRef.current = template;
     const timer = window.setTimeout(() => {
-      void filenamePreview(
-        settings.mediaFilenameTemplate,
-        settings.mediaStripEmoji,
-        settings.mediaGroupDirs,
-        ext,
-      )
+      void filenamePreview(template, settings.mediaStripEmoji, settings.mediaGroupDirs, ext, previewLanguage)
         .then((next) => {
           if (current) setPreview(next);
         })
         .catch(() => {
           if (current) setPreview(null);
         });
-    }, 200);
+    }, typing ? 200 : 0);
     return () => {
       current = false;
       window.clearTimeout(timer);
@@ -650,6 +652,7 @@ export default function SettingsView({
     settings?.postMode,
     settings?.postConvertFormat,
     settings?.postCustomOutputExt,
+    previewLanguage,
   ]);
 
   const chooseFolder = async (target: "mediaRoot" | "logDir" = "mediaRoot") => {
