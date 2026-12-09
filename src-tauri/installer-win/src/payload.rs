@@ -4,7 +4,7 @@
 //!   `[stub_pe_bytes][gzip_payload][meta_json][trailer: 24 bytes]`
 //!
 //! Trailer (24 bytes, little-endian):
-//!   - `0..8`:   magic `b"HCASTSFX"`
+//!   - `0..8`:   magic `b"OMNIREC\0"`
 //!   - `8..16`:  `payload_len: u64`
 //!   - `16..20`: `meta_len: u32`
 //!   - `20..24`: `version_tag: u32` (`1`)
@@ -19,7 +19,7 @@ use flate2::Compression;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const MAGIC: &[u8; 8] = b"HCASTSFX";
+const MAGIC: &[u8; 8] = b"OMNIREC\0";
 const TRAILER_LEN: u64 = 24;
 const FORMAT_VERSION: u32 = 1;
 const MAX_META_LEN: u32 = 64 * 1024;

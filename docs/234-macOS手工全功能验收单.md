@@ -46,15 +46,15 @@ export OMNIREC_DATA_DIR="$QA_ROOT/data" OMNIREC_CACHE_DIR="$QA_ROOT/cache"
 export OMNIREC_LOG_DIR="$QA_ROOT/logs" OMNIREC_MEDIA_DIR="$QA_ROOT/media"
 mkdir -p "$OMNIREC_DATA_DIR" "$OMNIREC_CACHE_DIR" "$OMNIREC_LOG_DIR" "$OMNIREC_MEDIA_DIR" "$QA_ROOT/evidence"
 # 下例为从候选 DMG 安装后的路径。开发构建请在这里改为项目的实际 bundle 路径。
-HC_APP="/Applications/OmniRec.app"
-test -f "$HC_APP/Contents/Info.plist" || { echo "请核对 OmniRec.app 的实际路径"; exit 1; }
-HC_EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$HC_APP/Contents/Info.plist")
-test -x "$HC_APP/Contents/MacOS/$HC_EXEC" || { echo "Bundle 中找不到可执行文件"; exit 1; }
-"$HC_APP/Contents/MacOS/$HC_EXEC"
+OMNIREC_APP="/Applications/OmniRec.app"
+test -f "$OMNIREC_APP/Contents/Info.plist" || { echo "请核对 OmniRec.app 的实际路径"; exit 1; }
+OMNIREC_EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$OMNIREC_APP/Contents/Info.plist")
+test -x "$OMNIREC_APP/Contents/MacOS/$OMNIREC_EXEC" || { echo "Bundle 中找不到可执行文件"; exit 1; }
+"$OMNIREC_APP/Contents/MacOS/$OMNIREC_EXEC"
 ```
 
 4. 准备四平台各一个在播和离线房；测试账号区分游客、已授权及受限画质。准备 210 秒带时间码/声音的录像、同房三段及缺中片、旋转/SAR 素材、含弹幕原片、转封装和烧录三变体，以及受控断流输入。数据库规模和故障样本按逐行前置准备。需删除、强退、改密钥、断电仿真或低空间时只用一次性副本，旁放有已知散列的独立文件。
-5. 建议先验收 DIST-008/009 和 OS-001，再跑录制→观看→回放，然后逐条覆盖异常和恢复。PLAY-005 在 WKWebView 记录实际 `currentSrc` 的路径类型、目标秒数、画面时间码与连续推进；素材覆盖 180 秒边界。OS-007/008 分别记录 PID 归属与 `pmset -g assertions`。DIST-008 可用 `hdiutil verify "$DMG"`、`lipo -archs "$HC_APP/Contents/MacOS/$HC_EXEC"` 对照真实启动架构；签名公证分支另记 `codesign --verify --deep --strict "$HC_APP"` 和实际评估、票据结果。签名渠道按实际选择登记。
+5. 建议先验收 DIST-008/009 和 OS-001，再跑录制→观看→回放，然后逐条覆盖异常和恢复。PLAY-005 在 WKWebView 记录实际 `currentSrc` 的路径类型、目标秒数、画面时间码与连续推进；素材覆盖 180 秒边界。OS-007/008 分别记录 PID 归属与 `pmset -g assertions`。DIST-008 可用 `hdiutil verify "$DMG"`、`lipo -archs "$OMNIREC_APP/Contents/MacOS/$OMNIREC_EXEC"` 对照真实启动架构；签名公证分支另记 `codesign --verify --deep --strict "$OMNIREC_APP"` 和实际评估、票据结果。签名渠道按实际选择登记。
 6. macOS 本轮已按以下方式执行。若使用项目桌面自动化，先按 [AGENTS.md](../AGENTS.md) 获取 desktop/platform 技能，优先使用语义控件、每步核对快照。按编号在“结果与证据”格记录实际值、通过/失败/部分验证/受阻或证据不足、材料名和缺陷号。四平台分别写结果；每种输入、架构或重测轮次可复制同一行。截图遮盖账号、二维码、流地址及令牌。
 
 7. 没有正式按钮的后台命令需单列证据。例如 REC-021 和 MERGE-003 可在同 SHA 的专用开发测试架、隔离 AppState 与测试库中执行分册列出的原处理器。用 [07 接口表](上线前全功能审查/07-代码审查与接口覆盖.md) 对照命令与用例，记录输入样本、返回值、任务、库行及文件散列。房间级 `room_merge_sessions` 与卡片的“合并本场”作用域不同；手上只有正式包并且无法调用前者时，该分支登记受阻，正式界面已做部分另记。

@@ -645,11 +645,11 @@ mod tests {
         );
     }
 
-    /// 联网探针：HIVE_DOUYIN_COOKIE=... cargo test --lib douyin_auth::tests::live_rotation_probe -- --ignored --nocapture
+    /// 联网探针：OMNIREC_DOUYIN_COOKIE=... cargo test --lib douyin_auth::tests::live_rotation_probe -- --ignored --nocapture
     #[tokio::test]
     #[ignore = "需要真实抖音 Cookie"]
     async fn live_rotation_probe() {
-        let cookie = std::env::var("HIVE_DOUYIN_COOKIE").expect("缺少 HIVE_DOUYIN_COOKIE");
+        let cookie = std::env::var("OMNIREC_DOUYIN_COOKIE").expect("缺少 OMNIREC_DOUYIN_COOKIE");
         let response = dy_client()
             .get(HOME)
             .header(REFERER, REFERER_URL)

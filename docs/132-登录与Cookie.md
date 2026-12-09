@@ -10,10 +10,10 @@
 
 | 能力 | B 站 | 斗鱼 | 虎牙 | 抖音 |
 | --- | --- | --- | --- | --- |
-| 扫码登录 | ✅ HIVE 已实现 | ✅ 参考实现完整，HIVE 未接 | ❌ | ❌ |
+| 扫码登录 | ✅ OmniRec 已实现 | ✅ 参考实现完整，OmniRec 未接 | ❌ | ❌ |
 | Cookie 粘贴 | ✅ | ✅ | ✅ | ✅ |
 | 登录态校验 | `nav` 接口 | 登录探针（follow/top3，`error==0`） | 无稳定接口 | 进入房间接口 |
-| 复验 / 续期 | 30 分钟 nav 复验 + 12 小时 Web 续期（HIVE 已实现，见 135）；参考实现见 134 | LTP0（参考实现） | ❌ | ❌ |
+| 复验 / 续期 | 30 分钟 nav 复验 + 12 小时 Web 续期（OmniRec 已实现，见 135）；参考实现见 134 | LTP0（参考实现） | ❌ | ❌ |
 | 关键 Cookie | `SESSDATA / bili_jct / DedeUserID / sid` | `acf_auth / acf_uid / acf_stk / acf_ltkid / dy_did` | `yyuid / udb_uid` | `ttwid / sessionid / passport_csrf_token` |
 | 过期表现 | `-101` 未登录、画质降档 | 匿名流约 5 分钟被切 | 403/降档 | 签名失败/无 stream |
 
@@ -38,7 +38,7 @@ pub struct Account {
 
 存储要求：
 
-- 加密后落库（HIVE 用 AES-256-GCM，密钥文件 0600，位于应用数据目录）。
+- 加密后落库（OmniRec 用 AES-256-GCM，密钥文件 0600，位于应用数据目录）。
 - 列表接口只返回 `display_name/avatar/state/last_checked_at`，**永不返回 Cookie 值**。
 - 日志、错误、崩溃报告统一脱敏：`SESSDATA=***`、`acf_auth=***`、`ttwid=***`。
 
@@ -57,7 +57,7 @@ GET https://passport.bilibili.com/x/passport-login/web/qrcode/generate?source=ma
 GET https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=...&source=main-fe-header
   code=86101 未扫码
   code=86090 已扫码待确认
-  code=0     成功（登录态可能在 Set-Cookie，也可能在 data.url 查询串；HIVE
+  code=0     成功（登录态可能在 Set-Cookie，也可能在 data.url 查询串；OmniRec
               当前只读 Set-Cookie，待真机确认，见 docs/134）
   code=86038 已过期
         ▼
@@ -76,7 +76,7 @@ GET https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=..
 
 ### 3.3 过期与复验
 
-HIVE 每 30 分钟做一次 `nav` 健康检查（`account.rs`），每 12 小时做一次 Web Cookie 续期：`cookie/info` 判断是否需要轮换，需要时走 `correspondPath → cookie/refresh → confirm/refresh`，成功后原子替换整组 Cookie 并清流缓存。协议与实现见 [135](135-B站扫码取态与Cookie自动续期实现.md)，审计背景见 [134](134-B站扫码登录与Cookie自动续期审计.md)。
+OmniRec 每 30 分钟做一次 `nav` 健康检查（`account.rs`），每 12 小时做一次 Web Cookie 续期：`cookie/info` 判断是否需要轮换，需要时走 `correspondPath → cookie/refresh → confirm/refresh`，成功后原子替换整组 Cookie 并清流缓存。协议与实现见 [135](135-B站扫码取态与Cookie自动续期实现.md)，审计背景见 [134](134-B站扫码登录与Cookie自动续期审计.md)。
 
 - `nav` 返回 `isLogin=false` → 标记 `expired`，UI 显示「登录已失效」，不自动删除 Cookie（用户可能只是临时风控）。
 - 网络错误 → 保持 `ok`，只更新 `last_checked_at`，避免误判。
@@ -85,7 +85,7 @@ HIVE 每 30 分钟做一次 `nav` 健康检查（`account.rs`），每 12 小时
 
 ---
 
-## 4. 斗鱼扫码（参考实现，HIVE 待接）
+## 4. 斗鱼扫码（参考实现，OmniRec 待接）
 
 ### 4.1 流程
 
@@ -147,7 +147,7 @@ safeAuth（带 acf_ltkid）
 - 扫码需要 `passport/web/…` 与验证码，维护成本高；v1 只做粘贴 Cookie。
 - 必要字段：`ttwid`、`sessionid`、`sessionid_ss`、`passport_csrf_token`。
 - `ttwid` 是匿名设备标识，**即使用户不登录也应持久化**；否则每次启动都像新设备，风控概率上升。
-- 签名 UA 必须与 Cookie 所属浏览器一致；HIVE 统一使用一个固定 UA，并在账号页提示「不要混用其他客户端」。
+- 签名 UA 必须与 Cookie 所属浏览器一致；OmniRec 统一使用一个固定 UA，并在账号页提示「不要混用其他客户端」。
 
 ---
 
@@ -155,7 +155,7 @@ safeAuth（带 acf_ltkid）
 
 ### 6.1 按域名注入
 
-HIVE 在 `src-tauri/src/credential.rs` 做域名分发：
+OmniRec 在 `src-tauri/src/credential.rs` 做域名分发：
 
 | 目标域 | 是否带登录 Cookie | 原因 |
 | --- | --- | --- |

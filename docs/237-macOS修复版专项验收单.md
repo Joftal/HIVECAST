@@ -4,31 +4,31 @@
 
 ## 1. 构建、工具与隔离
 
-1. 在 Mac 的本地仓库执行 `git fetch origin main`，以交接中给出的完整 GitHub 提交 SHA 创建独立检出，例如 `git worktree add --detach ../OmniRec-mac-retest "$HC_SHA"`。进入该检出，确认 `git rev-parse HEAD` 等于目标 SHA、`git status --porcelain` 为空。记录完整 SHA、macOS 版本、Apple Silicon 或 Intel、实际运行架构及 FFmpeg/ffprobe 版本。
+1. 在 Mac 的本地仓库执行 `git fetch origin main`，以交接中给出的完整 GitHub 提交 SHA 创建独立检出，例如 `git worktree add --detach ../OmniRec-mac-retest "$OMNIREC_SHA"`。进入该检出，确认 `git rev-parse HEAD` 等于目标 SHA、`git status --porcelain` 为空。记录完整 SHA、macOS 版本、Apple Silicon 或 Intel、实际运行架构及 FFmpeg/ffprobe 版本。
 2. 安装项目锁定工具链，执行 `pnpm install --frozen-lockfile`、`pnpm tauri build --bundles app`。使用生成的 `OmniRec.app`，记录 `Contents/MacOS` 中主程序的 SHA-256。涉及安装或签名时，额外用实际发行渠道的 DMG 验证，记录 DMG 散列、`hdiutil verify`、`codesign --verify --deep --strict` 和 Gatekeeper 评估。Intel、Universal、公证或 Rosetta 只登记实际覆盖的组合。烧录要用能运行 `ass` 滤镜的 FFmpeg，封面兼容用例另用原问题对应的 FFmpeg 9。
 3. 正常退出已有应用。先对 `~/Library/Application Support/com.omnirec.desktop/omnirec.db` 做 SQLite 一致性备份。涉及凭据恢复的测试另保留隔离档案对应密钥。备份留在本机。启动测试应用、退出登录、异常终止、只删源或故障注入均使用一次性测试用户或下列独立目录与合成素材。确认实际数据根和测试 PID 后再操作。
 
 ```sh
-export HC_REPO="$PWD"
-export HC_QA="$(mktemp -d "${TMPDIR:-/tmp}/omnirec-mac-retest.XXXXXX")"
-export OMNIREC_DATA_DIR="$HC_QA/data"
-export OMNIREC_CACHE_DIR="$HC_QA/cache"
-export OMNIREC_LOG_DIR="$HC_QA/logs"
-export OMNIREC_MEDIA_DIR="$HC_QA/media"
-export OMNIREC_WEBVIEW_DIR="$HC_QA/webview"
+export OMNIREC_REPO="$PWD"
+export OMNIREC_QA="$(mktemp -d "${TMPDIR:-/tmp}/omnirec-mac-retest.XXXXXX")"
+export OMNIREC_DATA_DIR="$OMNIREC_QA/data"
+export OMNIREC_CACHE_DIR="$OMNIREC_QA/cache"
+export OMNIREC_LOG_DIR="$OMNIREC_QA/logs"
+export OMNIREC_MEDIA_DIR="$OMNIREC_QA/media"
+export OMNIREC_WEBVIEW_DIR="$OMNIREC_QA/webview"
 mkdir -p "$OMNIREC_DATA_DIR" "$OMNIREC_CACHE_DIR" "$OMNIREC_LOG_DIR" \
-  "$OMNIREC_MEDIA_DIR" "$OMNIREC_WEBVIEW_DIR" "$HC_QA/evidence"
-HC_APP="$HC_REPO/src-tauri/target/release/bundle/macos/OmniRec.app"
-bundle_exec=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$HC_APP/Contents/Info.plist")
-export HC_EXE="$HC_APP/Contents/MacOS/$bundle_exec"
-test -x "$HC_EXE" && shasum -a 256 "$HC_EXE"
+  "$OMNIREC_MEDIA_DIR" "$OMNIREC_WEBVIEW_DIR" "$OMNIREC_QA/evidence"
+OMNIREC_APP="$OMNIREC_REPO/src-tauri/target/release/bundle/macos/OmniRec.app"
+bundle_exec=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$OMNIREC_APP/Contents/Info.plist")
+export OMNIREC_EXE="$OMNIREC_APP/Contents/MacOS/$bundle_exec"
+test -x "$OMNIREC_EXE" && shasum -a 256 "$OMNIREC_EXE"
 sw_vers
 uname -m
 ffmpeg -version | head -n 1
 ffprobe -version | head -n 1
 ffmpeg -hide_banner -filters 2>/dev/null | grep -E ' (ass|drawtext) '
-"$HC_EXE" >"$HC_QA/evidence/startup.log" 2>&1 &
-HC_PID=$!
+"$OMNIREC_EXE" >"$OMNIREC_QA/evidence/startup.log" 2>&1 &
+OMNIREC_PID=$!
 ```
 
 等待主窗出现，确认隔离根下生成 `omnirec.db`，先正常退出以便造数。每个破坏性分支从新 QA 根或一致性副本开始。复测 Dock、菜单栏图标及关窗时对同一测试 PID 操作。若从 Finder 或安装后的图标启动，使用一次性 macOS 用户，先核对实际数据根。自动化操作遵循项目的语义快照、动作、复核流程。[桌面操作约定](../AGENTS.md)
@@ -38,7 +38,7 @@ HC_PID=$!
 使用已有样本包中的 `TH-ZERO-S.mp4` 和 `GEO-ROT.mp4`。长片用 25 fps、128 帧 GOP，画面显示源时间码。以下命令使用当前环境中具备 `drawtext` 的 FFmpeg。
 
 ```sh
-unzip -n "$HC_REPO/docs/assets/233/macos-media-retest.zip" -d "$OMNIREC_MEDIA_DIR"
+unzip -n "$OMNIREC_REPO/docs/assets/233/macos-media-retest.zip" -d "$OMNIREC_MEDIA_DIR"
 cp "$OMNIREC_MEDIA_DIR/TH-ZERO-S.mp4" "$OMNIREC_MEDIA_DIR/TH-KNOWN.mp4"
 ffmpeg -nostdin -v error -f lavfi -i 'testsrc2=size=320x180:rate=25' \
   -f lavfi -i 'sine=frequency=800:sample_rate=48000' -t 210 \
@@ -50,7 +50,7 @@ ffmpeg -nostdin -v error -f lavfi -i 'testsrc2=size=360x640:rate=25' \
 ffmpeg -nostdin -v error -f lavfi -i 'testsrc2=size=320x180:rate=25' \
   -f lavfi -i 'sine=frequency=800:sample_rate=48000' -t 25 \
   -c:v libx264 -preset ultrafast -c:a aac "$OMNIREC_MEDIA_DIR/POST-25.flv"
-shasum -a 256 "$OMNIREC_MEDIA_DIR/"* > "$HC_QA/evidence/media-before.txt"
+shasum -a 256 "$OMNIREC_MEDIA_DIR/"* > "$OMNIREC_QA/evidence/media-before.txt"
 ```
 
 用 `ffmpeg -ss 30 -i LONG-210.mp4 -c copy -t 12 pre-roll.mp4` 生成流拷贝对照，确认片头画面时间码早于 30 秒，再用原长片验收。该 GOP 下上一关键帧约在 25.6 秒。
@@ -64,7 +64,7 @@ from pathlib import Path
 import sqlite3
 import time
 
-root = Path(os.environ["HC_QA"]).resolve()
+root = Path(os.environ["OMNIREC_QA"]).resolve()
 db_path = root / "data" / "omnirec.db"
 media = root / "media"
 assert root.name.startswith("omnirec-mac-retest.") and db_path.is_file()
@@ -102,8 +102,8 @@ with sqlite3.connect(db_path) as db:
         )
     assert db.execute("PRAGMA quick_check").fetchone() == ("ok",)
 PY
-"$HC_EXE" >>"$HC_QA/evidence/startup.log" 2>&1 &
-HC_PID=$!
+"$OMNIREC_EXE" >>"$OMNIREC_QA/evidence/startup.log" 2>&1 &
+OMNIREC_PID=$!
 ```
 
 对于带音轨的录像和恢复产物，检查整段两轨。故意无声的旋转或单帧素材删去音轨映射。

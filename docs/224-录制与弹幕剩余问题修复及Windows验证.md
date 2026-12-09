@@ -59,7 +59,7 @@
 
 ## 如何复核
 
-- 先对照证据包的 `desktop/exe.sha256` 与 `source-manifest.json`。桌面证据保留测试脚本、媒体元数据、文件哈希、进度采样及换窗前后的截图。隔离数据库、原始直播录像和临时 WebView 已在验收后清理。公开证据包 SHA-256 为 `507680acd68dec4656b7320515127c81bf0cad8883e9e0b8edd54120547e1b7d`。
+- 先对照证据包的 `desktop/exe.sha256` 与 `source-manifest.json`。桌面证据保留测试脚本、媒体元数据、文件哈希、进度采样及换窗前后的截图。隔离数据库、原始直播录像和临时 WebView 已在验收后清理。当前下载的证据包经产品更名整理，SHA-256 为 `86ef8b8c6b6751a9d1f0c7edb14b76c17a996fd9b70e3637d0de2adbff6727bd`。更名前归档的原包 SHA-256 为 `507680acd68dec4656b7320515127c81bf0cad8883e9e0b8edd54120547e1b7d`。
 - 常规检查执行 `scripts/check-deps.sh`，其后重新生成 IPC 绑定。需要 FFmpeg 的用例另用 `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --include-ignored` 加测试名执行。精确用例见 `targeted-final.log`、`ownership-tests.log` 和 `stop-comparison/stop-tests.log`，各组有交叉。
 - 严格解码执行 `ffmpeg -v error -xerror -i <录像> -map 0:V:0 -map 0:a:0 -f null -`。这一步能检出只看容器信息或片头看不到的尾部坏帧。文件夹与 DB 的一致性另行检查。
 - 动图验证包含真实输入、产品 Rust 解码和前端绘制函数选帧；这组受控测试以替身提供 IPC、HTML 图片对象与 Canvas。Mac 的 WKWebView 实际画面及 WebKit 路径按 221 执行。

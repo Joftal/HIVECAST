@@ -1,5 +1,7 @@
 # 98-监控行菜单统一为 Arc DropdownMenu
 
+> **历史版本截图**　本文保留当时的界面与品牌。[当前 OmniRec 界面与图片说明](assets/README.md)
+
 > 状态：v1 已实施（2026-11-09）；浏览器 ArcLab 完成图标触发器与菜单项验收，删除动作已换成按住确认（见 100），Tauri 有数据状态待补。
 > 范围：监控列表每行操作栏的「⋯」菜单从自绘浮层换成 Arc（uiarc.dev）`DropdownMenu`。
 > 前置阅读：`86-Arc-UI控件环境.md`、`88-DropdownMenu统一选择菜单.md`、`95-监控行浮动按钮组.md`。

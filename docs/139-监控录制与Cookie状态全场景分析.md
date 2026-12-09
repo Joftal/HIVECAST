@@ -171,11 +171,11 @@
 
 | 项目 | Cookie 更新方式 | 是否重启录制 | 与 OmniRec 的关系 |
 | --- | --- | --- | --- |
-| bililive-go | `src/live/internal/base_live.go:80 UpdateLiveOptionsbyConfig` 构造新 `Options` 并原子替换；`:102 RetainRecordingVersion` 保留录制相关版本；`src/servers/handler.go:3389 applyCookiesToLives` 只热替换 options | **不重启**。`src/recorders/manager.go:243 RestartRecorder` 只用于分段/房间名等场景；`src/recorders/recorder.go` 的重试会重新 `GetStreamInfos` | 同构：Cookie 是“下一次取流”的凭据，不是流的一部分。HIVE 用全局 credential store + `clear_groups` 代替 options 热替换 |
+| bililive-go | `src/live/internal/base_live.go:80 UpdateLiveOptionsbyConfig` 构造新 `Options` 并原子替换；`:102 RetainRecordingVersion` 保留录制相关版本；`src/servers/handler.go:3389 applyCookiesToLives` 只热替换 options | **不重启**。`src/recorders/manager.go:243 RestartRecorder` 只用于分段/房间名等场景；`src/recorders/recorder.go` 的重试会重新 `GetStreamInfos` | 同构：Cookie 是“下一次取流”的凭据，不是流的一部分。OmniRec 用全局 credential store + `clear_groups` 代替 options 热替换 |
 | streamlink | `src/streamlink/session/http.py` 的 requests Session CookieJar；`session/options.py` 的 `http-cookies` / `http-cookies-files` 只影响请求 | 不适用；stream 打开后 Cookie 不再是流的一部分，重连由 stream 层处理 | 同构：请求期凭据，已打开的流不热更新 |
 | OmniRec | `credential::set/remove` + `broker.clear_groups()`；下一次 `stream_plan` 生效 | **不重启**；断流 respawn 才换 ffmpeg 子进程 | 方向正确；缺“续录后更新质量元数据”和“默认最高档降档告警” |
 
-参考项目的共同点：**没有任何一家在 Cookie 更新时重启录制**。HIVE 的“不打断”与它们一致；差异在 HIVE 把“录制质量”当成开场快照，而 bililive-go 的录制器每次重试都会重新取流并重新选择档位。这正是 R1/R2 的来源。
+参考项目的共同点：**没有任何一家在 Cookie 更新时重启录制**。OmniRec 的“不打断”与它们一致；差异在 OmniRec 把“录制质量”当成开场快照，而 bililive-go 的录制器每次重试都会重新取流并重新选择档位。这正是 R1/R2 的来源。
 
 ---
 

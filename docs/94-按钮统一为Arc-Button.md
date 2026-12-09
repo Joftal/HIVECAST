@@ -1,5 +1,7 @@
 # 94-按钮统一为 Arc Button
 
+> **历史版本截图**　本文保留当时的界面与品牌。[当前 OmniRec 界面与图片说明](assets/README.md)
+
 > 状态：v1 已实施（2026-11-09）；浏览器预览完成四页、设置、弹窗与深浅色验收，Tauri 真机待点。
 > 范围：应用内标准操作按钮统一使用 Arc（uiarc.dev）的 `Button`，替换项目原来的 Tailwind 自绘按钮。
 > 前置阅读：`86-Arc-UI控件环境.md`、`91-开关统一为Arc-Switch.md`、`92-四页结构统一.md`、`93-复选框统一为Arc-Checkbox.md`。

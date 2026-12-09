@@ -1,5 +1,7 @@
 # 设置界面 UIArc 重做、浮层保存与撤销
 
+> **历史版本截图**　本文保留当时的界面与品牌。[当前 OmniRec 界面与图片说明](assets/README.md)
+
 > 日期：2026-11-10
 > 参考：<https://uiarc.dev/components/blocks/settings-page>、<https://uiarc.dev/components/button-group>、<https://uiarc.dev/components/undo-toast>
 > 范围：`src/App.tsx`、`src/features/settings/{SettingsView,AccountSection}.tsx`、`src/components/arc/button-group/*`、`src/components/arc/undo-toast/*`、`src/lib/notify.ts`、`src/styles/index.css`、`src/i18n/{zh-CN,en-US}.json`

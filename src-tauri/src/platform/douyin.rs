@@ -1343,11 +1343,12 @@ mod tests {
         assert_eq!(cdn_tag("not a url"), "CDN");
     }
 
-    /// 联网冒烟：HIVE_DOUYIN_ROOM=<web_rid> cargo test --lib -- --ignored --nocapture douyin
+    /// 联网冒烟：OMNIREC_DOUYIN_ROOM=<web_rid> cargo test --lib -- --ignored --nocapture douyin
     #[tokio::test]
     #[ignore = "需要访问抖音接口"]
     async fn live_room_probe() {
-        let rid = std::env::var("HIVE_DOUYIN_ROOM").unwrap_or_else(|_| "369324308707".to_string());
+        let rid =
+            std::env::var("OMNIREC_DOUYIN_ROOM").unwrap_or_else(|_| "369324308707".to_string());
         let adapter = DouyinAdapter::new();
         let room = adapter
             .resolve(&format!("douyin:{rid}"))
