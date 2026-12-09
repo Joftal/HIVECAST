@@ -355,6 +355,41 @@ input[type="number"]::-webkit-outer-spin-button {
   color: hsl(var(--tag-h) 75% 78%);
 }
 
+/* 顶栏品牌字标：渐变文字 + 录制红点。浅色蓝紫、深色琥珀橙，均取主题强调色。 */
+.app-wordmark {
+  --wordmark-mid: #7b5cff;
+  background-image: linear-gradient(96deg, var(--c-accent) 0%, var(--wordmark-mid) 52%, var(--c-accent) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 0.012em;
+  line-height: 1;
+}
+[data-theme="dark"] .app-wordmark {
+  --wordmark-mid: #ff7a45;
+}
+.app-wordmark-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: 3px;
+  margin-bottom: 9px;
+  border-radius: 9999px;
+  background: var(--c-rec);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--c-rec) 14%, transparent);
+}
+.app-wordmark-lg {
+  font-size: 20px;
+}
+.app-wordmark-dot-lg {
+  width: 7px;
+  height: 7px;
+  margin-left: 4px;
+  margin-bottom: 10px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-fade-in, .animate-fade-rise, .animate-pop, .animate-sheet { animation: none; }
   * { transition-duration: 1ms !important; animation-duration: 1ms !important; }

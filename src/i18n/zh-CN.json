@@ -418,7 +418,6 @@
     "groupAbout": "关于",
     "aboutBuild": "基于 Tauri + React 构建",
     "aboutHint": "图标与界面素材均为 OmniRec 自有设计。",
-    "aboutOssBadge": "自由 · 开源",
     "aboutSloganHighlight": "专注录制",
     "aboutSloganRest": "，留住每一场直播",
     "aboutHeroDesc": "多平台开播自动监控、无损分段录制、实时弹幕同步与本地画廊回放，全部数据留在你的设备本地。",

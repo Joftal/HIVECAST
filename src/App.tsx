@@ -15,6 +15,7 @@ import WatchSkeleton from "./features/watch/WatchSkeleton";
 import { detectSystemLanguage, setLanguage, setLanguagePreference, type Language } from "./i18n";
 import { formatAppNotice, isAppNoticeAllowed } from "./lib/appNoticeFormat";
 import { qualityText } from "./lib/platformText";
+import BrandWordmark from "./components/BrandWordmark";
 import CloseDialog from "./features/close/CloseDialog";
 import {
   activeTasks,
@@ -422,7 +423,7 @@ export default function App() {
         className="flex h-12 shrink-0 items-stretch border-b border-line"
       >
         <div data-tauri-drag-region className="flex items-center pr-2">
-          <span data-tauri-drag-region className="text-[11.5px] font-semibold text-ink">OmniRec</span>
+          <BrandWordmark dragRegion />
         </div>
 
         <nav className="ml-2 flex items-stretch">

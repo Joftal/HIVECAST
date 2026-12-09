@@ -17,6 +17,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import brandLogo from "../../../assets/icons/brand/omnirec-logo-full-512.png";
+import BrandWordmark from "../../components/BrandWordmark";
 import { cx } from "../../components/ui/Controls";
 import {
   appCheckUpdate,
@@ -372,12 +373,7 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
                 />
               </div>
               <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[20px] font-bold tracking-[-0.02em] text-ink">OmniRec</span>
-                  <span className="rounded-full border border-accent-line bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-text">
-                    {t("settings.aboutOssBadge")}
-                  </span>
-                </div>
+                <BrandWordmark size="lg" />
                 <h2 className="mt-3 text-[21px] font-bold leading-snug tracking-[-0.02em] text-ink">
                   <span className="text-accent">{t("settings.aboutSloganHighlight")}</span>
                   {t("settings.aboutSloganRest")}
