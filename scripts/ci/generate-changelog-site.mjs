@@ -348,8 +348,37 @@ function renderHtml(feed) {
   }
   .nav-brand-name {
     font-size: 15px;
-    font-weight: 750;
-    letter-spacing: -0.02em;
+  }
+  .brand-lock {
+    display: inline-flex;
+    align-items: center;
+  }
+  .brand-wordmark {
+    --wordmark-mid: #7b5cff;
+    background-image: linear-gradient(96deg, var(--c-accent) 0%, var(--wordmark-mid) 52%, var(--c-accent) 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    font-weight: 800;
+    letter-spacing: 0.012em;
+  }
+  [data-theme="dark"] .brand-wordmark {
+    --wordmark-mid: #ff7a45;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .brand-wordmark {
+      --wordmark-mid: #ff7a45;
+    }
+  }
+  .brand-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin-left: 3px;
+    margin-bottom: 6px;
+    border-radius: 999px;
+    background: var(--c-rec);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-rec) 14%, transparent);
   }
   .nav-pill {
     font-size: 11px;
@@ -444,6 +473,19 @@ function renderHtml(feed) {
     font-weight: 800;
     letter-spacing: -0.025em;
     line-height: 1.2;
+  }
+  .hero-brand {
+    display: flex;
+    align-items: center;
+  }
+  .hero-brand .brand-wordmark {
+    font-size: 23px;
+  }
+  .hero-brand .brand-dot {
+    width: 7px;
+    height: 7px;
+    margin-left: 4px;
+    margin-bottom: 8px;
   }
   .badge-row {
     display: flex;
@@ -959,7 +1001,7 @@ function renderHtml(feed) {
   <div class="topbar-inner">
     <a class="nav-brand" href="./">
       <img src="./icon.png" alt="OmniRec" />
-      <span class="nav-brand-name">OmniRec</span>
+      <span class="brand-lock"><span class="nav-brand-name brand-wordmark">OmniRec</span><span class="brand-dot" aria-hidden="true"></span></span>
       <span class="nav-pill" data-i18n="navPill">更新日志</span>
     </a>
     <div class="nav-actions">
@@ -985,11 +1027,8 @@ function renderHtml(feed) {
         <div class="brand-row">
           <img class="hero-icon" src="./icon.png" alt="OmniRec" />
           <div class="hero-title-group">
-            <h1>OmniRec</h1>
-            <div class="badge-row">
-              <span class="badge" data-i18n="ossBadge">自由 · 开源</span>
-              ${latestVer ? '<span class="badge ok">v' + escapeHtml(latestVer) + '</span>' : ''}
-            </div>
+            <h1 class="hero-brand"><span class="brand-wordmark">OmniRec</span><span class="brand-dot" aria-hidden="true"></span></h1>
+            ${latestVer ? '<div class="badge-row"><span class="badge ok">v' + escapeHtml(latestVer) + '</span></div>' : ''}
           </div>
         </div>
         <div class="hero-slogan" id="heroSlogan"><em>专注录制</em>，持续进化</div>
@@ -1077,7 +1116,6 @@ const I18N = {
     navPill: "更新日志",
     btnIssues: "Bug 反馈",
     btnReleases: "GitHub Releases",
-    ossBadge: "自由 · 开源",
     sloganHtml: "<em>专注录制</em>，持续进化",
     heroDesc: "多平台直播自动监控、无损分段录制、实时弹幕同步与本地画廊回放。此页面由 GitHub Actions 自动同步每次发布记录。",
     cap1: "多平台监控",
@@ -1113,7 +1151,6 @@ const I18N = {
     navPill: "Changelog",
     btnIssues: "Report Bug",
     btnReleases: "GitHub Releases",
-    ossBadge: "Free · Open Source",
     sloganHtml: "<em>Focused Capture</em>, Always Evolving",
     heroDesc: "Multi-platform live monitoring, lossless segmented recording, synchronized danmaku, and local playback. Automatically synced from GitHub Releases.",
     cap1: "Multi-Platform",
