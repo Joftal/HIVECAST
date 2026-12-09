@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="assets/icons/brand/omnirec-logo-full-1024.png" alt="OmniRec" width="360" />
+  <img src="assets/banner.jpeg" alt="OmniRec 全平台直播监控与自动录制工具" width="100%" />
 </p>
 
 <p align="center">
-  <img src="assets/banner.jpeg" alt="OmniRec 全平台直播监控与自动录制工具" width="100%" />
+  <img src="assets/icons/brand/omnirec-logo-full-1024.png" alt="OmniRec" width="360" />
 </p>
 
 # OmniRec
