@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Loader2 } from "lucide-react";
 import { Switch as ArcSwitch } from "../arc/switch/switch";
 import { Button as ArcButton, type ButtonVariant as ArcButtonVariant } from "../arc/button/button";
 
@@ -16,6 +17,8 @@ type ButtonProps = {
   /** 阻止再次触发但保留当前外观，避免短暂操作把整行按钮闪成禁用态。 */
   ariaDisabled?: boolean;
   loading?: boolean;
+  /** 加载时保留文字，用 spinner + 文案代替 Arc 的纯 spinner。 */
+  loadingLabel?: ReactNode;
   title?: string;
   type?: "button" | "submit";
   className?: string;
@@ -40,24 +43,33 @@ export function Button({
   disabled,
   ariaDisabled,
   loading,
+  loadingLabel,
   title,
   type = "button",
   className,
 }: ButtonProps) {
+  const keepLabel = Boolean(loading && loadingLabel);
   return (
     <ArcButton
       type={type}
       title={title}
-      onClick={ariaDisabled ? undefined : onClick}
+      onClick={loading || ariaDisabled ? undefined : onClick}
       onBlur={onBlur}
       disabled={disabled}
-      aria-disabled={ariaDisabled || undefined}
-      loading={loading}
+      aria-disabled={loading || ariaDisabled || undefined}
+      loading={loading && !keepLabel}
       variant={BUTTON_VARIANT[variant]}
       size={size}
       className={className}
     >
-      {children}
+      {keepLabel ? (
+        <span className="inline-flex items-center gap-1.5">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+          {loadingLabel}
+        </span>
+      ) : (
+        children
+      )}
     </ArcButton>
   );
 }
@@ -93,7 +105,7 @@ export function IconButton({
   );
 }
 
-type Tone = "neutral" | "accent" | "live" | "rec" | "warn";
+type Tone = "neutral" | "accent" | "live" | "rec" | "warn" | "ok";
 
 const CHIP_TONE: Record<Tone, string> = {
   neutral: "bg-raised text-muted",
@@ -101,23 +113,39 @@ const CHIP_TONE: Record<Tone, string> = {
   live: "bg-live/12 text-live",
   rec: "bg-rec/12 text-rec",
   warn: "bg-warn/12 text-warn",
+  ok: "bg-ok/12 text-ok",
 };
 
-export function Chip({
+/** 输入框共用规格：控件高度、圆角、字号只在这里定义。 */
+export function fieldClass(size: "sm" | "md" | "lg" = "md"): string {
+  return cx(
+    "focus-ring rounded-ctl border border-line bg-surface text-ink transition-colors placeholder:text-faint hover:border-line-strong",
+    size === "sm"
+      ? "h-7 px-2 text-[12px]"
+      : size === "lg"
+        ? "h-9 px-3 text-[12.5px]"
+        : "h-8 px-2.5 text-[12px]",
+  );
+}
+
+export function StatusBadge({
   children,
   tone = "neutral",
   dot,
+  size = "md",
   className,
 }: {
   children: ReactNode;
   tone?: Tone;
   dot?: boolean;
+  size?: "sm" | "md";
   className?: string;
 }) {
   return (
     <span
       className={cx(
-        "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-[3px] text-[10.5px] font-medium leading-none",
+        "inline-flex shrink-0 items-center gap-1.5 rounded-full font-medium leading-none",
+        size === "sm" ? "px-2 py-[2px] text-[10px]" : "px-2 py-[3px] text-[10.5px]",
         CHIP_TONE[tone],
         className,
       )}
@@ -125,6 +153,27 @@ export function Chip({
       {dot ? <span className="h-[5px] w-[5px] rounded-full bg-current" /> : null}
       {children}
     </span>
+  );
+}
+
+/** 通用徽章保留原 API；内部与 StatusBadge 共用同一套规格。 */
+export function Chip({
+  children,
+  tone = "neutral",
+  dot,
+  size,
+  className,
+}: {
+  children: ReactNode;
+  tone?: Tone;
+  dot?: boolean;
+  size?: "sm" | "md";
+  className?: string;
+}) {
+  return (
+    <StatusBadge tone={tone} dot={dot} size={size} className={className}>
+      {children}
+    </StatusBadge>
   );
 }
 
@@ -225,12 +274,14 @@ export function TextField({
   onChange,
   placeholder,
   onSubmit,
+  size = "md",
   className,
 }: {
   value: string;
   onChange: (next: string) => void;
   placeholder?: string;
   onSubmit?: () => void;
+  size?: "sm" | "md" | "lg";
   className?: string;
 }) {
   return (
@@ -243,7 +294,8 @@ export function TextField({
         if (event.key === "Enter" && onSubmit) onSubmit();
       }}
       className={cx(
-        "focus-ring h-8 w-full rounded-ctl border border-line bg-surface px-2.5 text-[12px] text-ink transition-colors placeholder:text-faint hover:border-line-strong",
+        fieldClass(size),
+        "w-full",
         className,
       )}
     />

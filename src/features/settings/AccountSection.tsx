@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertCircle, Lock, QrCode, RefreshCw, Search, X } from "lucide-react";
+import { AlertCircle, Lock, QrCode, RefreshCw } from "lucide-react";
 import {
   bilibiliQrCancel,
   bilibiliQrPoll,
@@ -28,7 +28,8 @@ import {
   type RefreshStatus,
 } from "../../lib/ipc";
 import { formatCountdown, useSecondsLeft } from "../../lib/countdown";
-import { Button, Segmented, cx } from "../../components/ui/Controls";
+import { Button, Segmented, StatusBadge, cx } from "../../components/ui/Controls";
+import { SearchField } from "../../components/arc/search-field/search-field";
 import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
 import {
   PlatformBadge,
@@ -688,11 +689,13 @@ export default function AccountSection() {
         <Button
           size="sm"
           variant="secondary"
-          disabled={checkingAll || Object.keys(checkingPlatforms).length > 0 || stats.connected === 0 || items === null}
+          loading={checkingAll}
+          loadingLabel={t("account.checkingAll")}
+          disabled={Object.keys(checkingPlatforms).length > 0 || stats.connected === 0 || items === null}
           onClick={() => void checkAllRefreshable()}
         >
-          <RefreshCw className={cx("h-3.5 w-3.5", checkingAll && "animate-spin")} />
-          <span>{checkingAll ? t("account.checkingAll") : t("account.checkAll")}</span>
+          <RefreshCw className="h-3.5 w-3.5" />
+          <span>{t("account.checkAll")}</span>
         </Button>
       </div>
 
@@ -709,28 +712,17 @@ export default function AccountSection() {
           }))}
         />
 
-        <div className="relative w-full sm:w-[268px]">
-          <Search
-            aria-hidden
-            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint"
-          />
-          <input
-            type="search"
+        <div className="w-full sm:w-[268px]">
+          <SearchField
+            label={t("account.searchPlaceholder")}
+            hideLabel
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onValueChange={setQuery}
             placeholder={t("account.searchPlaceholder")}
-            className="focus-ring h-8 w-full rounded-ctl border border-line bg-surface pl-8 pr-7 text-[12px] text-ink transition-colors placeholder:text-faint hover:border-line-strong"
+            clearLabel={t("account.clearSearch")}
+            spellCheck={false}
+            rootClassName="w-full"
           />
-          {query ? (
-            <button
-              type="button"
-              aria-label={t("account.clearSearch")}
-              onClick={() => setQuery("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-ctl p-0.5 text-faint hover:text-ink"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          ) : null}
         </div>
       </div>
 
@@ -864,14 +856,9 @@ export default function AccountSection() {
                         {item.accountName || t("account.connected")}
                       </span>
                     </div>
-                    <span
-                      className={cx(
-                        "shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold leading-4",
-                        expired ? "bg-warn/15 text-warn" : "bg-ok/12 text-ok",
-                      )}
-                    >
+                    <StatusBadge tone={expired ? "warn" : "ok"} size="sm" dot>
                       {expired ? t("account.expired") : t("account.connected")}
-                    </span>
+                    </StatusBadge>
                   </div>
 
                   <div className="mt-2.5 min-w-0">
@@ -928,17 +915,12 @@ export default function AccountSection() {
                             <Button
                               size="sm"
                               variant="secondary"
-                              disabled={isChecking || checkingAll || isLoggingOut}
+                              loading={isChecking}
+                              loadingLabel={t("account.refreshChecking")}
+                              disabled={checkingAll || isLoggingOut}
                               onClick={() => void checkRefresh(spec.id)}
                             >
-                              {isChecking ? (
-                                <>
-                                  <RefreshCw className="h-3 w-3 animate-spin" />
-                                  <span>{t("account.refreshChecking")}</span>
-                                </>
-                              ) : (
-                                t("account.checkShort")
-                              )}
+                              {t("account.checkShort")}
                             </Button>
                             <Button
                               size="sm"

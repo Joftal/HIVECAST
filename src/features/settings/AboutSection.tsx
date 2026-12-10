@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import brandLogo from "../../../assets/icons/brand/omnirec-logo-full-512.png";
 import BrandWordmark from "../../components/BrandWordmark";
-import { Button, cx } from "../../components/ui/Controls";
+import { Button, StatusBadge, cx } from "../../components/ui/Controls";
 import {
   appCheckUpdate,
   appOpenDataDir,
@@ -576,16 +576,15 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
             <Button
               size="sm"
               variant="secondary"
-              disabled={checking}
+              loading={checking}
+              loadingLabel={t("settings.aboutCheckingBtn")}
               onClick={() => void runCheckUpdate(true)}
             >
-              <RefreshCw className={cx("h-3.5 w-3.5 text-muted", checking && "animate-spin")} />
+              <RefreshCw className="h-3.5 w-3.5 text-muted" />
               <span>
-                {checking
-                  ? t("settings.aboutCheckingBtn")
-                  : updateResult?.source === "offline"
-                    ? t("settings.aboutRetryCheck")
-                    : t("settings.aboutCheckUpdate")}
+                {updateResult?.source === "offline"
+                  ? t("settings.aboutRetryCheck")
+                  : t("settings.aboutCheckUpdate")}
               </span>
             </Button>
             {updateResult?.hasUpdate ? (
@@ -752,7 +751,7 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
       {/* 4. Runtime Diagnostics & Quick Folder Shortcuts */}
       <section className="flex flex-wrap items-center justify-between gap-2.5 rounded-[11px] border border-line bg-canvas px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-[7px] border border-line bg-surface px-2.5 py-1 text-[11.5px] text-ink-soft">
+          <StatusBadge size="md">
             <span
               className={cx(
                 "h-1.5 w-1.5 rounded-full",
@@ -762,14 +761,12 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
             {ffmpegFound
               ? t("settings.aboutFfmpegReady", { version: ffmpegShortVersion || "OK" })
               : t("settings.aboutFfmpegMissing")}
-          </span>
-          <span className="rounded-[7px] border border-line bg-surface px-2.5 py-1 text-[11.5px] text-ink-soft">
-            SQLite
-          </span>
-          <span className="rounded-[7px] border border-line bg-surface px-2.5 py-1 font-mono text-[11.5px] text-ink-soft">
+          </StatusBadge>
+          <StatusBadge size="md">SQLite</StatusBadge>
+          <StatusBadge size="md" className="font-mono">
             {platformLabel}
             {archLabel ? ` · ${archLabel}` : ""}
-          </span>
+          </StatusBadge>
         </div>
 
         <div className="flex items-center gap-1.5">

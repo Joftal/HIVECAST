@@ -194,7 +194,7 @@ export function PageSearch({
       placeholder={placeholder}
       clearLabel={clearLabel}
       spellCheck={false}
-      size="lg"
+      size="md"
       rootClassName={cx("w-[260px]", className)}
     />
   );

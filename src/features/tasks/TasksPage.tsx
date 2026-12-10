@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
+import { SearchField } from "../../components/arc/search-field/search-field";
 import { Button, Chip, Switch, cx } from "../../components/ui/Controls";
 import EmptyArt from "../../components/ui/EmptyArt";
 import PageEmpty from "../../components/ui/PageEmpty";
@@ -290,20 +291,30 @@ function Avatar({ room }: { room: RunRoom | null }) {
   );
 }
 
+const STAGE_DOT = "flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold";
+
+function stageDotTone(state: RunView["stages"][number]["state"]): string {
+  switch (state) {
+    case "done":
+      return "border-live/40 bg-live text-accent-ink";
+    case "active":
+      return "border-accent bg-accent text-accent-ink";
+    case "failed":
+      return "border-rec bg-rec text-accent-ink";
+    case "partial":
+      return "border-warn/40 bg-warn text-accent-ink";
+    case "cancelled":
+      return "border-line bg-raised text-faint";
+    default:
+      return "border-line bg-surface text-faint";
+  }
+}
+
 function StageRail({ run }: { run: RunView }) {
   const { t } = useTranslation();
   return (
     <div className="flex items-center gap-1.5">
       {run.stages.map((stage, index) => {
-        const node = {
-          done: "border-live/40 bg-live text-accent-ink",
-          active: "border-accent bg-accent text-accent-ink",
-          failed: "border-rec bg-rec text-accent-ink",
-          partial: "border-warn/40 bg-warn text-accent-ink",
-          cancelled: "border-line bg-raised text-faint",
-          skipped: "border-line bg-surface text-faint",
-          pending: "border-line bg-surface text-faint",
-        }[stage.state] ?? "border-line bg-surface text-faint";
         return (
           <div key={stage.key} className={cx("flex min-w-0 items-center gap-1.5", index > 0 && "flex-1")}>
             {index > 0 ? (
@@ -316,8 +327,8 @@ function StageRail({ run }: { run: RunView }) {
             ) : null}
             <span
               className={cx(
-                "flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold",
-                node,
+                STAGE_DOT,
+                stageDotTone(stage.state),
               )}
               aria-hidden
             >
@@ -785,20 +796,11 @@ function DetailDrawer({
             <h3 className="text-[12px] font-semibold text-ink">{t("tasks.detailStages")}</h3>
             <div className="mt-2 space-y-0">
               {run.stages.map((stage, index) => {
-                const tone =
-                  stage.state === "done"
-                    ? "border-live/40 bg-live text-white"
-                    : stage.state === "active"
-                      ? "border-accent bg-accent text-white"
-                      : stage.state === "failed"
-                        ? "border-rec bg-rec text-white"
-                        : stage.state === "partial"
-                          ? "border-warn/40 bg-warn text-white"
-                          : "border-line bg-surface text-faint";
+                const tone = stageDotTone(stage.state);
                 return (
                   <div key={stage.key} className="flex gap-3">
                     <div className="flex flex-col items-center">
-                      <span className={cx("flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold", tone)}>
+                      <span className={cx(STAGE_DOT, tone)}>
                         {stage.state === "done"
                           ? "✓"
                           : stage.state === "failed"
@@ -1093,16 +1095,25 @@ function EventSearchDialog({
           }}
           className="flex gap-2"
         >
-          <input
+          <SearchField
             autoFocus
+            label={t("tasks.eventSearchPlaceholder")}
+            hideLabel
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onValueChange={setQuery}
             placeholder={t("tasks.eventSearchPlaceholder")}
+            clearLabel={t("common.clear")}
             spellCheck={false}
-            className="focus-ring h-9 min-w-0 flex-1 rounded-ctl border border-line bg-surface px-3 text-[12.5px] text-ink transition-colors placeholder:text-faint hover:border-line-strong"
+            rootClassName="min-w-0 flex-1"
           />
-          <Button size="lg" type="submit" variant="primary" disabled={loading}>
-            {loading ? t("tasks.eventSearchLoading") : t("tasks.eventSearchAction")}
+          <Button
+            size="md"
+            type="submit"
+            variant="primary"
+            loading={loading}
+            loadingLabel={t("tasks.eventSearchLoading")}
+          >
+            {t("tasks.eventSearchAction")}
           </Button>
         </form>
 

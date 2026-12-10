@@ -26,7 +26,7 @@ import {
   type Settings,
   type TrashInfo,
 } from "../../lib/ipc";
-import { Button, Segmented, Switch, cx } from "../../components/ui/Controls";
+import { Button, Segmented, Switch, cx, fieldClass } from "../../components/ui/Controls";
 import CrfInput from "../../components/ui/CrfInput";
 import { ButtonGroup } from "../../components/arc/button-group/button-group";
 import { useNotify } from "../../lib/notify";
@@ -235,8 +235,7 @@ const SEARCH_INDEX: SearchEntry[] = [
   { page: "about", id: "set-about", titleKey: "settings.pageAbout", descKey: "settings.aboutBuild", extra: "版本 version 关于 about 构建" },
 ];
 
-const FIELD =
-  "focus-ring h-9 w-full rounded-ctl border border-line bg-surface px-3 text-[12.5px] text-ink transition-colors placeholder:text-faint hover:border-line-strong";
+const FIELD = cx(fieldClass("md"), "w-full");
 const GROUP = "text-[10px] font-semibold uppercase tracking-[0.12em] text-faint";
 
 function SelectField({

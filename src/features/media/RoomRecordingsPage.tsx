@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import Player from "../watch/Player";
 import DanmakuCanvas from "../watch/DanmakuCanvas";
 import WindowControls from "../../components/WindowControls";
-import { Button, cx } from "../../components/ui/Controls";
+import { Button, Segmented, cx } from "../../components/ui/Controls";
 import { SelectMenu } from "../../components/ui/SelectMenu";
 import PageEmpty from "../../components/ui/PageEmpty";
 import EmptyArt from "../../components/ui/EmptyArt";
@@ -1417,21 +1417,11 @@ export default function RoomRecordingsPage({
           placeholder={t("media.roomSearch")}
           clearLabel={t("common.clear")}
         />
-        <div className="flex h-9 items-center gap-0.5 rounded-[10px] bg-raised p-[3px]">
-          {rangeItems.map((one) => (
-            <button
-              key={one.key}
-              type="button"
-              onClick={() => setRange(one.key)}
-              className={cx(
-                "focus-ring rounded-[7px] px-2.5 py-[5px] text-[12px] font-medium transition-colors",
-                range === one.key ? "bg-surface text-ink shadow-[0_1px_2px_rgba(16,24,40,0.1)]" : "text-muted hover:text-ink",
-              )}
-            >
-              {one.label}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          value={String(range)}
+          onChange={(next) => setRange(Number(next) as Range)}
+          items={rangeItems.map((one) => ({ key: String(one.key), label: one.label }))}
+        />
         <FilterChip active={onlyDanmaku} onClick={() => setOnlyDanmaku((on) => !on)}>
           {t("media.onlyDanmaku")}
         </FilterChip>
