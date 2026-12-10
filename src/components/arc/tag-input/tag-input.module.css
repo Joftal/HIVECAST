@@ -1,11 +1,14 @@
 .field { display: grid; width: 100%; min-width: 0; }
 /* OmniRec: 表格内联编辑的紧凑版本；隐藏可见 label，压缩标签和输入行高度。 */
 .compact label { display: none; }
-.compact .content { min-height: 28px; padding: 3px; gap: 4px; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+/* 和备注输入框保持同一套外壳：总高 28px（26px 内容 + 上下 1px 描边），文字左内边距 7px。 */
+.compact .content { min-height: 26px; padding: 2px 3px; gap: 4px; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+/* 焦点只加深描边，不沿用 Arc 默认的墨色粗描边；与设置页/备注输入框一致。 */
+.compact .control:focus-within { border-color: var(--border-strong); box-shadow: none; outline: none; }
 .compact .tag { min-height: 22px; flex: none; font-size: var(--text-xs); padding: 0 2px 0 7px; }
 .compact .tag button { width: 18px; height: 18px; }
 .compact .content input { min-height: 22px; min-width: 56px; flex: 1 0 56px; padding: 0 3px; font-size: var(--text-xs); }
-.compact .placeholder { padding: 0 8px; font-size: var(--text-xs); }
+.compact .placeholder { padding: 0 6px; font-size: var(--text-xs); }
 .field label { margin-bottom: var(--space-2); font-size: var(--text-sm); font-weight: 500; }
 /* The shell animates its height to .content, which carries the wrapping rows. The ring contracts onto the border on focus. */
 .control { box-sizing: content-box; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); box-shadow: 0 0 0 6px transparent; transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-standard) var(--ease-standard); }

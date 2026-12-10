@@ -1643,7 +1643,7 @@ export default function MonitorPage({
                   {t("monitor.currentRecording")}
                   <InfoTip content={t("monitor.tip.currentRecording")} />
                 </h3>
-                <div className="sticky top-0 z-10 mt-2 animate-fade-rise overflow-hidden rounded-[8px] border border-rec/20 bg-surface/95 backdrop-blur">
+                <div className="mt-2 animate-fade-rise overflow-hidden rounded-[8px] border border-rec/20 bg-surface">
                   <div className="flex items-center gap-3 px-3 py-2.5">
                     <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-rec" />
                     <div className="min-w-0 flex-1">
