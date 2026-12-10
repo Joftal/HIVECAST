@@ -305,6 +305,10 @@ export default function RoomRecordingsPage({
   const expandedGroupIdsRef = useRef(new Set<string>());
   // 首帧就是加载态：若从 false 起步，effect 生效前会先闪一帧「暂无录像」。
   const [loading, setLoading] = useState(true);
+  // 首次载入完成后不再用骨架屏替换已有内容；筛选/刷新时保留当前网格，避免闪烁。
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const hasLoadedRef = useRef(false);
+  const [showSkeleton, setShowSkeleton] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [groupLoading, setGroupLoading] = useState<string | null>(null);
 
@@ -495,6 +499,16 @@ export default function RoomRecordingsPage({
     return () => window.clearTimeout(timer);
   }, [query]);
 
+  // 本地库通常几十毫秒就返回；骨架屏延迟出现，避免加载太快时闪一下再消失。
+  useEffect(() => {
+    if (!loading) {
+      setShowSkeleton(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowSkeleton(true), 140);
+    return () => window.clearTimeout(timer);
+  }, [loading]);
+
   const loadFiles = useCallback(
     async (offset: number, options?: { silent?: boolean; keepDepth?: boolean }) => {
       if (!hostId) return false;
@@ -563,7 +577,13 @@ export default function RoomRecordingsPage({
         return false;
       } finally {
         if (seq === loadSeq.current) {
-          if (!silent) setLoading(false);
+          if (!silent) {
+            setLoading(false);
+            if (!hasLoadedRef.current) {
+              hasLoadedRef.current = true;
+              setHasLoaded(true);
+            }
+          }
           setLoadingMore(false);
         }
       }
@@ -1435,19 +1455,21 @@ export default function RoomRecordingsPage({
       ) : null}
 
       <PageBody className="pb-5">
-      {loading ? (
-          <div className="grid gap-3" style={GRID_STYLE} role="status" aria-live="polite">
-            <span className="sr-only">{t("common.loading")}</span>
-            {[0, 1, 2, 3, 4, 5].map((card) => (
-              <div key={card} className="overflow-hidden rounded-panel border border-line bg-surface">
-                <div className="aspect-video animate-pulse bg-raised motion-reduce:animate-none" />
-                <div className="space-y-2 px-3 py-2.5">
-                  <div className="h-3 w-4/5 animate-pulse rounded bg-raised motion-reduce:animate-none" />
-                  <div className="h-2.5 w-3/5 animate-pulse rounded bg-raised/70 motion-reduce:animate-none" />
+      {loading && !hasLoaded ? (
+          showSkeleton ? (
+            <div className="grid gap-3" style={GRID_STYLE} role="status" aria-live="polite">
+              <span className="sr-only">{t("common.loading")}</span>
+              {[0, 1, 2, 3, 4, 5].map((card) => (
+                <div key={card} className="overflow-hidden rounded-panel border border-line bg-surface">
+                  <div className="aspect-video animate-pulse bg-raised motion-reduce:animate-none" />
+                  <div className="space-y-2 px-3 py-2.5">
+                    <div className="h-3 w-4/5 animate-pulse rounded bg-raised motion-reduce:animate-none" />
+                    <div className="h-2.5 w-3/5 animate-pulse rounded bg-raised/70 motion-reduce:animate-none" />
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          ) : null
         ) : items.length === 0 ? (
           <PageEmpty
             className="flex-1"

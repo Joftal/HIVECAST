@@ -85,7 +85,9 @@ export default function EmptyArt({ kind, size = 24 }: { kind: EmptyArtKind; size
     return (
       <svg {...common}>
         <path d="M3 5h18l-7 7.5v5.2l-4 2v-7.2L3 5Z" />
-        <path d="M6 8h12" stroke="var(--c-accent)" opacity="0.26" />
+        <path className="empty-art-filter-bar empty-art-filter-bar-1" d="M6.4 7.8h11.2" stroke="var(--c-accent)" />
+        <path className="empty-art-filter-bar empty-art-filter-bar-2" d="M7.6 10h8.8" stroke="var(--c-accent)" />
+        <path className="empty-art-filter-bar empty-art-filter-bar-3" d="M9.8 12.2h4.4" stroke="var(--c-accent)" />
       </svg>
     );
   }
