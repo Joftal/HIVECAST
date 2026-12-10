@@ -16,7 +16,7 @@ import PageEmpty from "../../components/ui/PageEmpty";
 import EmptyArt from "../../components/ui/EmptyArt";
 import InfoTip from "../../components/ui/InfoTip";
 import TagBadge from "../../components/ui/TagBadge";
-import { PageChip, PageSearch, PageShell, PageToolbar } from "../../components/ui/PageShell";
+import { FilterChip, PageChip, PageSearch, PageShell, PageToolbar } from "../../components/ui/PageShell";
 import { LayoutGlyph, type LayoutKind } from "../../components/ui/LayoutGlyph";
 import AddRoomDialog from "./AddRoomDialog";
 import ImportFollowsDialog from "./ImportFollowsDialog";
@@ -1956,10 +1956,13 @@ export default function MonitorPage({
             })),
           ]}
         />
-        <PageChip active={onlyRecording} onClick={() => setOnlyRecording((on) => !on)}>
+        <FilterChip
+          active={onlyRecording}
+          onClick={() => setOnlyRecording((on) => !on)}
+          count={recordingCount}
+        >
           {t("monitor.onlyRecording")}
-          <span className="tnum ml-1.5 text-[11.5px] opacity-60">{recordingCount}</span>
-        </PageChip>
+        </FilterChip>
         <div className="ml-auto flex items-center gap-2">
           <PageSearch
             value={queryInput}
@@ -2045,7 +2048,7 @@ export default function MonitorPage({
                 className="h-full"
                 title={t("monitor.noMatch")}
                 description={t("monitor.noMatchBody")}
-                icon={<EmptyArt kind="search" />}
+                icon={<EmptyArt kind={query ? "search" : "filter"} />}
               />
             ) : (
               shown.map(renderRowCached)

@@ -94,7 +94,7 @@ export function PageBody({
   );
 }
 
-/** 工具栏里的筛选胶囊，和监控页「全部 / 仅录制中」同一套状态样式。 */
+/** 工具栏里的筛选胶囊。 */
 export function PageChip({
   active,
   onClick,
@@ -120,6 +120,52 @@ export function PageChip({
       )}
     >
       {children}
+    </button>
+  );
+}
+
+/** 布尔筛选：未激活时也保留边框和漏斗图标，避免看起来像状态文字。 */
+export function FilterChip({
+  active,
+  onClick,
+  children,
+  count,
+  title,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: ReactNode;
+  count?: number;
+  title?: string;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-pressed={active}
+      onClick={onClick}
+      className={cx(
+        "focus-ring inline-flex h-7 items-center gap-1.5 rounded-ctl border px-2.5 text-[12.5px] transition-colors",
+        active
+          ? "border-accent-line bg-accent-soft font-medium text-accent-text"
+          : "border-line bg-surface text-muted hover:border-line-strong hover:bg-raised hover:text-ink",
+      )}
+    >
+      <svg
+        width="12"
+        height="12"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        aria-hidden
+      >
+        <path d="M2.2 3.4h11.6l-4.6 5.2v4.1l-2.4 1.2V8.6L2.2 3.4Z" strokeLinejoin="round" />
+      </svg>
+      <span>{children}</span>
+      {typeof count === "number" ? (
+        <span className="tnum text-[11px] opacity-60">{count}</span>
+      ) : null}
     </button>
   );
 }

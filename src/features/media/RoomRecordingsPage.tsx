@@ -13,7 +13,7 @@ import { useNotify } from "../../lib/notify";
 import { useDanmakuPrefs } from "../../lib/danmakuPrefs";
 import { burnOptionsFromSettings } from "../../lib/burnOptions";
 import BurnDialog, { burnBlockKey } from "./BurnDialog";
-import { PageBody, PageChip, PageHeader, PageSearch, PageShell, PageToolbar } from "../../components/ui/PageShell";
+import { FilterChip, PageBody, PageHeader, PageSearch, PageShell, PageToolbar } from "../../components/ui/PageShell";
 import {
   isTauri,
   mediaDeleteGroup,
@@ -1412,9 +1412,9 @@ export default function RoomRecordingsPage({
             </button>
           ))}
         </div>
-        <PageChip active={onlyDanmaku} onClick={() => setOnlyDanmaku((on) => !on)}>
+        <FilterChip active={onlyDanmaku} onClick={() => setOnlyDanmaku((on) => !on)}>
           {t("media.onlyDanmaku")}
-        </PageChip>
+        </FilterChip>
         <SelectMenu
           size="md"
           value={sort}
@@ -1453,7 +1453,7 @@ export default function RoomRecordingsPage({
             className="flex-1"
             title={fileFiltersActive ? t("media.noMatchTitle") : t("media.emptyTitle")}
             description={fileFiltersActive ? t("media.noMatchBody") : t("media.emptyBody")}
-            icon={<EmptyArt kind={fileFiltersActive ? "search" : "media"} />}
+            icon={<EmptyArt kind={keyword.trim() ? "search" : fileFiltersActive ? "filter" : "media"} />}
           />
         ) : (
           <div className="grid gap-3" style={GRID_STYLE}>

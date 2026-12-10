@@ -1,4 +1,4 @@
-export type EmptyArtKind = "monitor" | "watch" | "media" | "tasks" | "search" | "gone";
+export type EmptyArtKind = "monitor" | "watch" | "media" | "tasks" | "search" | "gone" | "filter";
 
 /** 各 Tab 的空态插画：默认 24px 线性图标，内部只做 transform/opacity 动画，不参与布局。 */
 export default function EmptyArt({ kind, size = 24 }: { kind: EmptyArtKind; size?: number }) {
@@ -77,6 +77,15 @@ export default function EmptyArt({ kind, size = 24 }: { kind: EmptyArtKind; size
           <circle className="empty-art-task-dot" cx="4.2" cy="17.6" r="1.65" />
           <path className="empty-art-task-line" d="M9 17.5h7" />
         </g>
+      </svg>
+    );
+  }
+
+  if (kind === "filter") {
+    return (
+      <svg {...common}>
+        <path d="M3 5h18l-7 7.5v5.2l-4 2v-7.2L3 5Z" />
+        <path d="M6 8h12" stroke="var(--c-accent)" opacity="0.26" />
       </svg>
     );
   }
