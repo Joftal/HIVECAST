@@ -897,7 +897,6 @@
     "openTasks": "相关任务",
     "written": "已写入",
     "diskFree": "磁盘剩余",
-    "estimatedTime": "预计可录",
     "recordingStats": "录制统计",
     "totalDuration": "总时长",
     "averageDuration": "平均单场",
@@ -928,7 +927,7 @@
     "rulesSaving": "保存中…",
     "rulesSaved": "房间规则已保存",
     "tip": {
-      "currentRecording": "每 3 秒读取文件大小与磁盘剩余；预计可录按最近增长速度估算，仅供参考。",
+      "currentRecording": "每 3 秒读取文件大小与磁盘剩余。",
       "monitoring": "下次检查来自监控排期；失败计数和退避用于判断平台限流或房间错误。",
       "recordingStats": "成功率按失败/中断场次计算；近 7 天只统计最近一周。",
       "panelSettings": "录制画质与观看画质分开保存；线路只影响下一次开录。",

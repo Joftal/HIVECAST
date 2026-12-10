@@ -166,26 +166,15 @@ function LiveDuration({ startedAt }: { startedAt: number }) {
 function RecordingUsageRows({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation();
   const [usage, setUsage] = useState<RecordingUsage | null>(null);
-  const [estimatedSecs, setEstimatedSecs] = useState<number | null>(null);
 
   useEffect(() => {
     setUsage(null);
-    setEstimatedSecs(null);
     if (!isTauri()) return;
     let alive = true;
-    let previous: { bytes: number; at: number } | null = null;
     const load = () => {
       void recordingUsage(sessionId)
         .then((next) => {
-          if (!alive) return;
-          const now = Date.now();
-          if (previous && next.bytes > previous.bytes) {
-            const elapsed = Math.max(1, (now - previous.at) / 1000);
-            const rate = (next.bytes - previous.bytes) / elapsed;
-            if (rate > 0 && next.diskFree > 0) setEstimatedSecs(next.diskFree / rate);
-          }
-          previous = { bytes: next.bytes, at: now };
-          setUsage(next);
+          if (alive) setUsage(next);
         })
         .catch(() => undefined);
     };
@@ -198,20 +187,12 @@ function RecordingUsageRows({ sessionId }: { sessionId: string }) {
   }, [sessionId]);
 
   return (
-    <>
-      <div className="flex items-center gap-2 border-t border-rec/15 px-3 py-2 text-[11px]">
-        <span className="shrink-0 text-faint">{t("monitor.written")}</span>
-        <span className="tnum text-ink-soft">{usage ? size(usage.bytes) : "—"}</span>
-        <span className="ml-auto shrink-0 text-faint">{t("monitor.diskFree")}</span>
-        <span className="tnum text-ink-soft">{usage ? size(usage.diskFree) : "—"}</span>
-      </div>
-      {estimatedSecs !== null ? (
-        <div className="flex items-center gap-2 border-t border-rec/15 px-3 py-2 text-[11px]">
-          <span className="shrink-0 text-faint">{t("monitor.estimatedTime")}</span>
-          <span className="tnum ml-auto text-ink-soft">{clock(estimatedSecs)}</span>
-        </div>
-      ) : null}
-    </>
+    <div className="flex items-center gap-2 border-t border-rec/15 px-3 py-2 text-[11px]">
+      <span className="shrink-0 text-faint">{t("monitor.written")}</span>
+      <span className="tnum text-ink-soft">{usage ? size(usage.bytes) : "—"}</span>
+      <span className="ml-auto shrink-0 text-faint">{t("monitor.diskFree")}</span>
+      <span className="tnum text-ink-soft">{usage ? size(usage.diskFree) : "—"}</span>
+    </div>
   );
 }
 

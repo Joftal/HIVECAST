@@ -897,7 +897,6 @@
     "openTasks": "Related tasks",
     "written": "Written",
     "diskFree": "Disk free",
-    "estimatedTime": "Est. recordable",
     "recordingStats": "Recording stats",
     "totalDuration": "Total duration",
     "averageDuration": "Average session",
@@ -928,7 +927,7 @@
     "rulesSaving": "Saving…",
     "rulesSaved": "Room rules saved",
     "tip": {
-      "currentRecording": "Reads file size and disk free every 3 seconds; the estimate is based on the latest growth rate.",
+      "currentRecording": "Reads file size and disk free every 3 seconds.",
       "monitoring": "Next check comes from the monitor schedule; failures and backoff help diagnose throttling or room errors.",
       "recordingStats": "Success rate counts failed/aborted sessions; last 7 days covers one week only.",
       "panelSettings": "Record quality and watch quality are separate; line changes apply to the next recording.",
