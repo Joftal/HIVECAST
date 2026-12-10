@@ -206,7 +206,7 @@ export default function BurnDialog({
                     max={BURN_CRF_MAX}
                     ariaLabel={t("burn.crf")}
                     onChange={(crf) => setOptions((current) => ({ ...current, crf }))}
-                    className="focus-ring h-9 w-[92px] rounded-[7px] border border-line bg-surface px-3 font-mono text-[12.5px] tabular-nums text-ink"
+                    className="focus-ring h-9 w-[92px] rounded-ctl border border-line bg-surface px-3 font-mono text-[12.5px] tabular-nums text-ink"
                   />
                   <span className="text-[10.5px] text-faint">{BURN_CRF_MIN}–{BURN_CRF_MAX}</span>
                 </div>

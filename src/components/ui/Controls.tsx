@@ -156,16 +156,24 @@ export function Segmented<T extends string>({
   value,
   onChange,
   fullWidth,
+  ariaLabel,
 }: {
-  items: Array<{ key: T; label: string }>;
+  items: Array<{
+    key: T;
+    label: string;
+    icon?: ReactNode;
+    badge?: { text: string | number; warn?: boolean };
+  }>;
   value: T;
   onChange: (next: T) => void;
   fullWidth?: boolean;
+  ariaLabel?: string;
 }) {
   const index = Math.max(0, items.findIndex((item) => item.key === value));
   return (
     <div
       role="tablist"
+      aria-label={ariaLabel}
       className={cx(
         "relative grid rounded-[10px] bg-raised p-[3px] text-[11.5px]",
         fullWidth ? "w-full" : "w-fit",
@@ -188,11 +196,24 @@ export function Segmented<T extends string>({
           aria-selected={value === item.key}
           onClick={() => onChange(item.key)}
           className={cx(
-            "focus-ring relative z-10 rounded-[7px] px-3 py-[5px] font-medium transition-colors duration-200",
+            "focus-ring relative z-10 inline-flex items-center justify-center gap-1.5 rounded-[7px] px-3 py-[5px] font-medium transition-colors duration-200",
             value === item.key ? "text-ink" : "text-muted hover:text-ink-soft",
           )}
         >
-          {item.label}
+          {item.icon}
+          <span>{item.label}</span>
+          {item.badge ? (
+            <span
+              className={cx(
+                "font-mono text-[10px] tabular-nums",
+                item.badge.warn
+                  ? "rounded-full bg-warn/15 px-1.5 font-semibold text-warn"
+                  : "opacity-70",
+              )}
+            >
+              {item.badge.text}
+            </span>
+          ) : null}
         </button>
       ))}
     </div>

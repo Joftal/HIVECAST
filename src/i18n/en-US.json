@@ -1287,6 +1287,7 @@
     "modalCurrentUser": "Signed in as {{name}}",
     "tabQr": "QR Code (Recommended)",
     "tabCookie": "Paste Cookie",
+    "authMethod": "Sign-in method",
     "saveVerify": "Verify & Save"
   },
   "close": {

@@ -28,7 +28,7 @@ import {
   type RefreshStatus,
 } from "../../lib/ipc";
 import { formatCountdown, useSecondsLeft } from "../../lib/countdown";
-import { Button, cx } from "../../components/ui/Controls";
+import { Button, Segmented, cx } from "../../components/ui/Controls";
 import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
 import {
   PlatformBadge,
@@ -698,42 +698,16 @@ export default function AccountSection() {
 
       {/* 2. 筛选分段 + 实时搜索 */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div
-          role="tablist"
-          aria-label={t("account.filterLabel")}
-          className="inline-flex items-center gap-0.5 rounded-[9px] border border-line bg-raised p-[3px]"
-        >
-          {filterOptions.map((opt) => {
-            const active = filter === opt.key;
-            return (
-              <button
-                key={opt.key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setFilter(opt.key)}
-                className={cx(
-                  "focus-ring inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium transition-all",
-                  active
-                    ? "bg-surface text-ink shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
-                    : "text-muted hover:text-ink",
-                )}
-              >
-                <span>{opt.label}</span>
-                <span
-                  className={cx(
-                    "font-mono text-[10px] tabular-nums",
-                    opt.warn
-                      ? "rounded-full bg-warn/15 px-1.5 font-semibold text-warn"
-                      : "opacity-70",
-                  )}
-                >
-                  {opt.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        <Segmented
+          ariaLabel={t("account.filterLabel")}
+          value={filter}
+          onChange={setFilter}
+          items={filterOptions.map((opt) => ({
+            key: opt.key,
+            label: opt.label,
+            badge: { text: opt.count, warn: opt.warn },
+          }))}
+        />
 
         <div className="relative w-full sm:w-[268px]">
           <Search
@@ -745,14 +719,14 @@ export default function AccountSection() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t("account.searchPlaceholder")}
-            className="focus-ring h-8 w-full rounded-[8px] border border-line bg-surface pl-8 pr-7 text-[12px] text-ink transition-colors placeholder:text-faint hover:border-line-strong"
+            className="focus-ring h-8 w-full rounded-ctl border border-line bg-surface pl-8 pr-7 text-[12px] text-ink transition-colors placeholder:text-faint hover:border-line-strong"
           />
           {query ? (
             <button
               type="button"
               aria-label={t("account.clearSearch")}
               onClick={() => setQuery("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-faint hover:text-ink"
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-ctl p-0.5 text-faint hover:text-ink"
             >
               <X className="h-3 w-3" />
             </button>
@@ -1037,41 +1011,24 @@ export default function AccountSection() {
 
               {/* 认证方式切换（支持扫码的平台显示双 Tab） */}
               {modalSpec.supportsQr ? (
-                <div
-                  role="tablist"
-                  className="grid grid-cols-2 gap-1.5 rounded-[9px] border border-line bg-raised p-1"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={authTab === "qr"}
-                    onClick={() => switchAuthTab("qr")}
-                    className={cx(
-                      "focus-ring inline-flex h-8 items-center justify-center gap-1.5 rounded-[7px] text-[12px] font-medium transition-all",
-                      authTab === "qr"
-                        ? "border border-accent-line bg-accent-soft text-accent-text"
-                        : "text-muted hover:text-ink",
-                    )}
-                  >
-                    <QrCode className="h-3.5 w-3.5" />
-                    <span>{t("account.tabQr")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={authTab === "cookie"}
-                    onClick={() => switchAuthTab("cookie")}
-                    className={cx(
-                      "focus-ring inline-flex h-8 items-center justify-center gap-1.5 rounded-[7px] text-[12px] font-medium transition-all",
-                      authTab === "cookie"
-                        ? "border border-accent-line bg-accent-soft text-accent-text"
-                        : "text-muted hover:text-ink",
-                    )}
-                  >
-                    <Lock className="h-3.5 w-3.5" />
-                    <span>{t("account.tabCookie")}</span>
-                  </button>
-                </div>
+                <Segmented
+                  fullWidth
+                  ariaLabel={t("account.authMethod")}
+                  value={authTab}
+                  onChange={switchAuthTab}
+                  items={[
+                    {
+                      key: "qr",
+                      label: t("account.tabQr"),
+                      icon: <QrCode className="h-3.5 w-3.5" />,
+                    },
+                    {
+                      key: "cookie",
+                      label: t("account.tabCookie"),
+                      icon: <Lock className="h-3.5 w-3.5" />,
+                    },
+                  ]}
+                />
               ) : null}
 
               {/* 扫码面板 */}
@@ -1155,7 +1112,7 @@ export default function AccountSection() {
                     placeholder={t("account.cookiePlaceholder")}
                     spellCheck={false}
                     rows={4}
-                    className="focus-ring w-full resize-none rounded-[9px] border border-line bg-canvas px-3 py-2.5 font-mono text-[11px] leading-relaxed text-ink transition-colors placeholder:text-faint"
+                    className="focus-ring w-full resize-none rounded-ctl border border-line bg-canvas px-3 py-2.5 font-mono text-[11px] leading-relaxed text-ink transition-colors placeholder:text-faint"
                   />
                   <div className="flex items-center justify-between gap-3">
                     <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-faint">

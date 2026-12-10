@@ -236,7 +236,7 @@ const SEARCH_INDEX: SearchEntry[] = [
 ];
 
 const FIELD =
-  "focus-ring h-9 w-full rounded-[7px] border border-line bg-surface px-3 text-[12.5px] text-ink transition-colors placeholder:text-faint hover:border-line-strong";
+  "focus-ring h-9 w-full rounded-ctl border border-line bg-surface px-3 text-[12.5px] text-ink transition-colors placeholder:text-faint hover:border-line-strong";
 const GROUP = "text-[10px] font-semibold uppercase tracking-[0.12em] text-faint";
 
 function SelectField({
@@ -1871,7 +1871,7 @@ export default function SettingsView({
                           }}
                           aria-current={active ? "page" : undefined}
                           className={cx(
-                            "focus-ring relative flex h-8 w-full items-center gap-2.5 rounded-[7px] px-2.5 text-left text-[12.5px] transition-colors",
+                            "focus-ring relative flex h-8 w-full items-center gap-2.5 rounded-ctl px-2.5 text-left text-[12.5px] transition-colors",
                             active ? "font-medium text-ink" : "text-muted hover:text-ink",
                           )}
                         >

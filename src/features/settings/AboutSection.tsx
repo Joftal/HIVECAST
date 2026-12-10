@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import brandLogo from "../../../assets/icons/brand/omnirec-logo-full-512.png";
 import BrandWordmark from "../../components/BrandWordmark";
-import { cx } from "../../components/ui/Controls";
+import { Button, cx } from "../../components/ui/Controls";
 import {
   appCheckUpdate,
   appOpenDataDir,
@@ -519,14 +519,14 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
               <span>{t("settings.aboutChangelogLink")}</span>
               <ExternalLink className="h-3.5 w-3.5" />
             </button>
-            <button
-              type="button"
+            <Button
+              size="sm"
+              variant="secondary"
               onClick={() => void handleCopyEnv()}
-              className="focus-ring inline-flex h-[31px] items-center gap-1.5 rounded-[7px] border border-line-strong bg-surface px-2.5 text-[12px] font-medium text-ink transition-colors hover:bg-raised"
             >
               <Copy className="h-3.5 w-3.5 text-muted" />
               <span>{t("settings.aboutCopyEnv")}</span>
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -573,11 +573,11 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
+            <Button
+              size="sm"
+              variant="secondary"
               disabled={checking}
               onClick={() => void runCheckUpdate(true)}
-              className="focus-ring inline-flex h-[30px] items-center gap-1.5 rounded-[7px] border border-line-strong bg-surface px-2.5 text-[12px] font-medium text-ink transition-colors hover:bg-raised disabled:cursor-default disabled:opacity-60"
             >
               <RefreshCw className={cx("h-3.5 w-3.5 text-muted", checking && "animate-spin")} />
               <span>
@@ -587,16 +587,16 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
                     ? t("settings.aboutRetryCheck")
                     : t("settings.aboutCheckUpdate")}
               </span>
-            </button>
+            </Button>
             {updateResult?.hasUpdate ? (
-              <button
-                type="button"
+              <Button
+                size="sm"
+                variant="primary"
                 onClick={() => void openExternal(downloadUrl)}
-                className="focus-ring inline-flex h-[30px] items-center gap-1.5 rounded-[7px] bg-accent px-3 text-[12px] font-semibold text-accent-ink transition-opacity hover:opacity-95"
               >
                 <span>{t("settings.aboutDownloadUpdate")}</span>
                 <ExternalLink className="h-3.5 w-3.5" />
-              </button>
+              </Button>
             ) : null}
           </div>
         </div>
@@ -773,22 +773,22 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
         </div>
 
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
+          <Button
+            size="sm"
+            variant="secondary"
             onClick={() => void handleOpenDataDir()}
-            className="focus-ring inline-flex h-[27px] items-center gap-1 rounded-[7px] border border-line-strong bg-surface px-2.5 text-[11.5px] font-medium text-ink transition-colors hover:bg-raised"
           >
             <FolderOpen className="h-3 w-3 text-muted" />
             <span>{t("settings.aboutOpenDataDir")}</span>
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
             onClick={() => void handleOpenLogDir()}
-            className="focus-ring inline-flex h-[27px] items-center gap-1 rounded-[7px] border border-line-strong bg-surface px-2.5 text-[11.5px] font-medium text-ink transition-colors hover:bg-raised"
           >
             <FileText className="h-3 w-3 text-muted" />
             <span>{t("settings.aboutOpenLogDir")}</span>
-          </button>
+          </Button>
         </div>
       </section>
 
@@ -875,13 +875,13 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
             ))}
           </div>
           <div className="mt-4 flex justify-end">
-            <button
-              type="button"
+            <Button
+              size="md"
+              variant="secondary"
               onClick={() => setCreditsOpen(false)}
-              className="focus-ring h-8 rounded-[7px] border border-line-strong bg-surface px-3.5 text-[12px] font-medium text-ink hover:bg-raised"
             >
               {t("settings.aboutCreditsClose")}
-            </button>
+            </Button>
           </div>
         </DialogContent>
       </Dialog>

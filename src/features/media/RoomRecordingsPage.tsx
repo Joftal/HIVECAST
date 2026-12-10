@@ -1397,14 +1397,14 @@ export default function RoomRecordingsPage({
           placeholder={t("media.roomSearch")}
           clearLabel={t("common.clear")}
         />
-        <div className="flex h-9 items-center gap-0.5 rounded-ctl bg-raised p-[3px]">
+        <div className="flex h-9 items-center gap-0.5 rounded-[10px] bg-raised p-[3px]">
           {rangeItems.map((one) => (
             <button
               key={one.key}
               type="button"
               onClick={() => setRange(one.key)}
               className={cx(
-                "focus-ring rounded-[5px] px-2.5 py-[5px] text-[12px] font-medium transition-colors",
+                "focus-ring rounded-[7px] px-2.5 py-[5px] text-[12px] font-medium transition-colors",
                 range === one.key ? "bg-surface text-ink shadow-[0_1px_2px_rgba(16,24,40,0.1)]" : "text-muted hover:text-ink",
               )}
             >
@@ -1716,7 +1716,7 @@ export default function RoomRecordingsPage({
                   type="button"
                   onClick={() => void closePlay()}
                   title={t("media.backToLibrary")}
-                  className="focus-ring flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] px-2 text-[12px] text-white/65 transition-colors hover:bg-white/10 hover:text-white"
+                  className="focus-ring flex h-8 shrink-0 items-center gap-1.5 rounded-ctl px-2 text-[12px] text-white/65 transition-colors hover:bg-white/10 hover:text-white"
                 >
                   <IconBack />
                   <span>{t("media.backToLibrary")}</span>
@@ -1753,14 +1753,14 @@ export default function RoomRecordingsPage({
 
                 <div className="flex shrink-0 items-center gap-1">
                   {playGroup && playClipIndex >= 0 && playGroup.clips.length > 1 ? (
-                    <div className="mr-1 flex h-8 items-center rounded-[7px] border border-white/10 bg-white/[0.06]">
+                    <div className="mr-1 flex h-8 items-center rounded-[10px] border border-white/10 bg-white/[0.06]">
                       <button
                         type="button"
                         disabled={!prevClip}
                         onClick={() => prevClip && void switchClip(prevClip)}
                         title={t("media.clipIndex", { n: prevClip ? prevClip.clipIndex + 1 : 1 })}
                         aria-label={t("media.clipIndex", { n: prevClip ? prevClip.clipIndex + 1 : 1 })}
-                        className="focus-ring flex h-full w-7 items-center justify-center rounded-l-[6px] text-white/70 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
+                        className="focus-ring flex h-full w-7 items-center justify-center rounded-l-[7px] text-white/70 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
                       >
                         <IconChevron direction="left" />
                       </button>
@@ -1773,7 +1773,7 @@ export default function RoomRecordingsPage({
                         onClick={() => nextClip && void switchClip(nextClip)}
                         title={t("media.clipIndex", { n: nextClip ? nextClip.clipIndex + 1 : playGroup.clips.length })}
                         aria-label={t("media.clipIndex", { n: nextClip ? nextClip.clipIndex + 1 : playGroup.clips.length })}
-                        className="focus-ring flex h-full w-7 items-center justify-center rounded-r-[6px] text-white/70 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
+                        className="focus-ring flex h-full w-7 items-center justify-center rounded-r-[7px] text-white/70 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
                       >
                         <IconChevron direction="right" />
                       </button>
@@ -1786,7 +1786,7 @@ export default function RoomRecordingsPage({
                     aria-pressed={infoOpen}
                     title={infoOpen ? t("media.hideDetails") : t("media.details")}
                     className={cx(
-                      "focus-ring flex h-8 items-center gap-1.5 rounded-[7px] px-2 text-[12px] transition-colors",
+                      "focus-ring flex h-8 items-center gap-1.5 rounded-ctl px-2 text-[12px] transition-colors",
                       infoOpen
                         ? "bg-white/10 text-white"
                         : "text-white/65 hover:bg-white/10 hover:text-white",
@@ -1801,7 +1801,7 @@ export default function RoomRecordingsPage({
                     onClick={() => void mediaReveal(playing.item.id).catch((err) => notify.error(err))}
                     title={revealLabel}
                     aria-label={revealLabel}
-                    className="focus-ring flex h-8 w-8 items-center justify-center rounded-[7px] text-white/60 transition-colors hover:bg-white/10 hover:text-white"
+                    className="focus-ring flex h-8 w-8 items-center justify-center rounded-ctl text-white/60 transition-colors hover:bg-white/10 hover:text-white"
                   >
                     <IconFolder />
                   </button>
@@ -1811,7 +1811,7 @@ export default function RoomRecordingsPage({
                     onClick={() => void closePlay()}
                     title={t("media.close")}
                     aria-label={t("media.close")}
-                    className="focus-ring flex h-8 w-8 items-center justify-center rounded-[7px] text-white/60 transition-colors hover:bg-white/10 hover:text-white"
+                    className="focus-ring flex h-8 w-8 items-center justify-center rounded-ctl text-white/60 transition-colors hover:bg-white/10 hover:text-white"
                   >
                     <IconClose />
                   </button>
@@ -1881,7 +1881,7 @@ export default function RoomRecordingsPage({
                         onClick={() => setInfoOpen(false)}
                         title={t("media.hideDetails")}
                         aria-label={t("media.hideDetails")}
-                        className="focus-ring flex h-6 w-6 items-center justify-center rounded-[5px] text-white/45 transition-colors hover:bg-white/10 hover:text-white"
+                        className="focus-ring flex h-6 w-6 items-center justify-center rounded-ctl text-white/45 transition-colors hover:bg-white/10 hover:text-white"
                       >
                         <IconClose />
                       </button>
@@ -1921,13 +1921,13 @@ export default function RoomRecordingsPage({
                           {t(VARIANT_LABEL[playing.variant])}
                         </span>
                       </div>
-                      <div className="mt-2 grid grid-cols-3 gap-1 rounded-[7px] bg-white/[0.05] p-1">
+                      <div className="mt-2 grid grid-cols-3 gap-1 rounded-[10px] bg-white/[0.05] p-1">
                         <button
                           type="button"
                           disabled={playBusy !== null || playing.variant === "main"}
                           onClick={() => void switchVariant("main")}
                           className={cx(
-                            "focus-ring flex h-7 items-center justify-center rounded-[5px] text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                            "focus-ring flex h-7 items-center justify-center rounded-[7px] text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-40",
                             playing.variant === "main"
                               ? "bg-white/10 text-white"
                               : "text-white/55 hover:bg-white/[0.06] hover:text-white/85",
@@ -1940,7 +1940,7 @@ export default function RoomRecordingsPage({
                           disabled={playBusy !== null || playing.variant === "source" || !playing.item.hasSource}
                           onClick={() => void switchVariant("source")}
                           className={cx(
-                            "focus-ring flex h-7 items-center justify-center rounded-[5px] text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                            "focus-ring flex h-7 items-center justify-center rounded-[7px] text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-40",
                             playing.variant === "source"
                               ? "bg-white/10 text-white"
                               : "text-white/55 hover:bg-white/[0.06] hover:text-white/85",
@@ -1954,7 +1954,7 @@ export default function RoomRecordingsPage({
                           onClick={() => void switchVariant("burn")}
                           title={playing.item.hasBurn ? undefined : t("media.noBurnVariant")}
                           className={cx(
-                            "focus-ring flex h-7 items-center justify-center rounded-[5px] text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                            "focus-ring flex h-7 items-center justify-center rounded-[7px] text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-40",
                             playing.variant === "burn"
                               ? "bg-white/10 text-white"
                               : "text-white/55 hover:bg-white/[0.06] hover:text-white/85",

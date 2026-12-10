@@ -1287,6 +1287,7 @@
     "modalCurrentUser": "当前已登录：{{name}}",
     "tabQr": "扫码登录（推荐）",
     "tabCookie": "手动粘贴 Cookie",
+    "authMethod": "认证方式",
     "saveVerify": "校验并保存"
   },
   "close": {
