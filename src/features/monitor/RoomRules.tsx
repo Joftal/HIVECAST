@@ -48,10 +48,7 @@ export default function RoomRules({ room, busy }: { room: RoomRecord; busy: bool
     if (saving || busy) return;
     const parsedTags = parseTags(tags);
     if (parsedTags.length > MAX_ROOM_TAGS) {
-      notify.toast({
-        type: "warning",
-        title: t("monitor.tagLimit", { max: MAX_ROOM_TAGS }),
-      });
+      notify.warning(t("monitor.tagLimit", { max: MAX_ROOM_TAGS }));
       return;
     }
     setSaving(true);

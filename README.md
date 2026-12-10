@@ -290,6 +290,7 @@ OmniRec 是一款全平台直播监控与自动录制工具，在桌面端提供
 | [248 · OmniRec 重命名 macOS 专项验收](docs/248-OmniRec-重命名macOS专项验收.md) | 候选构建、应用身份、DMG、新档案、原生界面、真实录制和更新检查。 |
 | [249 · OmniRec V4.3 图标与四态托盘双端验收](docs/249-OmniRec-V4.3图标与四态托盘验收.md) | V4.3 主图标、ICNS/ICO、Dock/Finder、macOS 菜单栏四态与 VibrantDark/VibrantLight，Windows 深浅任务栏四态、64px 托盘切图、安装器与资源管理器图标。 |
 | [250 · 安装器、卸载器与更新器品牌化](docs/250-安装器卸载器与更新器品牌化.md) | Windows 安装/卸载/升级界面放大品牌 Logo、Banner 低透明度背景与工作区布局，macOS DMG 品牌化背景，关于页更新器 Logo 与深浅色预览。 |
+| [252 · 提示消息截图总览](docs/252-提示消息截图总览.md) | 每个提示一张独立截图：Toast 各类型、持久 Warning、撤销 Toast、InlineAlert 四种语义、导入关注 Warning、文件名模板 Error、设置状态条、InfoTip；标注构造状态。 |
 
 ## 阅读顺序建议
 

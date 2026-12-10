@@ -23,7 +23,13 @@
     "dismiss": "Dismiss notification",
     "region": "Notifications",
     "errorTitle": "Action failed",
-    "warningTitle": "Heads up"
+    "type": {
+      "success": "Success",
+      "info": "Info",
+      "warning": "Warning",
+      "error": "Error",
+      "loading": "In progress"
+    }
   },
   "burn": {
     "withDetail": "{{message}}: {{detail}}",

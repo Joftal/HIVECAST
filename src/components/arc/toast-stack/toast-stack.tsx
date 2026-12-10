@@ -78,9 +78,7 @@ const BORDER = 2;
 /** A swipe this far right has faded most of the way out. */
 const SWIPE_FADE = 280;
 const EMPTY: ToastRecord[] = [];
-const typeLabels: Record<ToastType, string> = { success: "Success", info: "Info", warning: "Warning", error: "Error", loading: "In progress" };
 const icons = { success: CircleCheck, info: Info, warning: TriangleAlert, error: CircleX };
-
 const standard = [...motionTokens.ease.standard] as [number, number, number, number];
 const enterEase = [...motionTokens.ease.enter] as [number, number, number, number];
 const fade: Transition = { duration: motionTokens.duration.fast, ease: standard };
@@ -381,7 +379,7 @@ function ToastItem({ toast, target, expanded, front, hidden, paused, reduce, top
           </AnimatePresence>
         </span>
         <div className={styles.copy}>
-          <span className={styles.srOnly}>{typeLabels[toast.type]}: </span>
+          <span className={styles.srOnly}>{t(`toast.type.${toast.type}`)}: </span>
           <span className={styles.title}><AnimatePresence mode="popLayout" initial={false}><Swap key={toast.title} className={styles.line} {...swap}>{toast.title}</Swap></AnimatePresence></span>
           <AnimatePresence mode="popLayout" initial={false}>{toast.description ? <Swap key={toast.description} className={styles.description} {...swap}>{toast.description}</Swap> : null}</AnimatePresence>
         </div>

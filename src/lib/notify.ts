@@ -20,11 +20,13 @@ export function useNotify() {
           title: title ?? tRef.current("toast.errorTitle"),
           description: describeError(message),
         }),
-      warning: (message: unknown, title?: string) =>
+      // 与 success/info 一致：第一个参数是消息标题，第二个参数才是补充说明。
+      // 警告的严重级别由图标和颜色表达，不再自动加「注意」标题。
+      warning: (message: unknown, description?: string) =>
         toast({
           type: "warning",
-          title: title ?? tRef.current("toast.warningTitle"),
-          description: describeError(message),
+          title: describeError(message),
+          description,
         }),
       info: (title: string, description?: string) =>
         toast({ type: "info", title, description }),

@@ -1318,7 +1318,7 @@ export default function RoomRecordingsPage({
         ? t("media.mergeDoneShort", { size, seconds: result.shortfallMs / 1000 })
         : t("media.mergeDone", { size });
       if (result.warning) {
-        notify.warning(result.warning, completed + " · " + t("media.mergeChatWarning"));
+        notify.warning(completed + " · " + t("media.mergeChatWarning"), result.warning);
       } else {
         notify.success(completed);
       }

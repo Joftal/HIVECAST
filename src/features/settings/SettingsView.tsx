@@ -33,6 +33,7 @@ import { useNotify } from "../../lib/notify";
 import { SearchField } from "../../components/arc/search-field/search-field";
 import { SelectMenu } from "../../components/ui/SelectMenu";
 import InfoTip from "../../components/ui/InfoTip";
+import InlineAlert from "../../components/ui/InlineAlert";
 import AccountSection from "./AccountSection";
 import DanmakuSettingsPanel from "../watch/DanmakuSettingsPanel";
 import "../watch/player-controls.css";
@@ -1368,10 +1369,13 @@ export default function SettingsView({
             </Row>
             <StatusStrip>
               <p>{t("settings.burnFixedHint")}</p>
-              <p className={ffmpeg?.ass ? "text-muted" : "text-rec"}>
-                {t(ffmpeg?.ass ? "settings.ffmpegAssReady" : "settings.ffmpegAssMissing")}
-              </p>
+              {ffmpeg?.ass ? <p className="text-muted">{t("settings.ffmpegAssReady")}</p> : null}
             </StatusStrip>
+            {ffmpeg && !ffmpeg.ass ? (
+              <InlineAlert tone="warning" className="mx-5 my-2.5">
+                {t("settings.ffmpegAssMissing")}
+              </InlineAlert>
+            ) : null}
           </Section>
         </div>
       );
@@ -1470,9 +1474,9 @@ export default function SettingsView({
               </Button>
             </Row>
             {trash && !trash.canRestore ? (
-              <StatusStrip>
-                <p className="text-warn">{t("settings.trashRestoreNo")}</p>
-              </StatusStrip>
+              <InlineAlert tone="warning" className="mx-5 my-2.5">
+                {t("settings.trashRestoreNo")}
+              </InlineAlert>
             ) : null}
           </Section>
 
@@ -1493,16 +1497,18 @@ export default function SettingsView({
               </div>
             </Row>
             {preview && settings.mediaFilenameTemplate.trim() ? (
-              <StatusStrip>
-                {preview.valid ? (
+              preview.valid ? (
+                <StatusStrip>
                   <p className="flex items-baseline gap-2 break-all">
                     <span className="shrink-0 text-[10.5px] text-faint">{t("settings.filenamePreviewLabel")}</span>
                     <span className="font-mono text-[10.5px] text-muted">{preview.path}</span>
                   </p>
-                ) : (
-                  <p className="text-rec">{preview.error}</p>
-                )}
-              </StatusStrip>
+                </StatusStrip>
+              ) : (
+                <InlineAlert tone="error" className="mx-5 my-2.5">
+                  {preview.error}
+                </InlineAlert>
+              )
             ) : null}
             <Row
               id="set-strip-emoji"
@@ -1562,9 +1568,9 @@ export default function SettingsView({
                 </Button>
               </div>
             </Row>
-            <StatusStrip>
-              {logStatus ? (
-                <>
+            {logStatus ? (
+              <>
+                <StatusStrip>
                   <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-faint">
                     <span>
                       {t("settings.logFiles", {
@@ -1574,24 +1580,24 @@ export default function SettingsView({
                     </span>
                     {logCurrentName ? <span className="font-mono text-muted">{logCurrentName}</span> : null}
                   </p>
-                  {logStatus.dropped > 0 ? (
-                    <p className="text-rec">{t("settings.logDropped", { n: logStatus.dropped })}</p>
-                  ) : null}
-                  {logStatus.fallback ? (
-                    <p className="break-all text-rec">
-                      {t("settings.logFallback", { detail: logStatus.fallback })}
-                    </p>
-                  ) : null}
-                  {logStatus.lastError ? (
-                    <p className="break-all text-rec">
-                      {t("settings.logError", { detail: logStatus.lastError })}
-                    </p>
-                  ) : null}
-                </>
-              ) : (
+                </StatusStrip>
+                {logStatus.dropped > 0 || logStatus.fallback || logStatus.lastError ? (
+                  <InlineAlert tone="error" className="mx-5 my-2.5">
+                    {logStatus.dropped > 0 ? <p>{t("settings.logDropped", { n: logStatus.dropped })}</p> : null}
+                    {logStatus.fallback ? (
+                      <p className="break-all">{t("settings.logFallback", { detail: logStatus.fallback })}</p>
+                    ) : null}
+                    {logStatus.lastError ? (
+                      <p className="break-all">{t("settings.logError", { detail: logStatus.lastError })}</p>
+                    ) : null}
+                  </InlineAlert>
+                ) : null}
+              </>
+            ) : (
+              <StatusStrip>
                 <p className="text-[10.5px] text-faint">{t("settings.logUnavailable")}</p>
-              )}
-            </StatusStrip>
+              </StatusStrip>
+            )}
             <Row
               id="set-log-retention"
               focus={focusId === "set-log-retention"}
@@ -1644,9 +1650,9 @@ export default function SettingsView({
                 </Button>
               </div>
             </Row>
-            <StatusStrip>
-              {ffmpeg ? (
-                <>
+            {ffmpeg ? (
+              <>
+                <StatusStrip>
                   {ffmpeg.path ? (
                     <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px]">
                       <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ok" aria-hidden />
@@ -1654,22 +1660,27 @@ export default function SettingsView({
                       {ffmpegShortVer ? <span className="font-mono text-faint">· {ffmpegShortVer}</span> : null}
                       {ffmpegSourceLabel ? <span className="text-faint">· {ffmpegSourceLabel}</span> : null}
                     </p>
-                  ) : (
-                    <p className="text-rec">{t("settings.ffmpegMissing")}</p>
-                  )}
-                  {ffmpeg.configured && ffmpeg.source !== "manual" ? (
-                    <p className="break-all text-rec">
-                      {t("settings.ffmpegFallback", { path: ffmpeg.configured })}
-                    </p>
                   ) : null}
-                  <p className={ffmpeg.ass ? "text-muted" : "text-rec"}>
-                    {t(ffmpeg.ass ? "settings.ffmpegAssReady" : "settings.ffmpegAssMissing")}
-                  </p>
-                </>
-              ) : (
+                  {ffmpeg.ass ? <p className="text-muted">{t("settings.ffmpegAssReady")}</p> : null}
+                </StatusStrip>
+                {!ffmpeg.path || (ffmpeg.configured && ffmpeg.source !== "manual") || !ffmpeg.ass ? (
+                  <InlineAlert
+                    tone={!ffmpeg.path ? "error" : "warning"}
+                    className="mx-5 my-2.5"
+                  >
+                    {!ffmpeg.path ? <p>{t("settings.ffmpegMissing")}</p> : null}
+                    {ffmpeg.configured && ffmpeg.source !== "manual" ? (
+                      <p className="break-all">{t("settings.ffmpegFallback", { path: ffmpeg.configured })}</p>
+                    ) : null}
+                    {!ffmpeg.ass ? <p>{t("settings.ffmpegAssMissing")}</p> : null}
+                  </InlineAlert>
+                ) : null}
+              </>
+            ) : (
+              <StatusStrip>
                 <p className="text-[10.5px] text-faint">{t("settings.ffmpegUnavailable")}</p>
-              )}
-            </StatusStrip>
+              </StatusStrip>
+            )}
           </Section>
         </div>
       );

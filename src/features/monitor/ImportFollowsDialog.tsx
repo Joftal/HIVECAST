@@ -4,6 +4,7 @@ import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
 import { Checkbox } from "../../components/arc/checkbox/checkbox";
 import { Button, Chip, Segmented, Switch, cx } from "../../components/ui/Controls";
 import { PageChip } from "../../components/ui/PageShell";
+import InlineAlert from "../../components/ui/InlineAlert";
 import { useNotify } from "../../lib/notify";
 import {
   bilibiliFollowings,
@@ -503,7 +504,7 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
       if (activeLoad.current === load) setSelected(new Set());
       await onImported?.();
       if (imported && imported.failed.length > 0) {
-        notify.warning(imported.failed[0].message, t("monitor.importFollow.failedTitle"));
+        notify.warning(t("monitor.importFollow.failedTitle"), imported.failed[0].message);
       } else {
         const parts: string[] = [];
         if (imported) {
@@ -645,7 +646,7 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
           </div>
 
           {phase === "followError" ? (
-            <div className="mt-3 rounded-[8px] border border-warn/30 bg-warn/10 px-3 py-2 text-[12px] leading-5 text-warn">
+            <InlineAlert tone="warning" className="mt-3">
               {source === "douyin"
                 ? t("monitor.importFollow.followFailedDouyin")
                 : source === "douyu"
@@ -653,22 +654,15 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
                   : source === "huya"
                     ? t("monitor.importFollow.followFailedHuya")
                     : t("monitor.importFollow.followFailed")}
-            </div>
+            </InlineAlert>
           ) : null}
           {phase === "statusError" ? (
-            <div className="mt-3 rounded-[8px] border border-warn/30 bg-warn/10 px-3 py-2 text-[12px] leading-5 text-warn">
+            <InlineAlert tone="warning" className="mt-3">
               {t("monitor.importFollow.statusFailed")}
-            </div>
+            </InlineAlert>
           ) : null}
           {result || poolResult ? (
-            <div
-              className={cx(
-                "mt-3 rounded-[8px] border px-3 py-2 text-[12px] leading-5",
-                result && result.failed.length > 0
-                  ? "border-warn/30 bg-warn/10 text-warn"
-                  : "border-live/30 bg-live/10 text-live",
-              )}
-            >
+            <InlineAlert tone={result && result.failed.length > 0 ? "warning" : "success"} className="mt-3">
               {result
                 ? t("monitor.importFollow.doneBody", {
                     added: result.added,
@@ -685,7 +679,7 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
               {result && result.failed.length > 0
                 ? " · " + t("monitor.importFollow.failedCount", { n: result.failed.length })
                 : ""}
-            </div>
+            </InlineAlert>
           ) : null}
 
           <div className="mt-3 flex flex-wrap items-center gap-1.5">

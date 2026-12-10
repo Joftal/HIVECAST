@@ -23,7 +23,13 @@
     "dismiss": "关闭通知",
     "region": "通知",
     "errorTitle": "操作失败",
-    "warningTitle": "注意"
+    "type": {
+      "success": "成功",
+      "info": "信息",
+      "warning": "警告",
+      "error": "错误",
+      "loading": "处理中"
+    }
   },
   "burn": {
     "withDetail": "{{message}}：{{detail}}",

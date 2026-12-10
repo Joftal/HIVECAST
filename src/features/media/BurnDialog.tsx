@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Controls";
 import CrfInput from "../../components/ui/CrfInput";
+import InlineAlert from "../../components/ui/InlineAlert";
 import { SelectMenu } from "../../components/ui/SelectMenu";
 import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
 import { describeError, sessionBurnPreflight, type BurnOptions, type BurnPreflight, type MediaItem, type Settings } from "../../lib/ipc";
@@ -261,18 +262,18 @@ export default function BurnDialog({
             <p className="text-[10.5px] leading-4 text-faint">{t("burn.keepOriginal")}</p>
 
             {failed ? (
-              <p className="rounded-[7px] border border-rec/30 bg-rec/10 px-3 py-2 text-[11px] text-rec">
+              <InlineAlert tone="error">
                 {t("burn.withDetail", { message: t("burn.preflightFailed"), detail: failed })}
-              </p>
+              </InlineAlert>
             ) : blocked ? (
-              <p className="rounded-[7px] border border-rec/30 bg-rec/10 px-3 py-2 text-[11px] text-rec">
+              <InlineAlert tone="error">
                 {(() => {
                   const base = blockedKey ? t(blockedKey) : t("burn.blockUnknown", { code: blocked });
                   return preflight?.blockedDetail
                     ? t("burn.withDetail", { message: base, detail: preflight.blockedDetail })
                     : base;
                 })()}
-              </p>
+              </InlineAlert>
             ) : loading ? (
               <p className="text-[11px] text-faint">{t("common.loading")}</p>
             ) : null}

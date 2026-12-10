@@ -13,8 +13,7 @@ export default function InlineTags({ room }: { room: RoomRecord }) {
   const { t } = useTranslation();
   const notify = useNotify();
   const tagLimit = t("monitor.tagLimit", { max: MAX_ROOM_TAGS });
-  // 上限提示只保留一行正文，不要再叠一个「注意」标题。
-  const warnTagLimit = () => notify.toast({ type: "warning", title: tagLimit });
+  const warnTagLimit = () => notify.warning(tagLimit);
   const [editing, setEditing] = useState(false);
   const [tags, setTags] = useState(() => parseTags(room.tags));
   const [saving, setSaving] = useState(false);
