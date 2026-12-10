@@ -48,13 +48,12 @@ export default function EmptyArt({ kind, size = 24 }: { kind: EmptyArtKind; size
 
   if (kind === "media") {
     return (
-      <svg {...common}>
-        <rect x="2.5" y="4" width="19" height="16" rx="2" />
-        <path d="M8 4v16M16 4v16" opacity="0.35" />
-        <path d="M2.5 8h5.5M2.5 12h5.5M2.5 16h5.5M16 8h5.5M16 12h5.5M16 16h5.5" opacity="0.35" />
+      <svg {...common} strokeWidth={1.6}>
+        <rect x="2.5" y="4" width="19" height="16" rx="2.5" />
+        <path d="M6.5 4v16M17.5 4v16" opacity="0.36" />
         <path
-          className="empty-art-pulse"
-          d="M10.5 9.4l4.1 2.6-4.1 2.6z"
+          className="empty-art-media-play"
+          d="M9.6 8.8l5 3.2-5 3.2z"
           fill="var(--c-accent)"
           stroke="none"
         />

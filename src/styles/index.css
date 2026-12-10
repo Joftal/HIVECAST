@@ -274,6 +274,7 @@ input[type="number"]::-webkit-outer-spin-button {
 
 /* 空态插画：只动 transform/opacity/颜色，不触发重排。 */
 .empty-art-pulse { transform-box: fill-box; transform-origin: center; animation: empty-art-pulse 1.8s ease-in-out infinite; }
+.empty-art-media-play { animation: empty-art-media-play 2.2s ease-in-out infinite; }
 .empty-art-scan { animation: empty-art-scan 2.4s ease-in-out infinite; }
 /* 筛选空态：三段短线依次下落，像内容穿过漏斗。 */
 .empty-art-filter-bar {
@@ -299,6 +300,10 @@ input[type="number"]::-webkit-outer-spin-button {
 @keyframes empty-art-pulse {
   0%, 100% { opacity: 0.6; transform: scale(0.92); }
   50% { opacity: 1; transform: scale(1); }
+}
+@keyframes empty-art-media-play {
+  0%, 100% { opacity: 0.68; }
+  50% { opacity: 1; }
 }
 @keyframes empty-art-scan {
   0%, 100% { transform: translateY(-2.5px); opacity: 0.08; }
@@ -407,5 +412,5 @@ input[type="number"]::-webkit-outer-spin-button {
 @media (prefers-reduced-motion: reduce) {
   .animate-fade-in, .animate-fade-rise, .animate-pop, .animate-sheet { animation: none; }
   * { transition-duration: 1ms !important; animation-duration: 1ms !important; }
-  .empty-art-pulse, .empty-art-scan, .empty-art-task-dot, .empty-art-task-line, .empty-art-filter-bar { animation: none; }
+  .empty-art-pulse, .empty-art-media-play, .empty-art-scan, .empty-art-task-dot, .empty-art-task-line, .empty-art-filter-bar { animation: none; }
 }
