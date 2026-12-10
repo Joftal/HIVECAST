@@ -911,6 +911,7 @@
     "tags": "标签",
     "addTag": "添加标签",
     "editTags": "编辑标签",
+    "tagLimit": "标签最多 {{max}} 个，请先删除一个再添加",
     "tagsPlaceholder": "逗号分隔，例如：赛事, 常看",
     "titleInclude": "标题包含",
     "titleExclude": "标题排除",

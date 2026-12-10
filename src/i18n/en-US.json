@@ -911,6 +911,7 @@
     "tags": "Tags",
     "addTag": "Add tag",
     "editTags": "Edit tags",
+    "tagLimit": "Up to {{max}} tags. Remove one before adding another.",
     "tagsPlaceholder": "Comma separated, e.g. esports, long-term",
     "titleInclude": "Title contains",
     "titleExclude": "Title excludes",

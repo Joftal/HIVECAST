@@ -6,7 +6,7 @@ import InfoTip from "../../components/ui/InfoTip";
 import { roomSetRules } from "../../lib/ipc";
 import type { RoomRecord } from "../../lib/bindings/RoomRecord";
 import { useNotify } from "../../lib/notify";
-import { parseTags } from "./roomRuleInput";
+import { parseTags, MAX_ROOM_TAGS } from "./roomRuleInput";
 
 const inputClass =
   "focus-ring h-8 w-full rounded-ctl border border-line bg-surface px-2 text-[12px] text-ink transition-colors placeholder:text-faint hover:border-line-strong";
@@ -46,9 +46,17 @@ export default function RoomRules({ room, busy }: { room: RoomRecord; busy: bool
 
   const save = async () => {
     if (saving || busy) return;
+    const parsedTags = parseTags(tags);
+    if (parsedTags.length > MAX_ROOM_TAGS) {
+      notify.toast({
+        type: "warning",
+        title: t("monitor.tagLimit", { max: MAX_ROOM_TAGS }),
+      });
+      return;
+    }
     setSaving(true);
     try {
-      const normalizedTags = parseTags(tags).join(", ");
+      const normalizedTags = parsedTags.join(", ");
       await roomSetRules(room.id, {
         note: note.trim(),
         tags: normalizedTags,

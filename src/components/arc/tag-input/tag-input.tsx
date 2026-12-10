@@ -19,6 +19,12 @@ export interface TagInputProps {
   compact?: boolean;
   /** OmniRec: 挂载后自动聚焦输入框。 */
   autoFocus?: boolean;
+  /** OmniRec: 可选的最大标签数；达到上限时阻止新增。 */
+  maxTags?: number;
+  /** OmniRec: 达到上限时给屏幕阅读器的提示。 */
+  limitMessage?: string;
+  /** OmniRec: 达到上限时由调用方展示可见提示。 */
+  onLimit?: () => void;
 }
 
 /** Changed words rise in and unblur while unchanged words hold still. Assistive tech reads the plain copy. */
@@ -59,7 +65,7 @@ function MessageRow({ id, text, className }: { id?: string; text: string; classN
  * leaves its slot and the rest glide in, and the shell follows wrapped rows on a spring. Backspace or the arrow keys
  * pick a tag first, a ring glides to it, and the next Backspace removes it.
  */
-export function TagInput({ label, value, defaultValue = [], onValueChange, placeholder = "Add a tag", description, id, compact = false, autoFocus = false }: TagInputProps) {
+export function TagInput({ label, value, defaultValue = [], onValueChange, placeholder = "Add a tag", description, id, compact = false, autoFocus = false, maxTags, limitMessage, onLimit }: TagInputProps) {
   const generatedId = useId();
   const inputId = id ?? generatedId;
   const hintId = description ? `${inputId}-description` : undefined;
@@ -107,6 +113,8 @@ export function TagInput({ label, value, defaultValue = [], onValueChange, place
     const existing = tags.find(item => item.toLowerCase() === tag.toLowerCase());
     // A duplicate pulses the tag that already exists, so the ignored Enter still gets an answer.
     if (existing) { const node = scope.current?.querySelector(`[data-tag="${CSS.escape(existing)}"]`); if (node && !reduced) animate(node, { scale: [1, 1.06, 1] }, { duration: motionTokens.duration.standard + motionTokens.duration.instant, ease: [...motionTokens.ease.inOut] }); say(`${existing} is already added`); return; }
+    // The draft is cleared so the next blur does not repeat the same limit warning.
+    if (maxTags !== undefined && tags.length >= maxTags) { setDraft(""); if (limitMessage) say(limitMessage); onLimit?.(); return; }
     update([...tags, tag]); setDraft(""); setPicked(null); say(`Added ${tag}`);
   }
   function remove(tag: string) { update(tags.filter(item => item !== tag)); setPicked(null); say(`Removed ${tag}`); inputRef.current?.focus(); }
