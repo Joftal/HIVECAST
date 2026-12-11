@@ -1542,12 +1542,12 @@ export default function SettingsView({
               title={t("settings.logDir")}
               tip={t("settings.logDirHint")}
             >
-              <div className="flex w-[480px] items-center gap-1.5">
+              <div className="flex w-[540px] min-w-0 items-center gap-1.5">
                 <input
                   value={settings.logDir}
                   onChange={(event) => patch({ logDir: event.target.value })}
                   placeholder={logStatus?.defaultDir ?? ""}
-                  className={FIELD + " font-mono text-caption"}
+                  className={FIELD + " min-w-0 font-mono text-caption"}
                   spellCheck={false}
                 />
                 <Button size="sm" variant="secondary" disabled={pickerBusy} onClick={() => void chooseFolder("logDir")}>
