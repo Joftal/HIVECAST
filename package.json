@@ -14,6 +14,8 @@
     "gen:bindings": "bash scripts/gen-bindings.sh",
     "check:i18n": "node scripts/check-i18n.mjs",
     "check:docs": "node scripts/check-docs.mjs",
+    "check:design": "node scripts/check-design-system.mjs",
+    "check:design:strict": "node scripts/check-design-system.mjs --strict",
     "check:deps": "bash scripts/check-deps.sh",
     "ci:version": "node scripts/ci/set-version.mjs"
   },
