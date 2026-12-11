@@ -62,7 +62,7 @@ export default function InlineNote({ room }: { room: RoomRecord }) {
         }}
         placeholder={t("monitor.notePlaceholder")}
         aria-label={t("monitor.colNote")}
-        className="focus-ring h-7 w-full rounded-ctl border border-line bg-surface px-1.5 text-[11.5px] text-ink transition-colors placeholder:text-faint hover:border-line-strong"
+        className="focus-ring h-7 w-full rounded-ctl border border-line bg-surface px-1.5 text-caption text-ink transition-colors placeholder:text-faint hover:border-line-strong"
       />
     );
   }
@@ -76,9 +76,9 @@ export default function InlineNote({ room }: { room: RoomRecord }) {
       }}
       aria-label={t("monitor.editNote")}
       title={room.note || t("monitor.editNote")}
-      className="group flex h-8 w-full min-w-0 items-center gap-1 rounded-ctl px-1.5 text-left transition-colors hover:bg-raised"
+      className="focus-ring group flex h-8 w-full min-w-0 items-center gap-1 rounded-ctl px-1.5 text-left transition-colors hover:bg-raised"
     >
-      <span className={room.note ? "min-w-0 truncate text-[12px] text-ink-soft" : "min-w-0 truncate text-[11.5px] text-faint"}>
+      <span className={room.note ? "min-w-0 truncate text-body text-ink-soft" : "min-w-0 truncate text-caption text-faint"}>
         {room.note || t("monitor.addNote")}
       </span>
       <svg

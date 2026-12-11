@@ -136,7 +136,7 @@ export function PlayerButton({
       aria-pressed={active}
       disabled={disabled}
       className={cx(
-        "focus-ring pointer-events-auto relative flex shrink-0 items-center justify-center rounded-[6px] transition-colors duration-150",
+        "focus-ring pointer-events-auto relative flex shrink-0 items-center justify-center rounded-ctl transition-colors duration-150",
         size === "md" ? "h-9 w-9" : "h-[30px] w-[30px]",
         tone === "danger"
           ? "text-white/90 hover:bg-rec/15 hover:text-rec"
@@ -1082,7 +1082,7 @@ export default function Player({
       {showStats && stats.width > 0 && chromeShown ? (
         <div
           className={[
-            "pointer-events-none absolute z-10 rounded-[5px] bg-black/40 px-1.5 py-0.5 font-mono text-[9.5px] leading-4 text-white/55 backdrop-blur-[2px]",
+            "pointer-events-none absolute z-10 rounded-badge bg-black/40 px-1.5 py-0.5 font-mono text-micro leading-4 text-white/55 backdrop-blur-[2px]",
             statsCorner === "bottom-left"
               ? vod
                 ? "bottom-[62px] left-2.5"
@@ -1099,7 +1099,7 @@ export default function Player({
       {stats.width === 0 ? (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/30">
           <span className="h-5 w-5 animate-spin rounded-full border-2 border-white/20 border-t-accent" />
-          <span className="text-[11px] text-white/55">{t("watch.buffering")}</span>
+          <span className="text-caption text-white/55">{t("watch.buffering")}</span>
         </div>
       ) : null}
 

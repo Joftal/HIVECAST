@@ -319,25 +319,25 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
     switch (kind) {
       case "feat":
         return (
-          <span className="shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent-text">
+          <span className="shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-meta font-semibold text-accent-text">
             {t("settings.aboutTagFeat")}
           </span>
         );
       case "fix":
         return (
-          <span className="shrink-0 rounded bg-ok/12 px-1.5 py-0.5 text-[10px] font-semibold text-ok">
+          <span className="shrink-0 rounded bg-ok/12 px-1.5 py-0.5 text-meta font-semibold text-ok">
             {t("settings.aboutTagFix")}
           </span>
         );
       case "perf":
         return (
-          <span className="shrink-0 rounded bg-warn/12 px-1.5 py-0.5 text-[10px] font-semibold text-warn">
+          <span className="shrink-0 rounded bg-warn/12 px-1.5 py-0.5 text-meta font-semibold text-warn">
             {t("settings.aboutTagPerf")}
           </span>
         );
       default:
         return (
-          <span className="shrink-0 rounded bg-raised px-1.5 py-0.5 text-[10px] font-semibold text-muted">
+          <span className="shrink-0 rounded bg-raised px-1.5 py-0.5 text-meta font-semibold text-muted">
             {t("settings.aboutTagOther")}
           </span>
         );
@@ -345,9 +345,9 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
   };
 
   return (
-    <div id="set-about" className={cx("space-y-4", highlighted && "rounded-xl ring-2 ring-accent/40")}>
+    <div id="set-about" className={cx("space-y-4", highlighted && "rounded-hero ring-2 ring-accent/40")}>
       {/* 1. Hero Card */}
-      <section className="relative overflow-hidden rounded-[14px] border border-line bg-surface shadow-[var(--shadow-card)]">
+      <section className="relative overflow-hidden rounded-hero border border-line bg-surface shadow-[var(--shadow-card)]">
         <div
           className="pointer-events-none absolute inset-0"
           style={{
@@ -374,11 +374,11 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
               </div>
               <div className="min-w-0 flex-1">
                 <BrandWordmark size="lg" />
-                <h2 className="mt-3 text-[21px] font-bold leading-snug tracking-[-0.02em] text-ink">
+                <h2 className="mt-3 text-display font-bold leading-snug tracking-[-0.02em] text-ink">
                   <span className="text-accent">{t("settings.aboutSloganHighlight")}</span>
                   {t("settings.aboutSloganRest")}
                 </h2>
-                <p className="mt-2 max-w-[420px] text-[12.5px] leading-relaxed text-muted">
+                <p className="mt-2 max-w-[420px] text-body leading-relaxed text-muted">
                   {t("settings.aboutHeroDesc")}
                 </p>
               </div>
@@ -388,26 +388,26 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
           {/* Decorative Live Studio Card */}
           <div
             aria-hidden="true"
-            className="hidden w-[216px] shrink-0 rounded-xl border border-line bg-surface/95 p-2.5 shadow-[0_12px_28px_-16px_rgba(16,24,40,0.22)] sm:block"
+            className="hidden w-[216px] shrink-0 rounded-panel border border-line bg-surface/95 p-2.5 shadow-[var(--shadow-card)] sm:block"
           >
-            <div className="mb-2 flex items-center justify-between text-[10px] text-faint">
+            <div className="mb-2 flex items-center justify-between text-meta text-faint">
               <span className="font-semibold text-ink-soft">LIVE STUDIO</span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-rec/12 px-1.5 py-0.5 text-[9.5px] font-bold text-rec">
+              <span className="inline-flex items-center gap-1 rounded-full bg-rec/12 px-1.5 py-0.5 text-micro font-bold text-rec">
                 <span className="h-1.5 w-1.5 rounded-full bg-rec" />
                 REC
               </span>
             </div>
             <div className="mb-2 grid grid-cols-2 gap-1.5">
-              <div className="flex h-11 flex-col justify-between rounded-[7px] border border-accent-line bg-accent-soft p-1.5">
-                <span className="text-[9px] font-bold text-accent-text">Bilibili · 4K</span>
+              <div className="flex h-11 flex-col justify-between rounded-card border border-accent-line bg-accent-soft p-1.5">
+                <span className="text-micro font-bold text-accent-text">Bilibili · 4K</span>
                 <div className="h-1 w-3/4 rounded-full bg-accent/60" />
               </div>
-              <div className="flex h-11 flex-col justify-between rounded-[7px] border border-line bg-raised p-1.5">
-                <span className="text-[9px] font-semibold text-muted">Douyu · 60fps</span>
+              <div className="flex h-11 flex-col justify-between rounded-card border border-line bg-raised p-1.5">
+                <span className="text-micro font-semibold text-muted">Douyu · 60fps</span>
                 <div className="h-1 w-1/2 rounded-full bg-line-strong" />
               </div>
             </div>
-            <div className="space-y-1 rounded-[7px] bg-raised px-2 py-1.5 text-[9.5px] text-muted">
+            <div className="space-y-1 rounded-card bg-raised px-2 py-1.5 text-micro text-muted">
               <div className="flex items-center gap-1.5">
                 <span className="h-1 w-3.5 shrink-0 rounded-full bg-accent" />
                 <span className="truncate">FLV / TS · Danmaku Sync</span>
@@ -487,7 +487,7 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
             <div
               key={feat.label}
               className={cx(
-                "flex flex-col items-center gap-1.5 px-2 py-3 text-[11.5px] font-medium text-ink-soft",
+                "flex flex-col items-center gap-1.5 px-2 py-3 text-caption font-medium text-ink-soft",
                 idx > 0 && "sm:border-l sm:border-line",
               )}
             >
@@ -499,13 +499,13 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
       </section>
 
       {/* 2. Version, Update Check & Embedded Changelog Panel */}
-      <section className="overflow-hidden rounded-[12px] border border-line bg-surface shadow-[var(--shadow-card)]">
+      <section className="overflow-hidden rounded-panel border border-line bg-surface shadow-[var(--shadow-card)]">
         <div className="flex flex-wrap items-center justify-between gap-3 px-[18px] pb-3.5 pt-4">
           <div className="flex items-baseline gap-2.5">
-            <span className="text-[12.5px] font-medium text-muted">
+            <span className="text-body font-medium text-muted">
               {t("settings.aboutCurrentVersion")}
             </span>
-            <span className="font-mono text-[20px] font-bold tracking-[-0.02em] text-ink">
+            <span className="font-mono text-display font-bold tracking-[-0.02em] text-ink">
               v{version}
             </span>
           </div>
@@ -514,7 +514,7 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
             <button
               type="button"
               onClick={() => void openExternal(changelogSiteUrl)}
-              className="focus-ring inline-flex items-center gap-1 rounded-[7px] px-2 py-1.5 text-[12.5px] font-semibold text-accent-text transition-colors hover:bg-accent-soft"
+              className="focus-ring inline-flex items-center gap-1 rounded-card px-2 py-1.5 text-body font-semibold text-accent-text transition-colors hover:bg-accent-soft"
             >
               <span>{t("settings.aboutChangelogLink")}</span>
               <ExternalLink className="h-3.5 w-3.5" />
@@ -532,7 +532,7 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
 
         {/* Update Status Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-canvas px-[18px] py-2.5">
-          <div className="flex min-w-0 items-center gap-2 text-[12.5px] font-medium">
+          <div className="flex min-w-0 items-center gap-2 text-body font-medium">
             {checking ? (
               <>
                 <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted" />
@@ -607,11 +607,11 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
             onClick={() => setChangelogOpen((v) => !v)}
             className="focus-ring flex w-full items-center justify-between px-[18px] py-2.5 text-left transition-colors hover:bg-canvas"
           >
-            <div className="flex items-center gap-2 text-[12.5px] font-semibold text-ink">
+            <div className="flex items-center gap-2 text-body font-semibold text-ink">
               <FileText className="h-3.5 w-3.5 text-muted" />
               <span>{t("settings.aboutChangelogTitle")}</span>
             </div>
-            <span className="inline-flex items-center gap-1 text-[11.5px] text-faint">
+            <span className="inline-flex items-center gap-1 text-caption text-faint">
               {changelogOpen ? t("settings.aboutChangelogCollapse") : t("settings.aboutChangelogExpand")}
               {changelogOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
             </span>
@@ -620,7 +620,7 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
           {changelogOpen ? (
             <div className="space-y-2.5 px-[18px] pb-4">
               {checking && !updateResult ? (
-                <p className="flex items-center gap-2 rounded-[9px] border border-line bg-canvas px-3.5 py-3 text-[12px] text-muted">
+                <p className="flex items-center gap-2 rounded-card border border-line bg-canvas px-3.5 py-3 text-body text-muted">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   <span>{t("settings.aboutChangelogLoading")}</span>
                 </p>
@@ -632,10 +632,10 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
                   return (
                     <div
                       key={`${rel.version}-${idx}`}
-                      className="rounded-[9px] border border-line bg-canvas px-3.5 py-3"
+                      className="rounded-card border border-line bg-canvas px-3.5 py-3"
                     >
                       <div className="mb-2 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 font-mono text-[13px] font-bold text-ink">
+                        <div className="flex items-center gap-2 font-mono text-strong font-bold text-ink">
                           <button
                             type="button"
                             onClick={() => void openExternal(rel.url || GITHUB_RELEASES_URL)}
@@ -645,22 +645,22 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
                             <ExternalLink className="h-3 w-3 opacity-60" />
                           </button>
                           {rel.prerelease ? (
-                            <span className="rounded-full bg-warn/12 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-warn">
+                            <span className="rounded-full bg-warn/12 px-1.5 py-0.5 font-sans text-meta font-semibold text-warn">
                               {t("settings.aboutTagPrerelease")}
                             </span>
                           ) : updateResult?.latestVersion === rel.version ? (
-                            <span className="rounded-full bg-accent-soft px-1.5 py-0.5 font-sans text-[10px] font-semibold text-accent-text">
+                            <span className="rounded-full bg-accent-soft px-1.5 py-0.5 font-sans text-meta font-semibold text-accent-text">
                               {t("settings.aboutTagLatest")}
                             </span>
                           ) : null}
                         </div>
                         {rel.publishedAt ? (
-                          <span className="font-mono text-[11px] text-faint">{rel.publishedAt}</span>
+                          <span className="font-mono text-caption text-faint">{rel.publishedAt}</span>
                         ) : null}
                       </div>
                       {rel.notes.length > 0 ? (
                         <>
-                          <ul className="space-y-1.5 text-[12px] leading-relaxed text-ink-soft">
+                          <ul className="space-y-1.5 text-body leading-relaxed text-ink-soft">
                             {visibleNotes.map((note, noteIdx) => (
                               <li key={noteIdx} className="flex items-baseline gap-2">
                                 {renderNoteBadge(note.kind)}
@@ -677,7 +677,7 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
                                   [rel.version]: !prev[rel.version],
                                 }))
                               }
-                              className="focus-ring mt-2 inline-flex items-center gap-1 text-[11.5px] font-medium text-accent-text hover:underline"
+                              className="focus-ring mt-2 inline-flex items-center gap-1 text-caption font-medium text-accent-text hover:underline"
                             >
                               {isExpanded
                                 ? t("settings.aboutChangelogShowLess")
@@ -686,13 +686,13 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
                           ) : null}
                         </>
                       ) : (
-                        <p className="text-[12px] text-faint">{t("settings.aboutChangelogEmpty")}</p>
+                        <p className="text-body text-faint">{t("settings.aboutChangelogEmpty")}</p>
                       )}
                     </div>
                   );
                 })
               ) : (
-                <p className="rounded-[9px] border border-line bg-canvas px-3.5 py-3 text-[12px] text-faint">
+                <p className="rounded-card border border-line bg-canvas px-3.5 py-3 text-body text-faint">
                   {t(
                     updateResult?.source === "offline"
                       ? "settings.aboutChangelogOffline"
@@ -710,19 +710,19 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
         <button
           type="button"
           onClick={() => void openExternal(GITHUB_RELEASES_URL)}
-          className="focus-ring flex items-center gap-3 rounded-[11px] border border-line bg-surface px-4 py-3 text-left transition-all hover:-translate-y-px hover:border-accent-line hover:bg-canvas"
+          className="focus-ring flex items-center gap-3 rounded-panel border border-line bg-surface px-4 py-3 text-left transition-all hover:-translate-y-px hover:border-accent-line hover:bg-canvas"
         >
-          <span className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[9px] border border-line bg-raised text-ink">
+          <span className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-card border border-line bg-raised text-ink">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
               <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.95c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.66.79.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z" />
             </svg>
           </span>
           <span className="min-w-0 flex-1">
-            <span className="flex items-center justify-between gap-1 text-[13px] font-semibold text-ink">
+            <span className="flex items-center justify-between gap-1 text-strong font-semibold text-ink">
               <span className="truncate">{t("settings.aboutCardReleasesTitle")}</span>
               <ExternalLink className="h-3.5 w-3.5 shrink-0 text-faint" />
             </span>
-            <span className="mt-0.5 block truncate text-[11.5px] text-muted">
+            <span className="mt-0.5 block truncate text-caption text-muted">
               {t("settings.aboutCardReleasesDesc")}
             </span>
           </span>
@@ -731,17 +731,17 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
         <button
           type="button"
           onClick={() => void openExternal(GITHUB_ISSUES_URL)}
-          className="focus-ring flex items-center gap-3 rounded-[11px] border border-line bg-surface px-4 py-3 text-left transition-all hover:-translate-y-px hover:border-accent-line hover:bg-canvas"
+          className="focus-ring flex items-center gap-3 rounded-panel border border-line bg-surface px-4 py-3 text-left transition-all hover:-translate-y-px hover:border-accent-line hover:bg-canvas"
         >
-          <span className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[9px] border border-line bg-raised text-ink">
+          <span className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-card border border-line bg-raised text-ink">
             <Bug className="h-[17px] w-[17px]" />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="flex items-center justify-between gap-1 text-[13px] font-semibold text-ink">
+            <span className="flex items-center justify-between gap-1 text-strong font-semibold text-ink">
               <span className="truncate">{t("settings.aboutCardIssuesTitle")}</span>
               <ExternalLink className="h-3.5 w-3.5 shrink-0 text-faint" />
             </span>
-            <span className="mt-0.5 block truncate text-[11.5px] text-muted">
+            <span className="mt-0.5 block truncate text-caption text-muted">
               {t("settings.aboutCardIssuesDesc")}
             </span>
           </span>
@@ -749,7 +749,7 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
       </section>
 
       {/* 4. Runtime Diagnostics & Quick Folder Shortcuts */}
-      <section className="flex flex-wrap items-center justify-between gap-2.5 rounded-[11px] border border-line bg-canvas px-3.5 py-2.5">
+      <section className="flex flex-wrap items-center justify-between gap-2.5 rounded-panel border border-line bg-canvas px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge size="md">
             <span
@@ -792,26 +792,26 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
       {/* 5. Tech Stack Grid */}
       <section>
         <div className="mb-2.5 flex items-baseline justify-between gap-2">
-          <h3 className="text-[12.5px] font-semibold text-ink">{t("settings.aboutTechTitle")}</h3>
-          <span className="text-[11.5px] text-faint">{t("settings.aboutTechSub")}</span>
+          <h3 className="text-body font-semibold text-ink">{t("settings.aboutTechTitle")}</h3>
+          <span className="text-caption text-faint">{t("settings.aboutTechSub")}</span>
         </div>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
           {techStack.map((item) => (
             <div
               key={item.name}
-              className="flex items-center gap-2 rounded-[10px] border border-line bg-surface px-2.5 py-2.5 transition-colors hover:border-line-strong hover:bg-canvas"
+              className="flex items-center gap-2 rounded-panel border border-line bg-surface px-2.5 py-2.5 transition-colors hover:border-line-strong hover:bg-canvas"
             >
               <span
-                className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[7px] bg-raised"
+                className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-card bg-raised"
                 style={{ color: item.color }}
               >
                 {item.icon}
               </span>
               <div className="min-w-0">
-                <div className="truncate text-[12px] font-semibold leading-tight text-ink">
+                <div className="truncate text-body font-semibold leading-tight text-ink">
                   {item.name}
                 </div>
-                <div className="truncate text-[10.5px] leading-tight text-faint">{item.role}</div>
+                <div className="truncate text-meta leading-tight text-faint">{item.role}</div>
               </div>
             </div>
           ))}
@@ -819,7 +819,7 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
       </section>
 
       {/* 6. Footer */}
-      <footer className="flex flex-wrap items-end justify-between gap-4 border-t border-line pt-3 text-[11.5px] leading-relaxed text-faint">
+      <footer className="flex flex-wrap items-end justify-between gap-4 border-t border-line pt-3 text-caption leading-relaxed text-faint">
         <div>
           <div className="flex items-center gap-1.5 font-medium text-ink-soft">
             <Heart className="h-3 w-3 fill-accent text-accent" />
@@ -857,17 +857,17 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
           description={t("settings.aboutCreditsDesc")}
           size="md"
         >
-          <div className="max-h-[280px] divide-y divide-line overflow-y-auto rounded-lg border border-line bg-canvas">
+          <div className="max-h-[280px] divide-y divide-line overflow-y-auto rounded-card border border-line bg-canvas">
             {CREDITS_LIST.map((lib) => (
-              <div key={lib.name} className="flex items-center justify-between px-3 py-2 text-[12px]">
+              <div key={lib.name} className="flex items-center justify-between px-3 py-2 text-body">
                 <button
                   type="button"
                   onClick={() => void openExternal(lib.url)}
-                  className="font-medium text-ink hover:text-accent-text hover:underline"
+                  className="focus-ring font-medium text-ink hover:text-accent-text hover:underline"
                 >
                   {lib.name}
                 </button>
-                <span className="font-mono text-[11px] text-faint">{lib.license}</span>
+                <span className="font-mono text-caption text-faint">{lib.license}</span>
               </div>
             ))}
           </div>

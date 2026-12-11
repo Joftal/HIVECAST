@@ -43,13 +43,13 @@ export function PageHeader({
           <div className="flex min-w-0 items-center gap-2.5">
             {prefix ? <div className="shrink-0">{prefix}</div> : null}
             {title ? (
-              <h1 className="truncate text-[21px] font-semibold leading-7 tracking-[-0.01em] text-ink">
+              <h1 className="truncate text-display font-semibold leading-7 tracking-[-0.01em] text-ink">
                 {title}
               </h1>
             ) : null}
           </div>
           {subtitle ? (
-            <div className="mt-0.5 text-[11.5px] leading-5 text-muted">{subtitle}</div>
+            <div className="mt-0.5 text-caption leading-5 text-muted">{subtitle}</div>
           ) : null}
         </div>
       ) : null}
@@ -113,7 +113,7 @@ export function PageChip({
       aria-pressed={active}
       onClick={onClick}
       className={cx(
-        "focus-ring rounded-ctl px-2.5 py-1.5 text-[12.5px] transition-colors",
+        "focus-ring rounded-ctl px-2.5 py-1.5 text-body transition-colors",
         active
           ? "bg-accent-soft font-medium text-accent-text"
           : "text-muted hover:bg-raised hover:text-ink-soft",
@@ -145,7 +145,7 @@ export function FilterChip({
       aria-pressed={active}
       onClick={onClick}
       className={cx(
-        "focus-ring inline-flex h-7 items-center gap-1.5 rounded-ctl border px-2.5 text-[12.5px] transition-colors",
+        "focus-ring inline-flex h-7 items-center gap-1.5 rounded-ctl border px-2.5 text-body transition-colors",
         active
           ? "border-accent-line bg-accent-soft font-medium text-accent-text"
           : "border-line bg-surface text-muted hover:border-line-strong hover:bg-raised hover:text-ink",
@@ -164,7 +164,7 @@ export function FilterChip({
       </svg>
       <span>{children}</span>
       {typeof count === "number" ? (
-        <span className="tnum text-[11px] opacity-60">{count}</span>
+        <span className="tnum text-caption opacity-60">{count}</span>
       ) : null}
     </button>
   );

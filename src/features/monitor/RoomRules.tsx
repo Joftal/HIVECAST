@@ -9,7 +9,7 @@ import { useNotify } from "../../lib/notify";
 import { parseTags, MAX_ROOM_TAGS } from "./roomRuleInput";
 
 const inputClass =
-  "focus-ring h-8 w-full rounded-ctl border border-line bg-surface px-2 text-[12px] text-ink transition-colors placeholder:text-faint hover:border-line-strong";
+  "focus-ring h-8 w-full rounded-ctl border border-line bg-surface px-2 text-body text-ink transition-colors placeholder:text-faint hover:border-line-strong";
 
 type NotifyChoice = "inherit" | "on" | "off";
 
@@ -85,7 +85,7 @@ export default function RoomRules({ room, busy }: { room: RoomRecord; busy: bool
       open={open}
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
-      <summary className="focus-ring flex cursor-pointer list-none items-center gap-1.5 rounded-ctl text-[11.5px] font-medium text-muted [&::-webkit-details-marker]:hidden">
+      <summary className="focus-ring flex cursor-pointer list-none items-center gap-1.5 rounded-ctl text-caption font-medium text-muted [&::-webkit-details-marker]:hidden">
         {t("monitor.rulesTitle")}
         <svg
           width="12"
@@ -100,9 +100,9 @@ export default function RoomRules({ room, busy }: { room: RoomRecord; busy: bool
           <path d="m4 6 4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </summary>
-      <div className="mt-2 space-y-2.5 rounded-[8px] border border-line p-3">
+      <div className="mt-2 space-y-2.5 rounded-card border border-line p-3">
         <label className="block">
-          <span className="mb-1 flex items-center gap-1 text-[11.5px] text-faint">
+          <span className="mb-1 flex items-center gap-1 text-caption text-faint">
             {t("monitor.note")}
             <InfoTip content={t("monitor.tip.note")} />
           </span>
@@ -116,7 +116,7 @@ export default function RoomRules({ room, busy }: { room: RoomRecord; busy: bool
         </label>
 
         <label className="block">
-          <span className="mb-1 flex items-center gap-1 text-[11.5px] text-faint">
+          <span className="mb-1 flex items-center gap-1 text-caption text-faint">
             {t("monitor.tags")}
             <InfoTip content={t("monitor.tip.tags")} />
           </span>
@@ -130,7 +130,7 @@ export default function RoomRules({ room, busy }: { room: RoomRecord; busy: bool
 
         <div className="grid grid-cols-2 gap-2">
           <label className="block">
-            <span className="mb-1 flex items-center gap-1 text-[11.5px] text-faint">
+            <span className="mb-1 flex items-center gap-1 text-caption text-faint">
               {t("monitor.titleInclude")}
               <InfoTip content={t("monitor.tip.titleInclude")} />
             </span>
@@ -142,7 +142,7 @@ export default function RoomRules({ room, busy }: { room: RoomRecord; busy: bool
             />
           </label>
           <label className="block">
-            <span className="mb-1 flex items-center gap-1 text-[11.5px] text-faint">
+            <span className="mb-1 flex items-center gap-1 text-caption text-faint">
               {t("monitor.titleExclude")}
               <InfoTip content={t("monitor.tip.titleExclude")} />
             </span>
@@ -157,7 +157,7 @@ export default function RoomRules({ room, busy }: { room: RoomRecord; busy: bool
 
         <div className="grid grid-cols-2 gap-2">
           <label className="block">
-            <span className="mb-1 flex items-center gap-1 text-[11.5px] text-faint">
+            <span className="mb-1 flex items-center gap-1 text-caption text-faint">
               {t("monitor.splitDuration")}
               <InfoTip content={t("monitor.tip.splitDuration")} />
             </span>
@@ -171,7 +171,7 @@ export default function RoomRules({ room, busy }: { room: RoomRecord; busy: bool
             />
           </label>
           <label className="block">
-            <span className="mb-1 flex items-center gap-1 text-[11.5px] text-faint">
+            <span className="mb-1 flex items-center gap-1 text-caption text-faint">
               {t("monitor.splitSize")}
               <InfoTip content={t("monitor.tip.splitSize")} />
             </span>
@@ -188,7 +188,7 @@ export default function RoomRules({ room, busy }: { room: RoomRecord; busy: bool
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <span className="mb-1 flex items-center gap-1 text-[11.5px] text-faint">
+            <span className="mb-1 flex items-center gap-1 text-caption text-faint">
               {t("monitor.notifyLive")}
               <InfoTip content={t("monitor.tip.notifyLive")} />
             </span>
@@ -201,7 +201,7 @@ export default function RoomRules({ room, busy }: { room: RoomRecord; busy: bool
             />
           </div>
           <div>
-            <span className="mb-1 flex items-center gap-1 text-[11.5px] text-faint">
+            <span className="mb-1 flex items-center gap-1 text-caption text-faint">
               {t("monitor.notifyError")}
               <InfoTip content={t("monitor.tip.notifyError")} />
             </span>
@@ -215,7 +215,7 @@ export default function RoomRules({ room, busy }: { room: RoomRecord; busy: bool
           </div>
         </div>
 
-        <p className="text-[11px] leading-4 text-faint">{t("monitor.rulesHint")}</p>
+        <p className="text-caption leading-4 text-faint">{t("monitor.rulesHint")}</p>
 
         <div className="flex justify-end pt-0.5">
           <Button

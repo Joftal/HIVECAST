@@ -45,12 +45,12 @@ export default function ArcLab() {
     <div className="min-h-full bg-canvas p-10 text-ink">
       <div className="mx-auto flex max-w-[820px] flex-col gap-8">
         <header className="flex flex-col gap-1">
-          <h1 className="text-[18px] font-semibold">Arc UI Lab</h1>
-          <p className="text-[12px] text-muted">当前主题：{theme} · 仅开发环境，?arc-lab=1 打开</p>
+          <h1 className="text-metric font-semibold">Arc UI Lab</h1>
+          <p className="text-body text-muted">当前主题：{theme} · 仅开发环境，?arc-lab=1 打开</p>
         </header>
 
         <section className="card flex flex-col gap-4 p-6">
-          <h2 className="text-[13px] font-semibold">Theme switch</h2>
+          <h2 className="text-strong font-semibold">Theme switch</h2>
           <div className="flex flex-wrap items-center gap-4">
             <ThemeSwitch theme={theme} onThemeChange={changeTheme} />
             <ThemeSwitch theme={theme} onThemeChange={changeTheme} iconOnly />
@@ -60,7 +60,7 @@ export default function ArcLab() {
         </section>
 
         <section className="card flex flex-col gap-4 p-6">
-          <h2 className="text-[13px] font-semibold">Button</h2>
+          <h2 className="text-strong font-semibold">Button</h2>
           <div className="flex flex-wrap items-center gap-3">
             <Button variant="accent">开始录制</Button>
             <Button variant="primary">Arc primary</Button>
@@ -86,9 +86,9 @@ export default function ArcLab() {
         </section>
 
         <section className="card flex flex-col gap-4 p-6">
-          <h2 className="text-[13px] font-semibold">Dropdown menu</h2>
-          <div className="flex items-center justify-between gap-4 rounded-[10px] border border-line bg-surface px-4 py-3">
-            <span className="min-w-0 text-[12.5px] text-ink">监控行尾菜单</span>
+          <h2 className="text-strong font-semibold">Dropdown menu</h2>
+          <div className="flex items-center justify-between gap-4 rounded-panel border border-line bg-surface px-4 py-3">
+            <span className="min-w-0 text-body text-ink">监控行尾菜单</span>
             <DropdownMenu
               label="更多操作"
               ariaLabel="更多操作"
@@ -128,7 +128,7 @@ export default function ArcLab() {
         </section>
 
         <section className="card flex flex-col gap-4 p-6">
-          <h2 className="text-[13px] font-semibold">Toast stack</h2>
+          <h2 className="text-strong font-semibold">Toast stack</h2>
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="secondary" onClick={() => toast({ type: "info", title: "直播间设置即将上线" })}>
               Info
@@ -156,9 +156,9 @@ export default function ArcLab() {
         </section>
 
         <section className="card flex flex-col gap-4 p-6">
-          <h2 className="text-[13px] font-semibold">Floating button group</h2>
-          <div className="flex items-center justify-between gap-4 rounded-[10px] border border-line bg-surface px-4 py-3">
-            <span className="min-w-0 text-[12.5px] text-ink">示例直播间</span>
+          <h2 className="text-strong font-semibold">Floating button group</h2>
+          <div className="flex items-center justify-between gap-4 rounded-panel border border-line bg-surface px-4 py-3">
+            <span className="min-w-0 text-body text-ink">示例直播间</span>
             <FloatingButtonGroup
               label="行内操作预览"
               variant="muted"
@@ -191,7 +191,7 @@ export default function ArcLab() {
         </section>
 
         <section className="card flex flex-col gap-4 p-6">
-          <h2 className="text-[13px] font-semibold">Checkbox</h2>
+          <h2 className="text-strong font-semibold">Checkbox</h2>
           <div className="flex flex-wrap items-center gap-6">
             <Checkbox checked={checkA} onCheckedChange={(next) => setCheckA(next === true)} aria-label="已勾选" />
             <Checkbox checked={checkB} onCheckedChange={(next) => setCheckB(next === true)} aria-label="未勾选" />
@@ -204,14 +204,14 @@ export default function ArcLab() {
               onCheckedChange={(next) => setCheckA(next === true)}
             />
           </div>
-          <div className="flex flex-wrap items-center gap-4 rounded-[8px] bg-black/60 p-4">
+          <div className="flex flex-wrap items-center gap-4 rounded-card bg-black/60 p-4">
             <Checkbox tone="overlay" checked onCheckedChange={() => undefined} aria-label="封面已选中" />
             <Checkbox tone="overlay" checked={false} onCheckedChange={() => undefined} aria-label="封面未选中" />
           </div>
         </section>
 
         <section className="card flex flex-col gap-4 p-6">
-          <h2 className="text-[13px] font-semibold">Switch</h2>
+          <h2 className="text-strong font-semibold">Switch</h2>
           <div className="flex flex-wrap items-center gap-6">
             <Switch checked={switchOn} onCheckedChange={setSwitchOn} aria-label="已开启" />
             <Switch checked={switchOff} onCheckedChange={setSwitchOff} aria-label="已关闭" />
@@ -222,7 +222,7 @@ export default function ArcLab() {
         </section>
 
         <section className="card flex flex-col gap-3 p-6">
-          <h2 className="text-[13px] font-semibold">Select menu</h2>
+          <h2 className="text-strong font-semibold">Select menu</h2>
           <div className="flex flex-wrap items-center gap-3">
             <SelectMenu
               size="md"
@@ -261,7 +261,7 @@ export default function ArcLab() {
             </span>
           </div>
           <div className="flex w-[360px] items-center gap-2">
-            <span className="w-[62px] shrink-0 text-[12.5px] text-muted">线路</span>
+            <span className="w-[62px] shrink-0 text-body text-muted">线路</span>
             <SelectMenu
               size="md"
               value="line"
@@ -278,8 +278,8 @@ export default function ArcLab() {
         </section>
 
         <section className="card flex flex-col gap-3 p-6">
-          <h2 className="text-[13px] font-semibold">Token bridge</h2>
-          <div className="flex flex-wrap gap-2 text-[11px]">
+          <h2 className="text-strong font-semibold">Token bridge</h2>
+          <div className="flex flex-wrap gap-2 text-caption">
             {[
               ["bg-surface", "bg-surface"],
               ["bg-raised", "bg-raised"],

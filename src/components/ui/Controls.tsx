@@ -121,10 +121,10 @@ export function fieldClass(size: "sm" | "md" | "lg" = "md"): string {
   return cx(
     "focus-ring rounded-ctl border border-line bg-surface text-ink transition-colors placeholder:text-faint hover:border-line-strong",
     size === "sm"
-      ? "h-7 px-2 text-[12px]"
+      ? "h-7 px-2 text-field"
       : size === "lg"
-        ? "h-9 px-3 text-[12.5px]"
-        : "h-8 px-2.5 text-[12px]",
+        ? "h-9 px-3 text-field"
+        : "h-8 px-2.5 text-field",
   );
 }
 
@@ -145,7 +145,7 @@ export function StatusBadge({
     <span
       className={cx(
         "inline-flex shrink-0 items-center gap-1.5 rounded-full font-medium leading-none",
-        size === "sm" ? "px-2 py-[2px] text-[10px]" : "px-2 py-[3px] text-[10.5px]",
+        size === "sm" ? "px-2 py-[2px] text-micro" : "px-2 py-[3px] text-meta",
         CHIP_TONE[tone],
         className,
       )}
@@ -224,14 +224,14 @@ export function Segmented<T extends string>({
       role="tablist"
       aria-label={ariaLabel}
       className={cx(
-        "relative grid rounded-[10px] bg-raised p-[3px] text-[11.5px]",
+        "relative grid rounded-panel bg-raised p-[3px] text-caption",
         fullWidth ? "w-full" : "w-fit",
       )}
       style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}
     >
       <span
         aria-hidden
-        className="pointer-events-none absolute inset-y-[3px] left-[3px] rounded-[7px] bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.1),0_0_0_1px_rgba(16,24,40,0.04)] transition-transform duration-[260ms] ease-[var(--ease-spring)]"
+        className="pointer-events-none absolute inset-y-[3px] left-[3px] rounded-card bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.1),0_0_0_1px_rgba(16,24,40,0.04)] transition-transform duration-[260ms] ease-[var(--ease-spring)]"
         style={{
           width: `calc((100% - 6px) / ${items.length})`,
           transform: `translateX(${index * 100}%)`,
@@ -245,7 +245,7 @@ export function Segmented<T extends string>({
           aria-selected={value === item.key}
           onClick={() => onChange(item.key)}
           className={cx(
-            "focus-ring relative z-10 inline-flex items-center justify-center gap-1.5 rounded-[7px] px-3 py-[5px] font-medium transition-colors duration-200",
+            "focus-ring relative z-10 inline-flex items-center justify-center gap-1.5 rounded-card px-3 py-[5px] font-medium transition-colors duration-200",
             value === item.key ? "text-ink" : "text-muted hover:text-ink-soft",
           )}
         >
@@ -254,7 +254,7 @@ export function Segmented<T extends string>({
           {item.badge ? (
             <span
               className={cx(
-                "font-mono text-[10px] tabular-nums",
+                "font-mono text-meta tabular-nums",
                 item.badge.warn
                   ? "rounded-full bg-warn/15 px-1.5 font-semibold text-warn"
                   : "opacity-70",

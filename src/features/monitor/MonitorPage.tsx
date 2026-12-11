@@ -187,7 +187,7 @@ function RecordingUsageRows({ sessionId }: { sessionId: string }) {
   }, [sessionId]);
 
   return (
-    <div className="flex items-center gap-2 border-t border-rec/15 px-3 py-2 text-[11px]">
+    <div className="flex items-center gap-2 border-t border-rec/15 px-3 py-2 text-caption">
       <span className="shrink-0 text-faint">{t("monitor.written")}</span>
       <span className="tnum text-ink-soft">{usage ? size(usage.bytes) : "—"}</span>
       <span className="ml-auto shrink-0 text-faint">{t("monitor.diskFree")}</span>
@@ -251,25 +251,25 @@ function MonitorDiagnostics({
   return (
     <>
       <div className="flex items-center gap-3 border-t border-line px-3 py-2">
-        <span className="shrink-0 text-[11.5px] text-faint">{t("monitor.nextCheck")}</span>
-        <span className="min-w-0 flex-1 truncate text-right text-[12px] text-ink-soft">{nextCheck}</span>
+        <span className="shrink-0 text-caption text-faint">{t("monitor.nextCheck")}</span>
+        <span className="min-w-0 flex-1 truncate text-right text-body text-ink-soft">{nextCheck}</span>
       </div>
       <div className="flex items-center gap-3 border-t border-line px-3 py-2">
-        <span className="shrink-0 text-[11.5px] text-faint">{t("monitor.failures")}</span>
-        <span className="min-w-0 flex-1 truncate text-right text-[12px] text-ink-soft">
+        <span className="shrink-0 text-caption text-faint">{t("monitor.failures")}</span>
+        <span className="min-w-0 flex-1 truncate text-right text-body text-ink-soft">
           {status ? status.errorCount : "—"}
           {status?.backoff ? <span className="text-warn"> · {t("monitor.backoff")}</span> : null}
         </span>
       </div>
       <div className="flex items-center gap-3 border-t border-line px-3 py-2">
-        <span className="shrink-0 text-[11.5px] text-faint">{t("monitor.lastOutcome")}</span>
-        <span className="min-w-0 flex-1 truncate text-right text-[12px] text-ink-soft">{outcome}</span>
+        <span className="shrink-0 text-caption text-faint">{t("monitor.lastOutcome")}</span>
+        <span className="min-w-0 flex-1 truncate text-right text-body text-ink-soft">{outcome}</span>
       </div>
       {error ? (
         <div className="flex items-start gap-2 border-t border-line px-3 py-2">
-          <span className="shrink-0 pt-0.5 text-[11.5px] text-faint">{t("monitor.lastError")}</span>
+          <span className="shrink-0 pt-0.5 text-caption text-faint">{t("monitor.lastError")}</span>
           <span
-            className="line-clamp-2 min-w-0 flex-1 break-words text-right text-[11.5px] leading-4 text-warn"
+            className="line-clamp-2 min-w-0 flex-1 break-words text-right text-caption leading-4 text-warn"
             title={error}
           >
             {error}
@@ -292,7 +292,7 @@ function MonitorDiagnostics({
         <button
           type="button"
           onClick={() => onCopy(diagnosis)}
-          className="focus-ring rounded-ctl px-1.5 py-0.5 text-[11.5px] text-accent-text transition-colors hover:bg-accent-soft"
+          className="focus-ring rounded-ctl px-1.5 py-0.5 text-caption text-accent-text transition-colors hover:bg-accent-soft"
         >
           {t("monitor.copyDiagnostics")}
         </button>
@@ -438,7 +438,7 @@ function Avatar({ room, size: px }: { room: RoomView["room"]; size: number }) {
     />
   ) : (
     <span
-      className="flex shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
+      className="flex shrink-0 items-center justify-center rounded-full text-caption font-semibold text-white"
       style={{ width: px, height: px, backgroundColor: PLATFORM_DOT[room.platform] ?? "#8a8f98" }}
     >
       {(room.hostName || room.title || "?").slice(0, 1).toUpperCase()}
@@ -471,7 +471,7 @@ function Thumb({
   const footer = room.isLive ? compactNumber(room.online ?? 0, locale) : lastAt ? recent(lastAt) : "";
   return (
     <div
-      className={cx("relative shrink-0 overflow-hidden rounded-[5px] bg-raised", fluid ? "h-full w-full" : "")}
+      className={cx("relative shrink-0 overflow-hidden rounded-badge bg-raised", fluid ? "h-full w-full" : "")}
       style={fluid ? undefined : { width: w, height: h }}
     >
       {src ? (
@@ -481,23 +481,23 @@ function Thumb({
           className="h-full w-full object-cover"
         />
       ) : (
-        <div className="flex h-full w-full items-center justify-center text-[15px] font-semibold text-faint">
+        <div className="flex h-full w-full items-center justify-center text-heading font-semibold text-faint">
           {room.hostName.slice(0, 1) || "?"}
         </div>
       )}
       {recording ? (
-        <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-[3px] bg-rec px-[4px] py-[2px] text-[9px] font-semibold leading-none text-white">
+        <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-badge bg-rec px-[4px] py-[2px] text-micro font-semibold leading-none text-white">
           <span className="h-[4px] w-[4px] rounded-full bg-white" />
           REC
         </span>
       ) : room.isLive ? (
-        <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-[3px] bg-black/55 px-[4px] py-[2px] text-[9px] font-semibold leading-none text-white">
+        <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-badge bg-black/55 px-[4px] py-[2px] text-micro font-semibold leading-none text-white">
           <span className="h-[4px] w-[4px] rounded-full bg-live" />
           LIVE
         </span>
       ) : null}
       {footer ? (
-        <div className="tnum absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/75 via-black/30 to-transparent px-1.5 pb-[3px] pt-2 text-[10.5px] font-medium leading-[13px] text-white/90">
+        <div className="tnum absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/75 via-black/30 to-transparent px-1.5 pb-[3px] pt-2 text-meta font-medium leading-[13px] text-white/90">
           {footer}
         </div>
       ) : null}
@@ -1224,7 +1224,7 @@ export default function MonitorPage({
             </div>
           ) : null}
         </div>
-        <span className={cx("truncate text-[12.5px]", room.isLive && !room.monitorPaused ? "text-ink-soft" : "text-faint")}>
+        <span className={cx("truncate text-body", room.isLive && !room.monitorPaused ? "text-ink-soft" : "text-faint")}>
           {room.monitorPaused
             ? t("monitor.statusPaused")
             : room.isLive
@@ -1232,19 +1232,19 @@ export default function MonitorPage({
               : t("monitor.statusOffline")}
         </span>
         <span
-          className={cx("truncate text-[12.5px]", isRecording ? "font-medium text-rec" : "text-faint")}
+          className={cx("truncate text-body", isRecording ? "font-medium text-rec" : "text-faint")}
           title={isRecording ? statusText(view) : undefined}
         >
           {isRecording ? t("monitor.statusRecording") : t("monitor.statusIdle")}
         </span>
-        <span className="truncate text-[12.5px] text-ink-soft">{t("platformName." + room.platform)}</span>
+        <span className="truncate text-body text-ink-soft">{t("platformName." + room.platform)}</span>
         <span className="flex min-w-0 items-center gap-2">
           <Avatar room={room} size={26} />
           <span className="min-w-0">
-            <span className="block truncate text-[13.5px] font-medium leading-5 text-ink" title={room.hostName || room.title}>
+            <span className="block truncate text-strong font-medium leading-5 text-ink" title={room.hostName || room.title}>
               {room.hostName || room.title || room.roomKey}
             </span>
-            <span className="mt-0.5 block truncate text-[11.5px] leading-4 text-muted" title={room.title}>
+            <span className="mt-0.5 block truncate text-caption leading-4 text-muted" title={room.title}>
               {room.title || room.roomKey}
             </span>
           </span>
@@ -1262,14 +1262,14 @@ export default function MonitorPage({
             setSelectedId(room.id);
           }}
           title={`${t("monitor.actualQuality")}: ${shownQuality ?? "—"}\n${t("monitor.targetQuality")}: ${t("monitor.qn." + room.recordQn, { defaultValue: String(room.recordQn) })}`}
-          className="focus-ring truncate rounded-ctl text-left text-[12.5px] text-muted transition-colors hover:text-ink"
+          className="focus-ring truncate rounded-ctl text-left text-body text-muted transition-colors hover:text-ink"
         >
           {shownQuality ?? t("monitor.qn." + room.recordQn, { defaultValue: String(room.recordQn) })}
         </button>
-        <span className="tnum text-right text-[12.5px] leading-4 text-ink-soft">
+        <span className="tnum text-right text-body leading-4 text-ink-soft">
           {startedAt ? (
             <>
-              <span className="block text-[11px] text-muted">{datetime(startedAt)}</span>
+              <span className="block text-caption text-muted">{datetime(startedAt)}</span>
               <span className={cx("block", isRecording ? "text-rec" : "")}>
                 {view.recording ? (
                   <LiveDuration startedAt={view.recording.startedAt} />
@@ -1441,8 +1441,8 @@ export default function MonitorPage({
         <aside className="relative flex h-full w-[min(440px,94vw)] animate-sheet flex-col border-l border-line bg-surface shadow-2xl">
           <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
             <div className="min-w-0">
-              <h2 className="text-[14px] font-semibold text-ink">{t("monitor.detailSettings")}</h2>
-              <p className="mt-0.5 truncate text-[11.5px] leading-4 text-muted">
+              <h2 className="text-strong font-semibold text-ink">{t("monitor.detailSettings")}</h2>
+              <p className="mt-0.5 truncate text-caption leading-4 text-muted">
                 {t("platformName." + room.platform)} · {room.roomKey}
               </p>
             </div>
@@ -1470,7 +1470,7 @@ export default function MonitorPage({
               aria-label={room.isLive ? t("monitor.watch") : t("monitor.watchOffline")}
               title={room.isLive ? t("monitor.watch") : t("monitor.watchOffline")}
               className={cx(
-                "focus-ring group relative block w-full cursor-pointer overflow-hidden rounded-[8px] p-0 text-left disabled:cursor-not-allowed disabled:opacity-60",
+                "focus-ring group relative block w-full cursor-pointer overflow-hidden rounded-card p-0 text-left disabled:cursor-not-allowed disabled:opacity-60",
                 room.isLive &&
                   "[&_img]:transition-transform [&_img]:duration-300 [&_img]:ease-out group-hover:[&_img]:scale-[1.02]",
               )}
@@ -1497,7 +1497,7 @@ export default function MonitorPage({
               ) : null}
             </button>
 
-            <div className="mt-3 flex items-center gap-1.5 text-[12px]">
+            <div className="mt-3 flex items-center gap-1.5 text-body">
               <span
                 className={cx(
                   "h-1.5 w-1.5 shrink-0 rounded-full",
@@ -1516,13 +1516,13 @@ export default function MonitorPage({
                 <span className="tnum text-muted">· {t("monitor.detailStarted")} {hhmm(room.startedAt)}</span>
               ) : null}
             </div>
-            <h3 className="mt-1.5 text-[15.5px] font-semibold leading-[22px] text-ink">{room.title || room.roomKey}</h3>
+            <h3 className="mt-1.5 text-heading font-semibold leading-[22px] text-ink">{room.title || room.roomKey}</h3>
             <div className="mt-2 flex items-center gap-2">
               <Avatar room={room} size={20} />
-              <span className="min-w-0 flex-1 truncate text-[12.5px] text-muted">{room.hostName || "—"}</span>
+              <span className="min-w-0 flex-1 truncate text-body text-muted">{room.hostName || "—"}</span>
             </div>
             <div className="mt-1.5 flex items-center gap-2">
-              <p className="min-w-0 flex-1 truncate text-[11.5px] text-faint" title={room.canonicalUrl}>
+              <p className="min-w-0 flex-1 truncate text-caption text-faint" title={room.canonicalUrl}>
                 {room.canonicalUrl}
               </p>
               <button
@@ -1541,12 +1541,12 @@ export default function MonitorPage({
             {roomTags.length > 0 ? (
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {roomTags.map((tag) => (
-                  <TagBadge key={tag} tag={tag} className="text-[10.5px] leading-4" />
+                  <TagBadge key={tag} tag={tag} className="text-meta leading-4" />
                 ))}
               </div>
             ) : null}
             {room.note ? (
-              <p className="mt-2 whitespace-pre-wrap rounded-[6px] bg-raised/60 px-2 py-1.5 text-[11.5px] leading-4 text-muted">
+              <p className="mt-2 whitespace-pre-wrap rounded-ctl bg-raised/60 px-2 py-1.5 text-caption leading-4 text-muted">
                 {room.note}
               </p>
             ) : null}
@@ -1620,18 +1620,18 @@ export default function MonitorPage({
 
             {recording ? (
               <>
-                <h3 className="mt-5 flex items-center gap-1 text-[11.5px] font-medium text-muted">
+                <h3 className="mt-5 flex items-center gap-1 text-caption font-medium text-muted">
                   {t("monitor.currentRecording")}
                   <InfoTip content={t("monitor.tip.currentRecording")} />
                 </h3>
-                <div className="mt-2 animate-fade-rise overflow-hidden rounded-[8px] border border-rec/20 bg-surface">
+                <div className="mt-2 animate-fade-rise overflow-hidden rounded-card border border-rec/20 bg-surface">
                   <div className="flex items-center gap-3 px-3 py-2.5">
                     <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-rec" />
                     <div className="min-w-0 flex-1">
-                      <div className="tnum text-[13px] font-medium text-ink">
+                      <div className="tnum text-strong font-medium text-ink">
                         <LiveDuration startedAt={recording.startedAt} />
                       </div>
-                      <div className="mt-0.5 truncate text-[11px] text-faint">
+                      <div className="mt-0.5 truncate text-caption text-faint">
                         {recording.targetQn < 40000 && qualityMismatch
                           ? t("monitor.qualityTargetActual", {
                               target: targetQuality || "—",
@@ -1643,9 +1643,9 @@ export default function MonitorPage({
                     </div>
                   </div>
                   <div className="flex items-center gap-2 border-t border-rec/15 px-3 py-2">
-                    <span className="shrink-0 text-[11.5px] text-faint">{t("monitor.recordingFile")}</span>
+                    <span className="shrink-0 text-caption text-faint">{t("monitor.recordingFile")}</span>
                     <span
-                      className="min-w-0 flex-1 truncate text-right text-[11.5px] text-ink-soft"
+                      className="min-w-0 flex-1 truncate text-right text-caption text-ink-soft"
                       title={recording.filePath}
                     >
                       {recordingFile || "—"}
@@ -1670,15 +1670,15 @@ export default function MonitorPage({
               </>
             ) : null}
 
-            <h3 className="mt-5 flex items-center gap-1 text-[11.5px] font-medium text-muted">
+            <h3 className="mt-5 flex items-center gap-1 text-caption font-medium text-muted">
               {t("monitor.monitoring")}
               <InfoTip content={t("monitor.tip.monitoring")} />
             </h3>
-            <div className="mt-2 overflow-hidden rounded-[8px] border border-line">
+            <div className="mt-2 overflow-hidden rounded-card border border-line">
               <div className="flex items-center gap-3 px-3 py-2.5">
                 <div className="min-w-0 flex-1">
-                  <div className="text-[12.5px] text-ink-soft">{t("monitor.autoRecord")}</div>
-                  <p className="mt-0.5 text-[11px] leading-4 text-faint">{t("monitor.addAutoRecordHint")}</p>
+                  <div className="text-body text-ink-soft">{t("monitor.autoRecord")}</div>
+                  <p className="mt-0.5 text-caption leading-4 text-faint">{t("monitor.addAutoRecordHint")}</p>
                 </div>
                 <Switch
                   checked={room.autoRecord}
@@ -1696,8 +1696,8 @@ export default function MonitorPage({
               </div>
               <div className="flex items-center gap-3 border-t border-line px-3 py-2.5">
                 <div className="min-w-0 flex-1">
-                  <div className="text-[12.5px] text-ink-soft">{t("monitor.addMonitor")}</div>
-                  <p className="mt-0.5 text-[11px] leading-4 text-faint">
+                  <div className="text-body text-ink-soft">{t("monitor.addMonitor")}</div>
+                  <p className="mt-0.5 text-caption leading-4 text-faint">
                     {room.monitorPaused ? t("monitor.statusPaused") : t("monitor.addMonitorHint")}
                   </p>
                 </div>
@@ -1709,9 +1709,9 @@ export default function MonitorPage({
                 />
               </div>
               <div className="flex items-center gap-3 border-t border-line px-3 py-2">
-                <span className="shrink-0 text-[11.5px] text-faint">{t("monitor.lastChecked")}</span>
+                <span className="shrink-0 text-caption text-faint">{t("monitor.lastChecked")}</span>
                 <span
-                  className="min-w-0 flex-1 truncate text-right text-[12px] text-ink-soft"
+                  className="min-w-0 flex-1 truncate text-right text-body text-ink-soft"
                   title={room.lastCheckedAt ? datetime(room.lastCheckedAt) : undefined}
                 >
                   {room.lastCheckedAt ? timeAgo(room.lastCheckedAt, locale) : "—"}
@@ -1726,8 +1726,8 @@ export default function MonitorPage({
               />
             </div>
 
-            <h3 className="mt-5 text-[11.5px] font-medium text-muted">{t("monitor.roomInfo")}</h3>
-            <div className="mt-2 overflow-hidden rounded-[8px] border border-line">
+            <h3 className="mt-5 text-caption font-medium text-muted">{t("monitor.roomInfo")}</h3>
+            <div className="mt-2 overflow-hidden rounded-card border border-line">
               {[
                 { label: t("monitor.colArea"), value: room.areaName ?? "—" },
                 { label: t("monitor.statOnline"), value: room.online ? compactNumber(room.online, locale) : "—" },
@@ -1739,13 +1739,13 @@ export default function MonitorPage({
                   key={item.label}
                   className={cx("flex items-center gap-3 px-3 py-2", index > 0 && "border-t border-line")}
                 >
-                  <span className="w-[72px] shrink-0 text-[11.5px] text-faint">{item.label}</span>
-                  <span className="min-w-0 flex-1 truncate text-right text-[12.5px] text-ink-soft">{item.value}</span>
+                  <span className="w-[72px] shrink-0 text-caption text-faint">{item.label}</span>
+                  <span className="min-w-0 flex-1 truncate text-right text-body text-ink-soft">{item.value}</span>
                 </div>
               ))}
               <div className="flex items-center gap-2 border-t border-line px-3 py-2">
-                <span className="w-[72px] shrink-0 text-[11.5px] text-faint">{t("monitor.lastRecorded")}</span>
-                <span className="min-w-0 flex-1 truncate text-right text-[12.5px] text-ink-soft">{lastLabel}</span>
+                <span className="w-[72px] shrink-0 text-caption text-faint">{t("monitor.lastRecorded")}</span>
+                <span className="min-w-0 flex-1 truncate text-right text-body text-ink-soft">{lastLabel}</span>
                 {last ? (
                   <button
                     type="button"
@@ -1765,44 +1765,44 @@ export default function MonitorPage({
               </div>
             </div>
 
-            <h3 className="mt-5 flex items-center gap-1 text-[11.5px] font-medium text-muted">
+            <h3 className="mt-5 flex items-center gap-1 text-caption font-medium text-muted">
               {t("monitor.recordingStats")}
               <InfoTip content={t("monitor.tip.recordingStats")} />
             </h3>
-            <div className="mt-2 overflow-hidden rounded-[8px] border border-line">
+            <div className="mt-2 overflow-hidden rounded-card border border-line">
               <div className="flex items-center gap-3 px-3 py-2">
-                <span className="w-[72px] shrink-0 text-[11.5px] text-faint">{t("monitor.totalDuration")}</span>
-                <span className="min-w-0 flex-1 truncate text-right text-[12.5px] text-ink-soft">
+                <span className="w-[72px] shrink-0 text-caption text-faint">{t("monitor.totalDuration")}</span>
+                <span className="min-w-0 flex-1 truncate text-right text-body text-ink-soft">
                   {drawerSummary ? clockMs(drawerSummary.totalDurationMs) : "—"}
                 </span>
               </div>
               <div className="flex items-center gap-3 border-t border-line px-3 py-2">
-                <span className="w-[72px] shrink-0 text-[11.5px] text-faint">{t("monitor.averageDuration")}</span>
-                <span className="min-w-0 flex-1 truncate text-right text-[12.5px] text-ink-soft">
+                <span className="w-[72px] shrink-0 text-caption text-faint">{t("monitor.averageDuration")}</span>
+                <span className="min-w-0 flex-1 truncate text-right text-body text-ink-soft">
                   {drawerSummary && drawerSummary.total > 0
                     ? clockMs(Math.round(drawerSummary.totalDurationMs / drawerSummary.total))
                     : "—"}
                 </span>
               </div>
               <div className="flex items-center gap-3 border-t border-line px-3 py-2">
-                <span className="w-[72px] shrink-0 text-[11.5px] text-faint">{t("monitor.successRate")}</span>
-                <span className="min-w-0 flex-1 truncate text-right text-[12.5px] text-ink-soft">
+                <span className="w-[72px] shrink-0 text-caption text-faint">{t("monitor.successRate")}</span>
+                <span className="min-w-0 flex-1 truncate text-right text-body text-ink-soft">
                   {drawerSummary && drawerSummary.total > 0
                     ? `${Math.round(((drawerSummary.total - drawerSummary.failedCount) / drawerSummary.total) * 100)}%`
                     : "—"}
                 </span>
               </div>
               <div className="flex items-center gap-3 border-t border-line px-3 py-2">
-                <span className="w-[72px] shrink-0 text-[11.5px] text-faint">{t("monitor.recent7d")}</span>
-                <span className="min-w-0 flex-1 truncate text-right text-[12.5px] text-ink-soft">
+                <span className="w-[72px] shrink-0 text-caption text-faint">{t("monitor.recent7d")}</span>
+                <span className="min-w-0 flex-1 truncate text-right text-body text-ink-soft">
                   {drawerSummary
                     ? `${t("monitor.sessionCount", { n: drawerSummary.recentCount })} · ${clockMs(drawerSummary.recentDurationMs)} · ${size(drawerSummary.recentBytes)}`
                     : "—"}
                 </span>
               </div>
               <div className="flex items-center gap-3 border-t border-line px-3 py-2">
-                <span className="w-[72px] shrink-0 text-[11.5px] text-faint">{t("monitor.lastResult")}</span>
-                <span className="min-w-0 flex-1 truncate text-right text-[12.5px] text-ink-soft">{lastResultLabel}</span>
+                <span className="w-[72px] shrink-0 text-caption text-faint">{t("monitor.lastResult")}</span>
+                <span className="min-w-0 flex-1 truncate text-right text-body text-ink-soft">{lastResultLabel}</span>
               </div>
             </div>
 
@@ -1810,7 +1810,7 @@ export default function MonitorPage({
               type="button"
               disabled={!onOpenRoomFiles}
               onClick={() => onOpenRoomFiles?.(view.room)}
-              className="focus-ring mt-2 flex w-full items-center justify-between rounded-[8px] border border-line px-3 py-2 text-[11.5px] text-muted transition-colors hover:border-line-strong hover:text-ink disabled:opacity-50"
+              className="focus-ring mt-2 flex w-full items-center justify-between rounded-card border border-line px-3 py-2 text-caption text-muted transition-colors hover:border-line-strong hover:text-ink disabled:opacity-50"
             >
               <span>{t("monitor.viewFiles")}</span>
               <span aria-hidden>→</span>
@@ -1819,14 +1819,14 @@ export default function MonitorPage({
             <h3
               ref={settingsSectionRef}
               style={{ scrollMarginTop: "1rem" }}
-              className="mt-5 flex items-center gap-1 text-[11.5px] font-medium text-muted"
+              className="mt-5 flex items-center gap-1 text-caption font-medium text-muted"
             >
               {t("monitor.panelSettings")}
               <InfoTip content={t("monitor.tip.panelSettings")} />
             </h3>
-            <div className="mt-2 overflow-hidden rounded-[8px] border border-line">
+            <div className="mt-2 overflow-hidden rounded-card border border-line">
               <div className="flex items-center gap-3 px-3 py-2">
-                <span className="w-[72px] shrink-0 text-[11.5px] text-faint">{t("monitor.quality")}</span>
+                <span className="w-[72px] shrink-0 text-caption text-faint">{t("monitor.quality")}</span>
                 <SelectMenu
                   value={String(room.recordQn)}
                   size="md"
@@ -1840,7 +1840,7 @@ export default function MonitorPage({
                 />
               </div>
               <div className="flex items-center gap-3 border-t border-line px-3 py-2">
-                <span className="w-[72px] shrink-0 text-[11.5px] text-faint">{t("monitor.viewQuality")}</span>
+                <span className="w-[72px] shrink-0 text-caption text-faint">{t("monitor.viewQuality")}</span>
                 <SelectMenu
                   value={String(room.viewQn)}
                   size="md"
@@ -1854,7 +1854,7 @@ export default function MonitorPage({
                 />
               </div>
               <div className="flex items-center gap-3 border-t border-line px-3 py-2">
-                <span className="w-[72px] shrink-0 text-[11.5px] text-faint">{t("monitor.line")}</span>
+                <span className="w-[72px] shrink-0 text-caption text-faint">{t("monitor.line")}</span>
                 <SelectMenu
                   value={room.recordLine ?? ""}
                   size="md"
@@ -1886,7 +1886,7 @@ export default function MonitorPage({
               </div>
             </div>
             {lines?.length === 0 ? (
-              <span className="mt-2 block text-[11.5px] text-faint">{t("monitor.lineEmpty")}</span>
+              <span className="mt-2 block text-caption text-faint">{t("monitor.lineEmpty")}</span>
             ) : null}
 
             <RoomRules key={room.id} room={room} busy={busy} />
@@ -1920,7 +1920,7 @@ export default function MonitorPage({
           }}
         >
           {t("monitor.filterAll")}
-          <span className="tnum ml-1.5 text-[11.5px] opacity-60">{counts.all ?? 0}</span>
+          <span className="tnum ml-1.5 text-caption opacity-60">{counts.all ?? 0}</span>
         </PageChip>
         <SelectMenu
           variant="chip"
@@ -1982,7 +1982,7 @@ export default function MonitorPage({
             variant="primary"
             onClick={() => setAddOpen(true)}
           >
-            <span className="text-[15px] leading-none">+</span>
+            <span className="text-heading leading-none">+</span>
             {t("monitor.addRoom")}
           </Button>
         </div>
@@ -1992,7 +1992,7 @@ export default function MonitorPage({
         <div className="flex min-w-0 flex-1 flex-col">
           {loaded && views.length > 0 ? (
             <div
-              className="grid shrink-0 items-center gap-x-3 border-b border-line px-5 py-2.5 text-[11.5px] font-medium text-muted"
+              className="grid shrink-0 items-center gap-x-3 border-b border-line px-5 py-2.5 text-caption font-medium text-muted"
               style={{ gridTemplateColumns: COLUMNS }}
             >
               <span />
@@ -2020,7 +2020,7 @@ export default function MonitorPage({
 
           <div className={cx("min-h-0 flex-1 overflow-auto", picked.size > 0 ? "pb-20" : "")}>
             {!loaded ? (
-              <div className="flex h-full items-center justify-center gap-2 text-[12px] text-faint">
+              <div className="flex h-full items-center justify-center gap-2 text-body text-faint">
                 <span className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-line-strong border-t-accent" />
                 {t("common.loading")}
               </div>
@@ -2059,7 +2059,7 @@ export default function MonitorPage({
           <button
             type="button"
             onClick={() => setRemovedOpen(true)}
-            className="focus-ring flex shrink-0 items-center gap-2 border-t border-line px-5 py-2 text-left text-[11.5px] text-faint transition-colors hover:bg-raised hover:text-ink"
+            className="focus-ring flex shrink-0 items-center gap-2 border-t border-line px-5 py-2 text-left text-caption text-faint transition-colors hover:bg-raised hover:text-ink"
           >
             <span>{t("monitor.removedEntry", { n: removed.length })}</span>
             <span className="text-line">·</span>
@@ -2082,10 +2082,10 @@ export default function MonitorPage({
               >
                 <Avatar room={item.room} size={36} />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-[12.5px] font-medium text-ink">
+                  <div className="truncate text-body font-medium text-ink">
                     {item.room.hostName || item.room.title || item.room.roomKey}
                   </div>
-                  <div className="mt-0.5 truncate font-mono text-[10.5px] tabular-nums text-faint">
+                  <div className="mt-0.5 truncate font-mono text-meta tabular-nums text-faint">
                     {t("monitor.sessionsBytes", { n: item.sessionCount, size: size(item.totalBytes) })}
                     {item.room.removedAt
                       ? " · " + t("monitor.removedAt", { time: formatWhen(item.room.removedAt) })

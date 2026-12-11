@@ -23,8 +23,8 @@ export default function WatchSkeleton() {
                 aria-hidden
                 className={
                   cell === 0
-                    ? "min-h-0 animate-pulse rounded-[8px] border border-line bg-raised/80 motion-reduce:animate-none"
-                    : "min-h-0 animate-pulse rounded-[8px] border border-line bg-raised/55 motion-reduce:animate-none"
+                    ? "min-h-0 animate-pulse rounded-card border border-line bg-raised/80 motion-reduce:animate-none"
+                    : "min-h-0 animate-pulse rounded-card border border-line bg-raised/55 motion-reduce:animate-none"
                 }
               />
             ))}

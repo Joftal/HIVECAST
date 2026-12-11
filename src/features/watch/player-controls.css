@@ -279,7 +279,7 @@
 
 @media (prefers-reduced-transparency: reduce) {
   .player-volume-popover {
-    background: #111216;
+    background: var(--c-player-panel);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
@@ -419,6 +419,11 @@
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
+}
+
+.dm-settings__scope button:focus-visible {
+  outline: 2px solid var(--dm-accent);
+  outline-offset: 2px;
 }
 
 .dm-settings__row {
@@ -623,7 +628,7 @@
 
 @media (prefers-reduced-transparency: reduce) {
   .dm-settings {
-    background: #111216;
+    background: var(--c-player-panel);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }

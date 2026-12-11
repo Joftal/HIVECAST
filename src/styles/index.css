@@ -25,6 +25,21 @@
   --radius-ctl: 6px;
   --radius-card: 8px;
   --radius-panel: 10px;
+  --radius-badge: 4px;
+  --radius-hero: 14px;
+  --text-micro: 9.5px;
+  --text-meta: 10.5px;
+  --text-caption: 11.5px;
+  --text-body: 12.5px;
+  --text-field: 12px;
+  --text-strong: 13.5px;
+  --text-heading: 15px;
+  --text-metric: 18px;
+  --text-display: 20px;
+  --color-player-bg: var(--c-player-bg);
+  --color-player-chrome: var(--c-player-chrome);
+  --color-player-danger: var(--c-player-danger);
+  --color-player-warning: var(--c-player-warning);
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
@@ -49,6 +64,12 @@
   --c-rec: #e5484d;
   --c-warn: #c07a06;
   --c-ok: #0e9f5f;
+  /* 播放器/影院是独立深色区域：只允许引用这组语义色。 */
+  --c-player-bg: #07080a;
+  --c-player-chrome: #0b0d10;
+  --c-player-panel: #111216;
+  --c-player-danger: #fecaca;
+  --c-player-warning: #fde68a;
   --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.05), 0 10px 28px -18px rgba(16, 24, 40, 0.22);
   --shadow-pop: 0 2px 6px rgba(16, 24, 40, 0.06), 0 18px 46px -20px rgba(16, 24, 40, 0.3);
   /* 嵌入设置页的弹幕面板用它把“视频深色玻璃”还原成页面语义色。 */

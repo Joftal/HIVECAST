@@ -156,7 +156,7 @@ const SplitStage = forwardRef<SplitStageHandle, Props>(function SplitStage(
                 <div
                   className={[
                     "pointer-events-none absolute inset-0 z-30 border border-white/45 bg-white/12 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.12),0_6px_24px_rgba(0,0,0,0.25)] backdrop-blur-[7px]",
-                    compact ? "" : "rounded-[8px]",
+                    compact ? "" : "rounded-card",
                   ].join(" ")}
                 />
               ) : null}

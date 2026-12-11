@@ -220,8 +220,8 @@ function IconFolder() {
 function DetailRow({ label, value, mono }: { label: string; value: ReactNode; mono?: boolean }) {
   return (
     <div className="flex items-baseline justify-between gap-3">
-      <dt className="shrink-0 text-[11px] text-white/40">{label}</dt>
-      <dd className={cx("min-w-0 truncate text-right text-[11.5px] text-white/85", mono && "font-mono tabular-nums")}>
+      <dt className="shrink-0 text-caption text-white/40">{label}</dt>
+      <dd className={cx("min-w-0 truncate text-right text-caption text-white/85", mono && "font-mono tabular-nums")}>
         {value}
       </dd>
     </div>
@@ -246,7 +246,7 @@ function DetailAction({
       onClick={onClick}
       disabled={disabled}
       className={cx(
-        "focus-ring flex h-8 items-center justify-center rounded-[6px] border px-2 text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+        "focus-ring flex h-8 items-center justify-center rounded-ctl border px-2 text-caption transition-colors disabled:cursor-not-allowed disabled:opacity-40",
         tone === "danger"
           ? "border-rec/25 text-rec hover:bg-rec/10"
           : "border-white/10 bg-white/[0.04] text-white/75 hover:bg-white/10 hover:text-white",
@@ -262,7 +262,7 @@ function PlatformChip({ platform, dark }: { platform: string; dark?: boolean }) 
   return (
     <span
       className={
-        "shrink-0 rounded-[4px] px-1.5 py-0.5 text-[10px] leading-none " +
+        "shrink-0 rounded-badge px-1.5 py-0.5 text-meta leading-none " +
         (dark ? "bg-black/50 text-white/85 backdrop-blur-sm" : "bg-raised text-muted")
       }
     >
@@ -1369,7 +1369,7 @@ export default function RoomRecordingsPage({
           <button
             type="button"
             onClick={onClose}
-            className="focus-ring -ml-1 inline-flex w-fit items-center gap-1 rounded-[4px] px-1 py-0.5 text-[11.5px] text-muted transition-colors hover:text-ink"
+            className="focus-ring -ml-1 inline-flex w-fit items-center gap-1 rounded-badge px-1 py-0.5 text-caption text-muted transition-colors hover:text-ink"
           >
             <IconBack />
             {t("media.backToMonitor")}
@@ -1383,11 +1383,11 @@ export default function RoomRecordingsPage({
               onError={() => setFailedAvatar(room.avatarUrl)}
               alt=""
               draggable={false}
-              className="h-9 w-9 rounded-[10px] border border-line object-cover"
+              className="h-9 w-9 rounded-panel border border-line object-cover"
             />
           ) : (
             <span
-              className="grid h-9 w-9 place-items-center rounded-[10px] border border-line text-[13px] font-semibold text-white/90"
+              className="grid h-9 w-9 place-items-center rounded-panel border border-line text-strong font-semibold text-white/90"
               style={{ background: PLATFORM_TINT[room.platform] ?? "#3a3f47" }}
             >
               {(room.hostName || room.roomKey).slice(0, 1).toUpperCase()}
@@ -1439,7 +1439,7 @@ export default function RoomRecordingsPage({
         />
       </PageToolbar>
       {statusLine ? (
-        <div className="mx-5 mb-2 flex items-center justify-between rounded-ctl border border-line bg-raised px-3 py-2 text-[11.5px] text-ink-soft">
+        <div className="mx-5 mb-2 flex items-center justify-between rounded-ctl border border-line bg-raised px-3 py-2 text-caption text-ink-soft">
           <span className="truncate">{statusLine}</span>
         </div>
       ) : null}
@@ -1510,7 +1510,7 @@ export default function RoomRecordingsPage({
                         className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                       />
                     ) : (
-                      <div className="flex h-full w-full items-center justify-center text-[11px] text-faint">
+                      <div className="flex h-full w-full items-center justify-center text-caption text-faint">
                         {group.hasFile ? t("media.thumbsPending") : t("media.missing")}
                       </div>
                     )}
@@ -1520,7 +1520,7 @@ export default function RoomRecordingsPage({
                       onClick={() => void openPlay(playable)}
                       disabled={!group.hasFile}
                       aria-label={t("media.play")}
-                      className="absolute inset-0 flex items-center justify-center disabled:cursor-not-allowed"
+                      className="focus-ring absolute inset-0 flex items-center justify-center disabled:cursor-not-allowed"
                     >
                       <span className="flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white opacity-0 backdrop-blur-[2px] transition-opacity duration-150 group-hover:opacity-100">
                         {isBusy ? (
@@ -1531,7 +1531,7 @@ export default function RoomRecordingsPage({
                       </span>
                     </button>
 
-                    <span className="pointer-events-none absolute left-2 top-2 rounded-[4px] bg-black/55 px-1.5 py-[3px] text-[10px] font-medium leading-none text-white/90 backdrop-blur-[2px]">
+                    <span className="pointer-events-none absolute left-2 top-2 rounded-badge bg-black/55 px-1.5 py-[3px] text-meta font-medium leading-none text-white/90 backdrop-blur-[2px]">
                       {t("platformName." + item.platform, { defaultValue: item.platform })}
                     </span>
 
@@ -1539,7 +1539,7 @@ export default function RoomRecordingsPage({
                       <button
                         type="button"
                         onClick={() => void cancelOne(jobClip)}
-                        className="focus-ring absolute left-2 top-[26px] z-10 rounded-[4px] bg-black/60 px-1.5 py-[3px] text-[10px] leading-none text-white/90 backdrop-blur-[2px] hover:bg-black/80"
+                        className="focus-ring absolute left-2 top-[26px] z-10 rounded-badge bg-black/60 px-1.5 py-[3px] text-meta leading-none text-white/90 backdrop-blur-[2px] hover:bg-black/80"
                       >
                         {job.stage === "queued"
                           ? t("media.postQueued")
@@ -1552,7 +1552,7 @@ export default function RoomRecordingsPage({
                             type="button"
                             onClick={() => burnRetryClip && void burnRetryOne(burnRetryClip)}
                             title={burnRetryClip?.burnError ?? undefined}
-                            className="focus-ring absolute left-2 top-[26px] z-10 rounded-[4px] bg-black/60 px-1.5 py-[3px] text-[10px] leading-none text-amber-200 backdrop-blur-[2px] hover:bg-black/80"
+                            className="focus-ring absolute left-2 top-[26px] z-10 rounded-badge bg-black/60 px-1.5 py-[3px] text-micro leading-none text-player-warning backdrop-blur-[2px] hover:bg-black/80"
                           >
                             {burnRetryClip?.burnState === "cancelled"
                               ? t("media.burnCancelled")
@@ -1567,7 +1567,7 @@ export default function RoomRecordingsPage({
                             onClick={() => retryClip && void retryOne(retryClip)}
                             title={retryClip?.postError ?? undefined}
                             className={cx(
-                              "focus-ring absolute left-2 z-10 rounded-[4px] bg-black/60 px-1.5 py-[3px] text-[10px] leading-none text-red-200 backdrop-blur-[2px] hover:bg-black/80",
+                              "focus-ring absolute left-2 z-10 rounded-badge bg-black/60 px-1.5 py-[3px] text-micro leading-none text-player-danger backdrop-blur-[2px] hover:bg-black/80",
                               burnRetryable ? "top-[46px]" : "top-[26px]",
                             )}
                           >
@@ -1578,7 +1578,7 @@ export default function RoomRecordingsPage({
                           </button>
                         ) : null}
                         {!burnRetryable && !retryable ? (
-                          <span className="pointer-events-none absolute left-2 top-[26px] rounded-[4px] bg-black/55 px-1.5 py-[3px] text-[10px] leading-none text-white/85 backdrop-blur-[2px]">
+                          <span className="pointer-events-none absolute left-2 top-[26px] rounded-badge bg-black/55 px-1.5 py-[3px] text-meta leading-none text-white/85 backdrop-blur-[2px]">
                             {item.postMode === "convert"
                               ? t("media.postConverted")
                               : item.postMode === "custom"
@@ -1591,11 +1591,11 @@ export default function RoomRecordingsPage({
                       </>
                     )}
 
-                    <span className="pointer-events-none absolute bottom-2 left-2 rounded-[4px] bg-black/60 px-1.5 py-[3px] font-mono text-[10px] tabular-nums leading-none text-white/90">
+                    <span className="pointer-events-none absolute bottom-2 left-2 rounded-badge bg-black/60 px-1.5 py-[3px] font-mono text-meta tabular-nums leading-none text-white/90">
                       {formatDuration(group.durationMs)}
                     </span>
                     {group.danmakuCount > 0 ? (
-                      <span className="pointer-events-none absolute bottom-2 right-2 rounded-[4px] bg-black/60 px-1.5 py-[3px] text-[10px] leading-none text-white/85">
+                      <span className="pointer-events-none absolute bottom-2 right-2 rounded-badge bg-black/60 px-1.5 py-[3px] text-meta leading-none text-white/85">
                         {t("media.danmakuCount", { n: group.danmakuCount })}
                       </span>
                     ) : null}
@@ -1605,11 +1605,11 @@ export default function RoomRecordingsPage({
                   </div>
 
                   <div className="flex min-h-0 flex-1 flex-col gap-1 px-3 py-2.5">
-                    <h3 className="line-clamp-2 text-[12.5px] font-medium leading-[1.45] text-ink">
+                    <h3 className="line-clamp-2 text-body font-medium leading-[1.45] text-ink">
                       {item.title || item.hostName || item.id}
                     </h3>
                     {item.sourcePath && item.sourcePath !== item.path ? (
-                      <div className="mt-0.5 space-y-0.5 rounded-[5px] bg-raised/60 px-1.5 py-1 text-[10px] leading-4">
+                      <div className="mt-0.5 space-y-0.5 rounded-badge bg-raised/60 px-1.5 py-1 text-meta leading-4">
                         <div className="flex min-w-0 items-center gap-1">
                           <span className="shrink-0 text-faint">{t("media.mainFile")}</span>
                           <span className="truncate font-mono text-muted" title={item.path}>
@@ -1643,7 +1643,7 @@ export default function RoomRecordingsPage({
                             onClick={() => void openPlay(clip)}
                             title={t("media.clipIndex", { n: clip.clipIndex + 1 })}
                             className={cx(
-                              "focus-ring rounded-[4px] border px-1.5 py-[1px] font-mono text-[10px] tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                              "focus-ring rounded-badge border px-1.5 py-[1px] font-mono text-meta tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-40",
                               playing?.item.id === clip.id
                                 ? "border-accent bg-accent-soft text-accent-text"
                                 : "border-line text-faint hover:border-line-strong hover:text-ink",
@@ -1658,7 +1658,7 @@ export default function RoomRecordingsPage({
                             disabled={groupLoading === group.id}
                             onClick={() => void loadGroupClips(group)}
                             title={t("media.loadClips", { n: missingClips })}
-                            className="focus-ring rounded-[4px] border border-dashed border-line px-1.5 py-[1px] font-mono text-[10px] text-faint transition-colors hover:border-line-strong hover:text-ink disabled:opacity-50"
+                            className="focus-ring rounded-badge border border-dashed border-line px-1.5 py-[1px] font-mono text-meta text-faint transition-colors hover:border-line-strong hover:text-ink disabled:opacity-50"
                           >
                             {groupLoading === group.id ? "…" : "+" + missingClips}
                           </button>
@@ -1676,21 +1676,21 @@ export default function RoomRecordingsPage({
                         {t("media.mergeThisSession", { n: group.clipCount })}
                       </Button>
                     ) : null}
-                    <div className="mt-auto flex items-center justify-between gap-2 pt-0.5 text-[10.5px] text-faint">
+                    <div className="mt-auto flex items-center justify-between gap-2 pt-0.5 text-meta text-faint">
                       <span className="font-mono tabular-nums">{formatDate(item.startedAt)}</span>
                       <span className="shrink-0 font-mono tabular-nums">{formatSize(group.size)}</span>
                     </div>
                     {missingClips > 0 && !filtered && (
-                      <div className="text-[10.5px] text-faint">
+                      <div className="text-meta text-faint">
                         {t("media.partialTotals", { loaded: group.clips.length, total: group.clipCount })}
                       </div>
                     )}
                     {group.clipCount > 1 && !isPlaying ? (
-                      <div className="text-[10.5px] text-faint">
+                      <div className="text-meta text-faint">
                         {t("media.clipCount", { n: group.clipCount })}
                       </div>
                     ) : null}
-                    {isPlaying ? <div className="text-[10.5px] text-accent-text">{t("media.playing")}</div> : null}
+                    {isPlaying ? <div className="text-meta text-accent-text">{t("media.playing")}</div> : null}
                   </div>
                 </article>
               );
@@ -1717,18 +1717,18 @@ export default function RoomRecordingsPage({
               aria-modal="true"
               aria-label={t("media.theater")}
               tabIndex={-1}
-              className="fixed inset-0 z-[45] flex animate-fade-in flex-col bg-[#07080a] text-white outline-none"
+              className="fixed inset-0 z-[45] flex animate-fade-in flex-col bg-player-bg text-white outline-none"
             >
               <header
                 data-tauri-drag-region
                 style={{ paddingLeft: isMac ? 78 : undefined, paddingRight: isWin ? 0 : undefined }}
-                className="flex h-14 shrink-0 items-center gap-2 border-b border-white/10 bg-[#0b0d10] px-2.5"
+                className="flex h-14 shrink-0 items-center gap-2 border-b border-white/10 bg-player-chrome px-2.5"
               >
                 <button
                   type="button"
                   onClick={() => void closePlay()}
                   title={t("media.backToLibrary")}
-                  className="focus-ring flex h-8 shrink-0 items-center gap-1.5 rounded-ctl px-2 text-[12px] text-white/65 transition-colors hover:bg-white/10 hover:text-white"
+                  className="focus-ring flex h-8 shrink-0 items-center gap-1.5 rounded-ctl px-2 text-body text-white/65 transition-colors hover:bg-white/10 hover:text-white"
                 >
                   <IconBack />
                   <span>{t("media.backToLibrary")}</span>
@@ -1737,10 +1737,10 @@ export default function RoomRecordingsPage({
                 <span aria-hidden className="mx-0.5 h-5 w-px shrink-0 bg-white/10" />
 
                 <div data-tauri-drag-region className="min-w-0 flex-1">
-                  <h1 data-tauri-drag-region className="truncate text-[13px] font-medium leading-5 text-white/90">
+                  <h1 data-tauri-drag-region className="truncate text-strong font-medium leading-5 text-white/90">
                     {playing.item.title || playing.item.hostName || playing.item.id}
                   </h1>
-                  <div data-tauri-drag-region className="mt-0.5 flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-[10.5px] leading-4 text-white/40">
+                  <div data-tauri-drag-region className="mt-0.5 flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-meta leading-4 text-white/40">
                     <span className="shrink-0 text-white/55">{t("media.theater")}</span>
                     <span aria-hidden>·</span>
                     <span className="shrink-0">
@@ -1765,18 +1765,18 @@ export default function RoomRecordingsPage({
 
                 <div className="flex shrink-0 items-center gap-1">
                   {playGroup && playClipIndex >= 0 && playGroup.clips.length > 1 ? (
-                    <div className="mr-1 flex h-8 items-center rounded-[10px] border border-white/10 bg-white/[0.06]">
+                    <div className="mr-1 flex h-8 items-center rounded-panel border border-white/10 bg-white/[0.06]">
                       <button
                         type="button"
                         disabled={!prevClip}
                         onClick={() => prevClip && void switchClip(prevClip)}
                         title={t("media.clipIndex", { n: prevClip ? prevClip.clipIndex + 1 : 1 })}
                         aria-label={t("media.clipIndex", { n: prevClip ? prevClip.clipIndex + 1 : 1 })}
-                        className="focus-ring flex h-full w-7 items-center justify-center rounded-l-[7px] text-white/70 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
+                        className="focus-ring flex h-full w-7 items-center justify-center rounded-l-card text-white/70 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
                       >
                         <IconChevron direction="left" />
                       </button>
-                      <span className="min-w-[34px] px-0.5 text-center font-mono text-[10.5px] tabular-nums text-white/45">
+                      <span className="min-w-[34px] px-0.5 text-center font-mono text-meta tabular-nums text-white/45">
                         {playClipIndex + 1}/{playGroup.clips.length}
                       </span>
                       <button
@@ -1785,7 +1785,7 @@ export default function RoomRecordingsPage({
                         onClick={() => nextClip && void switchClip(nextClip)}
                         title={t("media.clipIndex", { n: nextClip ? nextClip.clipIndex + 1 : playGroup.clips.length })}
                         aria-label={t("media.clipIndex", { n: nextClip ? nextClip.clipIndex + 1 : playGroup.clips.length })}
-                        className="focus-ring flex h-full w-7 items-center justify-center rounded-r-[7px] text-white/70 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
+                        className="focus-ring flex h-full w-7 items-center justify-center rounded-r-card text-white/70 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
                       >
                         <IconChevron direction="right" />
                       </button>
@@ -1798,7 +1798,7 @@ export default function RoomRecordingsPage({
                     aria-pressed={infoOpen}
                     title={infoOpen ? t("media.hideDetails") : t("media.details")}
                     className={cx(
-                      "focus-ring flex h-8 items-center gap-1.5 rounded-ctl px-2 text-[12px] transition-colors",
+                      "focus-ring flex h-8 items-center gap-1.5 rounded-ctl px-2 text-body transition-colors",
                       infoOpen
                         ? "bg-white/10 text-white"
                         : "text-white/65 hover:bg-white/10 hover:text-white",
@@ -1834,7 +1834,7 @@ export default function RoomRecordingsPage({
               <div className="flex min-h-0 flex-1">
                 <div className="relative min-w-0 flex-1 bg-black">
                   {playbackSuspended ? (
-                    <div role="status" className="absolute inset-0 grid place-items-center text-sm text-white/70">
+                    <div role="status" className="absolute inset-0 grid place-items-center text-body text-white/70">
                       {t("media.processing")}
                     </div>
                   ) : (
@@ -1885,9 +1885,9 @@ export default function RoomRecordingsPage({
                 </div>
 
                 {infoOpen ? (
-                  <aside className="flex w-[344px] shrink-0 flex-col overflow-y-auto border-l border-white/10 bg-[#0b0d10]">
-                    <div className="sticky top-0 z-10 flex h-10 shrink-0 items-center justify-between border-b border-white/10 bg-[#0b0d10]/95 px-4 backdrop-blur">
-                      <h2 className="text-[11px] font-medium tracking-wide text-white/70">{t("media.details")}</h2>
+                  <aside className="flex w-[344px] shrink-0 flex-col overflow-y-auto border-l border-white/10 bg-player-chrome">
+                    <div className="sticky top-0 z-10 flex h-10 shrink-0 items-center justify-between border-b border-white/10 bg-player-chrome/95 px-4 backdrop-blur">
+                      <h2 className="text-caption font-medium tracking-wide text-white/70">{t("media.details")}</h2>
                       <button
                         type="button"
                         onClick={() => setInfoOpen(false)}
@@ -1900,7 +1900,7 @@ export default function RoomRecordingsPage({
                     </div>
 
                     <section className="border-b border-white/10 px-4 py-3.5">
-                      <h3 className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-white/35">
+                      <h3 className="text-micro font-semibold uppercase tracking-[0.14em] text-white/35">
                         {t("media.overview")}
                       </h3>
                       <dl className="mt-2.5 space-y-1.5">
@@ -1926,20 +1926,20 @@ export default function RoomRecordingsPage({
 
                     <section className="border-b border-white/10 px-4 py-3.5">
                       <div className="flex items-baseline justify-between gap-2">
-                        <h3 className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-white/35">
+                        <h3 className="text-micro font-semibold uppercase tracking-[0.14em] text-white/35">
                           {t("media.playbackSource")}
                         </h3>
-                        <span className="font-mono text-[10px] text-white/30">
+                        <span className="font-mono text-meta text-white/30">
                           {t(VARIANT_LABEL[playing.variant])}
                         </span>
                       </div>
-                      <div className="mt-2 grid grid-cols-3 gap-1 rounded-[10px] bg-white/[0.05] p-1">
+                      <div className="mt-2 grid grid-cols-3 gap-1 rounded-panel bg-white/[0.05] p-1">
                         <button
                           type="button"
                           disabled={playBusy !== null || playing.variant === "main"}
                           onClick={() => void switchVariant("main")}
                           className={cx(
-                            "focus-ring flex h-7 items-center justify-center rounded-[7px] text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                            "focus-ring flex h-7 items-center justify-center rounded-card text-caption transition-colors disabled:cursor-not-allowed disabled:opacity-40",
                             playing.variant === "main"
                               ? "bg-white/10 text-white"
                               : "text-white/55 hover:bg-white/[0.06] hover:text-white/85",
@@ -1952,7 +1952,7 @@ export default function RoomRecordingsPage({
                           disabled={playBusy !== null || playing.variant === "source" || !playing.item.hasSource}
                           onClick={() => void switchVariant("source")}
                           className={cx(
-                            "focus-ring flex h-7 items-center justify-center rounded-[7px] text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                            "focus-ring flex h-7 items-center justify-center rounded-card text-caption transition-colors disabled:cursor-not-allowed disabled:opacity-40",
                             playing.variant === "source"
                               ? "bg-white/10 text-white"
                               : "text-white/55 hover:bg-white/[0.06] hover:text-white/85",
@@ -1966,7 +1966,7 @@ export default function RoomRecordingsPage({
                           onClick={() => void switchVariant("burn")}
                           title={playing.item.hasBurn ? undefined : t("media.noBurnVariant")}
                           className={cx(
-                            "focus-ring flex h-7 items-center justify-center rounded-[7px] text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                            "focus-ring flex h-7 items-center justify-center rounded-card text-caption transition-colors disabled:cursor-not-allowed disabled:opacity-40",
                             playing.variant === "burn"
                               ? "bg-white/10 text-white"
                               : "text-white/55 hover:bg-white/[0.06] hover:text-white/85",
@@ -1976,7 +1976,7 @@ export default function RoomRecordingsPage({
                         </button>
                       </div>
                       <p
-                        className="mt-2 truncate font-mono text-[10px] leading-4 text-white/35"
+                        className="mt-2 truncate font-mono text-meta leading-4 text-white/35"
                         title={
                           playing.variant === "source"
                             ? playing.item.sourcePath ?? playing.item.path
@@ -1994,7 +1994,7 @@ export default function RoomRecordingsPage({
                         )}
                       </p>
                       {playing.item.burnState === "failed" || playing.item.burnState === "cancelled" ? (
-                        <p className="mt-1 text-[10px] leading-4 text-amber-200/80">
+                        <p className="mt-1 text-meta leading-4 text-player-warning/80">
                           {playing.item.burnState === "cancelled"
                             ? t("media.burnCancelled")
                             : t("media.burnFailed")}
@@ -2005,17 +2005,17 @@ export default function RoomRecordingsPage({
 
                     <section className="border-b border-white/10 px-4 py-3.5">
                       <div className="flex items-baseline justify-between gap-2">
-                        <h3 className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-white/35">
+                        <h3 className="text-micro font-semibold uppercase tracking-[0.14em] text-white/35">
                           {t("media.files")}
                         </h3>
-                        <span className="font-mono text-[10px] text-white/30">{detailFiles.length}</span>
+                        <span className="font-mono text-meta text-white/30">{detailFiles.length}</span>
                       </div>
                       <div className="mt-2 space-y-1">
                         {detailFiles.length > 0 ? (
                           detailFiles.map((file) => {
                             const active = file.state === "present" && file.exists;
                             return (
-                              <div key={file.path} className="flex min-w-0 items-center gap-2 text-[10.5px] leading-4">
+                              <div key={file.path} className="flex min-w-0 items-center gap-2 text-meta leading-4">
                                 <span className="w-9 shrink-0 text-white/35">
                                   {t(FILE_ROLE[file.role] ?? "media.derivedFile")}
                                 </span>
@@ -2033,7 +2033,7 @@ export default function RoomRecordingsPage({
                                     {file.state === "deleted" ? t("media.fileDeleted") : t("media.fileMissing")}
                                   </span>
                                 )}
-                                <span className="ml-auto shrink-0 font-mono text-[9.5px] tabular-nums text-white/30">
+                                <span className="ml-auto shrink-0 font-mono text-micro tabular-nums text-white/30">
                                   {file.format ? file.format.toUpperCase() + " · " : ""}
                                   {formatSize(file.size)}
                                 </span>
@@ -2041,7 +2041,7 @@ export default function RoomRecordingsPage({
                             );
                           })
                         ) : (
-                          <div className="flex min-w-0 items-center gap-2 text-[10.5px] leading-4">
+                          <div className="flex min-w-0 items-center gap-2 text-meta leading-4">
                             <span className="w-9 shrink-0 text-white/35">{t("media.mainFile")}</span>
                             <button
                               type="button"
@@ -2059,10 +2059,10 @@ export default function RoomRecordingsPage({
                     {playing.item.danmakuPath ? (
                       <section className="border-b border-white/10 px-4 py-3.5">
                         <div className="flex items-baseline justify-between gap-2">
-                          <h3 className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-white/35">
+                          <h3 className="text-micro font-semibold uppercase tracking-[0.14em] text-white/35">
                             {t("media.danmakuTrack")}
                           </h3>
-                          <span className="font-mono text-[10px] tabular-nums text-white/30">
+                          <span className="font-mono text-meta tabular-nums text-white/30">
                             {danmakuLoading
                               ? t("media.danmakuLoading")
                               : (playing.item.danmakuCount ?? 0) > 0
@@ -2078,15 +2078,15 @@ export default function RoomRecordingsPage({
                             void mediaRevealFile(playing.item.id, playing.item.danmakuPath!).catch(() => undefined)
                           }
                           title={playing.item.danmakuPath}
-                          className="focus-ring mt-1.5 flex w-full min-w-0 items-center gap-2 rounded-[6px] px-1 py-1 text-left transition-colors hover:bg-white/[0.06]"
+                          className="focus-ring mt-1.5 flex w-full min-w-0 items-center gap-2 rounded-ctl px-1 py-1 text-left transition-colors hover:bg-white/[0.06]"
                         >
                           <IconFolder />
-                          <span className="min-w-0 truncate font-mono text-[10px] text-white/55">
+                          <span className="min-w-0 truncate font-mono text-meta text-white/55">
                             {baseName(playing.item.danmakuPath)}
                           </span>
                         </button>
                         {burnedVariant ? (
-                          <p className="mt-2 text-[10px] leading-4 text-white/35">
+                          <p className="mt-2 text-meta leading-4 text-white/35">
                             {t("media.danmakuBurned")}
                           </p>
                         ) : null}
@@ -2094,7 +2094,7 @@ export default function RoomRecordingsPage({
                     ) : null}
 
                     <section className="px-4 py-3.5">
-                      <h3 className="text-[9.5px] font-semibold uppercase tracking-[0.14em] text-white/35">
+                      <h3 className="text-micro font-semibold uppercase tracking-[0.14em] text-white/35">
                         {t("media.processing")}
                       </h3>
                       <div className="mt-2 grid grid-cols-2 gap-1.5">
@@ -2145,7 +2145,7 @@ export default function RoomRecordingsPage({
                       </div>
 
                       {playingPostJob ? (
-                        <div className="mt-2 flex items-center gap-2 font-mono text-[10.5px] tabular-nums text-white/40">
+                        <div className="mt-2 flex items-center gap-2 font-mono text-meta tabular-nums text-white/40">
                           <span>
                             {playingPostJob.stage === "queued"
                               ? t("media.postQueued")
@@ -2179,7 +2179,7 @@ export default function RoomRecordingsPage({
                             void removeOne(playing.item);
                           }}
                           className={cx(
-                            "focus-ring flex h-8 w-full items-center justify-center rounded-[6px] border text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                            "focus-ring flex h-8 w-full items-center justify-center rounded-ctl border text-caption transition-colors disabled:cursor-not-allowed disabled:opacity-40",
                             confirmGroupDelete
                               ? "border-rec/50 bg-rec/15 text-rec"
                               : "border-white/10 text-white/55 hover:border-rec/30 hover:text-rec",
@@ -2189,7 +2189,7 @@ export default function RoomRecordingsPage({
                         </button>
                       </div>
 
-                      <p className="mt-3 text-[10px] leading-4 text-white/25">{t("media.hotkeysHint")}</p>
+                      <p className="mt-3 text-meta leading-4 text-white/25">{t("media.hotkeysHint")}</p>
                     </section>
                   </aside>
                 ) : null}

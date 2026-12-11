@@ -44,16 +44,16 @@ export default function CloseDialog({
         description={ready ? t("close.readyBody") : t("close.body", { n: tasks.length })}
       >
         {ready ? null : (
-          <ul className="max-h-[220px] divide-y divide-line overflow-auto rounded-[8px] border border-line">
+          <ul className="max-h-[220px] divide-y divide-line overflow-auto rounded-card border border-line">
             {tasks.map((task) => (
               <li key={task.id} className="flex items-center gap-3 px-3 py-2.5">
-                <span className="shrink-0 rounded-[4px] bg-raised px-1.5 py-0.5 text-[10px] text-muted">
+                <span className="shrink-0 rounded-badge bg-raised px-1.5 py-0.5 text-meta text-muted">
                   {t(KIND_KEY[task.kind] ?? "close.kindTask")}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12px] text-ink">{task.title}</span>
+                  <span className="block truncate text-body text-ink">{task.title}</span>
                   {task.detail ? (
-                    <span className="mt-0.5 block truncate text-[10.5px] text-faint">{qualityText(task.detail)}</span>
+                    <span className="mt-0.5 block truncate text-meta text-faint">{qualityText(task.detail)}</span>
                   ) : null}
                 </span>
               </li>
@@ -62,10 +62,10 @@ export default function CloseDialog({
         )}
 
         {ready ? null : (
-          <label className="mt-4 flex items-center justify-between gap-3 rounded-[8px] border border-line px-3 py-2.5">
+          <label className="mt-4 flex items-center justify-between gap-3 rounded-card border border-line px-3 py-2.5">
             <span className="min-w-0">
-              <span className="block text-[12px] text-ink">{t("close.autoQuit")}</span>
-              <span className="mt-0.5 block text-[10.5px] leading-4 text-faint">{t("close.autoQuitHint")}</span>
+              <span className="block text-body text-ink">{t("close.autoQuit")}</span>
+              <span className="mt-0.5 block text-meta leading-4 text-faint">{t("close.autoQuitHint")}</span>
             </span>
             <Switch
               checked={armed}

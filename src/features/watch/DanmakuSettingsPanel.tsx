@@ -115,9 +115,9 @@ export default function DanmakuSettingsPanel({
   const reset = scope === "global" ? prefs.resetGlobal : prefs.resetOverride;
 
   const saveError = scope === "global" && prefs.saveError ? (
-    <div role="alert" className="flex items-center gap-2 px-3 py-2 text-xs text-rec">
+    <div role="alert" className="flex items-center gap-2 px-3 py-2 text-body text-rec">
       <span>{t("settings.saveFailed")} · {prefs.saveError}</span>
-      <button type="button" className="underline" onClick={() => prefs.retrySave()}>
+      <button type="button" className="focus-ring underline" onClick={() => prefs.retrySave()}>
         {t("media.retry")}
       </button>
     </div>

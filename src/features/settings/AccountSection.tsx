@@ -30,6 +30,7 @@ import {
 import { formatCountdown, useSecondsLeft } from "../../lib/countdown";
 import { Button, Segmented, StatusBadge, cx } from "../../components/ui/Controls";
 import { SearchField } from "../../components/arc/search-field/search-field";
+import InlineEmpty from "../../components/ui/InlineEmpty";
 import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
 import {
   PlatformBadge,
@@ -647,8 +648,8 @@ export default function AccountSection() {
   return (
     <div id="set-account" className="space-y-4">
       {/* 1. 顶部状态总览 + 一键检查 */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-line bg-surface px-4 py-3 shadow-[var(--shadow-card)]">
-        <div className="flex flex-wrap items-center gap-3 text-[12px] text-ink-soft">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-line bg-surface px-4 py-3 shadow-[var(--shadow-card)]">
+        <div className="flex flex-wrap items-center gap-3 text-body text-ink-soft">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-[7px] w-[7px] rounded-full bg-ok" />
             <span>
@@ -732,21 +733,21 @@ export default function AccountSection() {
           {[0, 1].map((idx) => (
             <div
               key={idx}
-              className="h-[168px] animate-pulse rounded-[12px] border border-line bg-surface/70"
+              className="h-[168px] animate-pulse rounded-panel border border-line bg-surface/70"
             />
           ))}
         </div>
       ) : visibleSpecs.length === 0 ? (
-        <div className="rounded-[12px] border border-dashed border-line-strong bg-surface px-5 py-7 text-center text-[12px] text-faint">
-          {t("account.emptySearch")}
+        <div className="rounded-panel border border-dashed border-line-strong bg-surface">
+          <InlineEmpty icon="search" title={t("account.emptySearch")} />
         </div>
       ) : (
         <section className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-            <h3 className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">
+            <h3 className="text-meta font-semibold uppercase tracking-[0.08em] text-faint">
               {t("account.sectionAccounts", { count: visibleSpecs.length })}
             </h3>
-            <span className="text-[11px] text-faint">{t("account.singleAccountHint")}</span>
+            <span className="text-caption text-faint">{t("account.singleAccountHint")}</span>
           </div>
 
           <div className="grid grid-cols-1 items-stretch gap-2.5 sm:grid-cols-2">
@@ -760,23 +761,23 @@ export default function AccountSection() {
                   <article
                     key={spec.id}
                     style={platformBrandStyle(spec.id)}
-                    className="platform-tile flex h-full flex-col rounded-[12px] border border-line bg-surface p-3.5 shadow-[var(--shadow-card)] transition-all hover:-translate-y-px hover:border-line-strong"
+                    className="platform-tile flex h-full flex-col rounded-panel border border-line bg-surface p-3.5 shadow-[var(--shadow-card)] transition-all hover:-translate-y-px hover:border-line-strong"
                   >
                     <div className="flex items-center gap-2.5">
                       <PlatformBadge platform={spec.id} size="sm" />
                       <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                        <span className="shrink-0 text-[13px] font-semibold text-ink">{name}</span>
-                        <span className="shrink-0 rounded-[4px] border border-line bg-raised px-1.5 py-px text-[9.5px] font-semibold text-muted">
+                        <span className="shrink-0 text-strong font-semibold text-ink">{name}</span>
+                        <span className="shrink-0 rounded-badge border border-line bg-raised px-1.5 py-px text-micro font-semibold text-muted">
                           {spec.supportsQr ? t("account.methodQr") : t("account.methodCookie")}
                         </span>
                       </div>
-                      <span className="shrink-0 rounded-full border border-line px-2 py-0.5 text-[10px] font-semibold leading-4 text-muted">
+                      <span className="shrink-0 rounded-full border border-line px-2 py-0.5 text-meta font-semibold leading-4 text-muted">
                         {t("account.notConnected")}
                       </span>
                     </div>
 
                     <p
-                      className="mt-2.5 flex min-w-0 items-start gap-1.5 text-[11px] leading-4 text-faint"
+                      className="mt-2.5 flex min-w-0 items-start gap-1.5 text-caption leading-4 text-faint"
                       title={hint}
                     >
                       <span className="mt-[6px] h-[5px] w-[5px] shrink-0 rounded-full bg-faint/60" />
@@ -785,7 +786,7 @@ export default function AccountSection() {
 
                     <div className="mt-auto">
                       <div className="mt-3 flex items-center justify-between gap-2 border-t border-line/70 pt-2.5">
-                        <span className="truncate text-[10.5px] text-faint">
+                        <span className="truncate text-meta text-faint">
                           {spec.supportsQr
                             ? t("account.catalogFooterQr")
                             : t("account.catalogFooterCookie")}
@@ -839,7 +840,7 @@ export default function AccountSection() {
                   key={spec.id}
                   style={platformBrandStyle(spec.id)}
                   className={cx(
-                    "platform-tile flex h-full flex-col rounded-[12px] border p-3.5 shadow-[var(--shadow-card)] transition-all hover:-translate-y-px",
+                    "platform-tile flex h-full flex-col rounded-panel border p-3.5 shadow-[var(--shadow-card)] transition-all hover:-translate-y-px",
                     expired
                       ? "border-warn/40 bg-warn/[0.035]"
                       : "border-line bg-surface hover:border-line-strong",
@@ -848,11 +849,11 @@ export default function AccountSection() {
                   <div className="flex items-center gap-2.5">
                     <PlatformBadge platform={spec.id} size="sm" />
                     <div className="flex min-w-0 flex-1 items-center gap-x-1.5">
-                      <span className="shrink-0 text-[13px] font-semibold text-ink">{name}</span>
+                      <span className="shrink-0 text-strong font-semibold text-ink">{name}</span>
                       <span className="text-line-strong" aria-hidden>
                         ·
                       </span>
-                      <span className="truncate text-[12.5px] font-medium text-ink-soft">
+                      <span className="truncate text-body font-medium text-ink-soft">
                         {item.accountName || t("account.connected")}
                       </span>
                     </div>
@@ -864,7 +865,7 @@ export default function AccountSection() {
                   <div className="mt-2.5 min-w-0">
                     <p
                       className={cx(
-                        "flex items-center gap-1.5 text-[11px] leading-4",
+                        "flex items-center gap-1.5 text-caption leading-4",
                         metaWarn ? "text-warn" : "text-faint",
                       )}
                       title={autoRefreshDesc}
@@ -880,13 +881,13 @@ export default function AccountSection() {
 
                     {hasRefreshWarn ? (
                       <p
-                        className="mt-0.5 truncate pl-[11px] text-[10.5px] leading-4 text-warn"
+                        className="mt-0.5 truncate pl-[11px] text-meta leading-4 text-warn"
                         title={item.refreshStatus.message ?? undefined}
                       >
                         {item.refreshStatus.message}
                       </p>
                     ) : showLastRotated ? (
-                      <p className="mt-0.5 truncate pl-[11px] text-[10px] leading-4 text-faint">
+                      <p className="mt-0.5 truncate pl-[11px] text-meta leading-4 text-faint">
                         {t("account.refreshLastRotated", {
                           time: refreshTime(item.refreshStatus.lastRefreshedAt),
                         })}
@@ -896,7 +897,7 @@ export default function AccountSection() {
 
                   <div className="mt-auto">
                     <div className="mt-3 flex items-center justify-between gap-2 border-t border-line/70 pt-2.5">
-                      <span className="truncate font-mono text-[10.5px] tabular-nums text-faint">
+                      <span className="truncate font-mono text-meta tabular-nums text-faint">
                         {t("account.cookieCount", { n: item.cookieNames.length })}
                       </span>
                       <div className="flex shrink-0 items-center gap-1">
@@ -979,11 +980,11 @@ export default function AccountSection() {
           >
             <div className="space-y-4">
               {/* 平台标识条 */}
-              <div className="flex items-center gap-2.5 rounded-[10px] border border-line bg-canvas px-3 py-2">
+              <div className="flex items-center gap-2.5 rounded-panel border border-line bg-canvas px-3 py-2">
                 <PlatformBadge platform={modalPlatform} size="sm" />
                 <div className="min-w-0 flex-1">
-                  <div className="text-[12.5px] font-semibold text-ink">{modalPlatformName}</div>
-                  <div className="truncate text-[11px] text-faint">
+                  <div className="text-body font-semibold text-ink">{modalPlatformName}</div>
+                  <div className="truncate text-caption text-faint">
                     {modalCred?.accountName
                       ? t("account.modalCurrentUser", { name: modalCred.accountName })
                       : t("account.cookieHint")}
@@ -1016,7 +1017,7 @@ export default function AccountSection() {
               {/* 扫码面板 */}
               {authTab === "qr" && modalSpec.supportsQr ? (
                 <div className="flex flex-col items-center gap-3 py-1 text-center">
-                  <div className="flex h-[168px] w-[168px] items-center justify-center overflow-hidden rounded-[14px] border border-line bg-white p-2.5 shadow-[0_4px_18px_-10px_rgba(0,0,0,0.25)]">
+                  <div className="flex h-[168px] w-[168px] items-center justify-center overflow-hidden rounded-hero border border-line bg-white p-2.5 shadow-[0_4px_18px_-10px_rgba(0,0,0,0.25)]">
                     {qr && qr.platform === modalPlatform ? (
                       <div
                         className={cx(
@@ -1038,7 +1039,7 @@ export default function AccountSection() {
                   <div className="space-y-1.5">
                     <p
                       className={cx(
-                        "text-[12.5px] font-medium",
+                        "text-body font-medium",
                         qrState === "scanned"
                           ? "text-accent-text"
                           : qrStartError || qrState === "expired" || qrState === "error" || qr?.error
@@ -1056,7 +1057,7 @@ export default function AccountSection() {
                     {counting && secondsLeft !== null ? (
                       <span
                         className={cx(
-                          "inline-block rounded-full bg-raised px-2.5 py-0.5 font-mono text-[10.5px] tabular-nums",
+                          "inline-block rounded-full bg-raised px-2.5 py-0.5 font-mono text-meta tabular-nums",
                           secondsLeft <= 30 ? "text-warn" : "text-muted",
                         )}
                       >
@@ -1064,7 +1065,7 @@ export default function AccountSection() {
                       </span>
                     ) : null}
 
-                    <p className="mx-auto max-w-[310px] text-[11px] leading-relaxed text-faint">
+                    <p className="mx-auto max-w-[310px] text-caption leading-relaxed text-faint">
                       {t(modalSpec.qrHintKey ?? "account.qrHint")}
                     </p>
                   </div>
@@ -1094,10 +1095,10 @@ export default function AccountSection() {
                     placeholder={t("account.cookiePlaceholder")}
                     spellCheck={false}
                     rows={4}
-                    className="focus-ring w-full resize-none rounded-ctl border border-line bg-canvas px-3 py-2.5 font-mono text-[11px] leading-relaxed text-ink transition-colors placeholder:text-faint"
+                    className="focus-ring w-full resize-none rounded-ctl border border-line bg-canvas px-3 py-2.5 font-mono text-caption leading-relaxed text-ink transition-colors placeholder:text-faint"
                   />
                   <div className="flex items-center justify-between gap-3">
-                    <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-faint">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 text-caption text-faint">
                       <Lock className="h-3 w-3 shrink-0" />
                       <span className="truncate">{t("account.cookieHint")}</span>
                     </span>

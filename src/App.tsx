@@ -441,7 +441,7 @@ export default function App() {
               onPointerEnter={item.key === "watch" ? preloadWatchPage : undefined}
               onFocus={item.key === "watch" ? preloadWatchPage : undefined}
               className={cx(
-                "focus-ring relative px-3 text-[12px] font-medium transition-colors",
+                "focus-ring relative px-3 text-body font-medium transition-colors",
                 tab === item.key ? "text-ink" : "text-muted hover:text-ink-soft",
               )}
             >
@@ -449,7 +449,7 @@ export default function App() {
               {tab === item.key ? (
                 <motion.span
                   layoutId="tab-underline"
-                  className="absolute inset-x-2 bottom-0 h-[2px] rounded-t-[2px] bg-accent"
+                  className="absolute inset-x-2 bottom-0 h-[2px] rounded-t-badge bg-accent"
                   transition={reduceMotion ? { duration: 0 } : { type: "spring", stiffness: 420, damping: 36 }}
                 />
               ) : null}
@@ -459,7 +459,7 @@ export default function App() {
 
         <div className="ml-auto flex items-center gap-1">
           {!isTauri() && (
-            <span className="rounded-full bg-warn/12 px-2 py-1 text-[10.5px] text-warn">preview</span>
+            <span className="rounded-full bg-warn/12 px-2 py-1 text-meta text-warn">preview</span>
           )}
           <Button
             size="sm"

@@ -67,7 +67,7 @@ export function PlatformBadge({
   className?: string;
 }) {
   const visual = getPlatformVisual(platform);
-  const sizeClass = size === "sm" ? "h-9 w-9 rounded-[9px]" : "h-10 w-10 rounded-[10px]";
+  const sizeClass = size === "sm" ? "h-9 w-9 rounded-card" : "h-10 w-10 rounded-panel";
 
   if (visual.iconSrc) {
     return (

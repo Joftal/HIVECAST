@@ -66,7 +66,7 @@ function FollowAvatar({ user }: { user: FollowingUser }) {
   const initial = (user.uname || "?").slice(0, 1).toUpperCase();
   if (!user.avatarUrl || failed) {
     return (
-      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line bg-raised text-[11px] font-medium text-muted">
+      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line bg-raised text-caption font-medium text-muted">
         {initial}
       </span>
     );
@@ -604,7 +604,7 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
               value={source}
               onChange={(next) => setSource(next)}
             />
-            <span className="min-w-0 truncate text-[11.5px] text-faint">
+            <span className="min-w-0 truncate text-caption text-faint">
               {source === "douyin"
                 ? t("monitor.importFollow.platformHintDouyin")
                 : source === "douyu"
@@ -615,9 +615,9 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
             </span>
           </div>
 
-          <div className="flex items-start gap-3 rounded-[8px] border border-line bg-raised/40 px-3 py-2.5">
+          <div className="flex items-start gap-3 rounded-card border border-line bg-raised/40 px-3 py-2.5">
             <div className="min-w-0 flex-1">
-              <div className="text-[12.5px] text-ink">{statusHint}</div>
+              <div className="text-body text-ink">{statusHint}</div>
               <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-line">
                 <div
                   className="h-full rounded-full bg-accent transition-[width] duration-300"
@@ -686,7 +686,7 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
             {FILTERS.map((key) => (
               <PageChip key={key} active={filter === key} onClick={() => setFilter(key)}>
                 {filterLabel[key]}
-                <span className="tnum ml-1.5 text-[11.5px] opacity-60">{counts[key]}</span>
+                <span className="tnum ml-1.5 text-caption opacity-60">{counts[key]}</span>
               </PageChip>
             ))}
             <input
@@ -694,7 +694,7 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
               onChange={(event) => setQuery(event.target.value)}
               placeholder={t("monitor.importFollow.search")}
               spellCheck={false}
-              className="focus-ring ml-auto h-8 w-[170px] rounded-ctl border border-line bg-surface px-2.5 text-[12px] text-ink placeholder:text-faint"
+              className="focus-ring ml-auto h-8 w-[170px] rounded-ctl border border-line bg-surface px-2.5 text-body text-ink placeholder:text-faint"
             />
           </div>
 
@@ -709,18 +709,18 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
               type="button"
               onClick={toggleVisible}
               disabled={visibleSelectable.length === 0}
-              className="focus-ring rounded-ctl px-1 text-[12px] text-muted hover:text-ink disabled:opacity-50"
+              className="focus-ring rounded-ctl px-1 text-body text-muted hover:text-ink disabled:opacity-50"
             >
               {t("monitor.importFollow.selectAll")}
             </button>
-            <span className="tnum text-[11.5px] text-faint">
+            <span className="tnum text-caption text-faint">
               {t("monitor.importFollow.selected", { n: selected.size })}
             </span>
             {selected.size > 0 ? (
               <button
                 type="button"
                 onClick={() => setSelected(new Set())}
-                className="focus-ring rounded-ctl px-1 text-[11.5px] text-faint hover:text-ink"
+                className="focus-ring rounded-ctl px-1 text-caption text-faint hover:text-ink"
               >
                 {t("monitor.importFollow.clear")}
               </button>
@@ -729,14 +729,14 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
 
           <div className="min-h-0 flex-1 overflow-auto py-1">
             {phase === "follows" || phase === "status" ? (
-              <div className="grid h-[190px] place-items-center text-[12px] text-faint">
+              <div className="grid h-[190px] place-items-center text-body text-faint">
                 <span className="flex items-center gap-2">
                   <span className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-line-strong border-t-accent" />
                   {statusHint}
                 </span>
               </div>
             ) : filtered.length === 0 ? (
-              <div className="grid h-[190px] place-items-center text-[12px] text-faint">
+              <div className="grid h-[190px] place-items-center text-body text-faint">
                 {users.length === 0
                   ? t("monitor.importFollow.emptyFollows")
                   : t("monitor.importFollow.emptyFilter")}
@@ -754,7 +754,7 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
                   <div
                     key={user.uid}
                     className={cx(
-                      "flex min-w-0 items-center gap-3 rounded-[8px] px-2 py-2 transition-colors",
+                      "flex min-w-0 items-center gap-3 rounded-card px-2 py-2 transition-colors",
                       selectable ? "hover:bg-raised/60" : "opacity-60",
                     )}
                   >
@@ -767,7 +767,7 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
                     <FollowAvatar user={user} />
                     <div className="min-w-0 flex-1 overflow-hidden">
                       <div className="flex min-w-0 items-center gap-2">
-                        <span className="min-w-0 truncate text-[12.5px] font-medium text-ink" title={user.uname}>
+                        <span className="min-w-0 truncate text-body font-medium text-ink" title={user.uname}>
                           {user.uname}
                         </span>
                         {status?.isLive ? (
@@ -784,7 +784,7 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
                           <Chip tone="accent">{t("monitor.importFollow.batchJoinChip")}</Chip>
                         ) : null}
                       </div>
-                      <div className="mt-0.5 truncate text-[11.5px] text-faint" title={status?.title}>
+                      <div className="mt-0.5 truncate text-caption text-faint" title={status?.title}>
                         {pooled
                           ? t("monitor.importFollow.poolHint")
                           : status?.roomId
@@ -794,11 +794,11 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
                     </div>
                     <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
                       {status?.areaName ? (
-                        <span className="hidden max-w-[84px] truncate text-[11px] text-faint sm:block">
+                        <span className="hidden max-w-[84px] truncate text-caption text-faint sm:block">
                           {status.areaName}
                         </span>
                       ) : null}
-                      <span className="tnum min-w-[52px] whitespace-nowrap text-right text-[11px] text-faint">
+                      <span className="tnum min-w-[52px] whitespace-nowrap text-right text-caption text-faint">
                         {pooled
                           ? t("monitor.importFollow.offline")
                           : status?.isLive && (status.online ?? 0) > 0
@@ -815,10 +815,10 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
           </div>
 
           <div className="mt-1 grid grid-cols-2 gap-2 border-t border-line pt-3">
-            <div className="flex items-center gap-2 rounded-[8px] border border-line px-2.5 py-2">
+            <div className="flex items-center gap-2 rounded-card border border-line px-2.5 py-2">
               <div className="min-w-0 flex-1">
-                <div className="text-[12px] text-ink">{t("monitor.importFollow.monitor")}</div>
-                <div className="mt-0.5 text-[10.5px] text-faint">{t("monitor.importFollow.monitorHint")}</div>
+                <div className="text-body text-ink">{t("monitor.importFollow.monitor")}</div>
+                <div className="mt-0.5 text-meta text-faint">{t("monitor.importFollow.monitorHint")}</div>
               </div>
               <Switch
                 checked={monitor}
@@ -829,10 +829,10 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
                 label={t("monitor.importFollow.monitor")}
               />
             </div>
-            <div className="flex items-center gap-2 rounded-[8px] border border-line px-2.5 py-2">
+            <div className="flex items-center gap-2 rounded-card border border-line px-2.5 py-2">
               <div className="min-w-0 flex-1">
-                <div className="text-[12px] text-ink">{t("monitor.importFollow.autoRecord")}</div>
-                <div className="mt-0.5 text-[10.5px] text-faint">
+                <div className="text-body text-ink">{t("monitor.importFollow.autoRecord")}</div>
+                <div className="mt-0.5 text-meta text-faint">
                   {monitor
                     ? t("monitor.importFollow.autoRecordHint")
                     : t("monitor.importFollow.autoRecordDisabled")}

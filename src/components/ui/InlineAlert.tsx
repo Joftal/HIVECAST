@@ -34,7 +34,7 @@ export default function InlineAlert({
     <div
       role={role ?? (tone === "warning" || tone === "error" ? "alert" : "status")}
       className={cx(
-        "flex items-start gap-2 rounded-[8px] border px-3 py-2 text-[12px] leading-5",
+        "flex items-start gap-2 rounded-card border px-3 py-2 text-body leading-5",
         meta.box,
         className,
       )}

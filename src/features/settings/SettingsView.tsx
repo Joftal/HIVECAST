@@ -236,7 +236,7 @@ const SEARCH_INDEX: SearchEntry[] = [
 ];
 
 const FIELD = cx(fieldClass("md"), "w-full");
-const GROUP = "text-[10px] font-semibold uppercase tracking-[0.12em] text-faint";
+const GROUP = "text-meta font-semibold uppercase tracking-[0.12em] text-faint";
 
 function SelectField({
   value,
@@ -304,7 +304,7 @@ function Row({
       )}
     >
       <div className="flex min-w-0 items-center gap-1.5">
-        <div className="text-[12.5px] font-medium text-ink">{title}</div>
+        <div className="text-body font-medium text-ink">{title}</div>
         {tip ? <InfoTip content={tip} field={title} /> : null}
       </div>
       <div className="flex shrink-0 items-center gap-2">{children}</div>
@@ -316,7 +316,7 @@ function StatusStrip({ children, className }: { children: ReactNode; className?:
   return (
     <div
       className={cx(
-        "space-y-1 bg-canvas/70 px-5 py-2.5 text-[11px] leading-[17px] text-muted",
+        "space-y-1 bg-canvas/70 px-5 py-2.5 text-caption leading-[17px] text-muted",
         className,
       )}
     >
@@ -333,12 +333,12 @@ function Section({ id, focus, title, tip, children }: {
   children: ReactNode;
 }) {
   return (
-    <section id={id} className={cx("space-y-2.5 rounded-[10px]", focus && "ring-2 ring-accent")}>
+    <section id={id} className={cx("space-y-2.5 rounded-panel", focus && "ring-2 ring-accent")}>
       <div className="flex items-center gap-1.5 px-0.5">
-        <h3 className="text-[12.5px] font-semibold tracking-[-0.005em] text-ink">{title}</h3>
+        <h3 className="text-body font-semibold tracking-[-0.005em] text-ink">{title}</h3>
         {tip ? <InfoTip content={tip} field={title} /> : null}
       </div>
-      <div className="overflow-hidden rounded-[10px] border border-line bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.04)]">
+      <div className="overflow-hidden rounded-panel border border-line bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.04)]">
         <div className="divide-y divide-line">{children}</div>
       </div>
     </section>
@@ -725,8 +725,8 @@ export default function SettingsView({
       if (loadFailed) {
         return (
           <div className="flex flex-col items-center gap-3 rounded-panel border border-line bg-surface px-6 py-12 text-center">
-            <p className="text-[13px] font-medium text-ink">{t("settings.loadFailedTitle")}</p>
-            <p className="text-[11.5px] text-faint">{t("settings.loadFailedBody")}</p>
+            <p className="text-strong font-medium text-ink">{t("settings.loadFailedTitle")}</p>
+            <p className="text-caption text-faint">{t("settings.loadFailedBody")}</p>
             <Button size="sm" variant="secondary" onClick={() => void load()}>
               {t("common.retry")}
             </Button>
@@ -759,8 +759,8 @@ export default function SettingsView({
                 <path d="M10.2 10.2 13.6 13.6" strokeLinecap="round" />
               </svg>
             </span>
-            <p className="text-[12.5px] font-medium text-ink">{t("settings.searchEmpty")}</p>
-            <p className="text-[11px] text-faint">{t("settings.searchEmptyHint")}</p>
+            <p className="text-body font-medium text-ink">{t("settings.searchEmpty")}</p>
+            <p className="text-caption text-faint">{t("settings.searchEmptyHint")}</p>
           </div>
         );
       }
@@ -772,13 +772,13 @@ export default function SettingsView({
             return (
               <section key={one.key} className="space-y-2.5">
                 <div className="flex items-center gap-2 px-0.5">
-                  <PageIcon page={one.key} size={11} className="h-5 w-5 rounded-[5px]" />
-                  <h2 className="text-[12px] font-semibold text-ink">{t(one.titleKey)}</h2>
-                  <span className="rounded-full bg-raised px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums text-faint">
+                  <PageIcon page={one.key} size={11} className="h-5 w-5 rounded-badge" />
+                  <h2 className="text-body font-semibold text-ink">{t(one.titleKey)}</h2>
+                  <span className="rounded-full bg-raised px-1.5 py-0.5 font-mono text-micro tabular-nums text-faint">
                     {hits.length}
                   </span>
                 </div>
-                <div className="divide-y divide-line overflow-hidden rounded-[10px] border border-line bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.04)]">
+                <div className="divide-y divide-line overflow-hidden rounded-panel border border-line bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.04)]">
                   {hits.map((entry) => (
                     <button
                       key={entry.id}
@@ -791,12 +791,12 @@ export default function SettingsView({
                       className="focus-ring group flex w-full items-center gap-3 px-5 py-3.5 text-left transition-colors hover:bg-raised/45"
                     >
                       <span className="min-w-0 flex-1">
-                        <span className="block text-[12.5px] font-medium text-ink">{t(entry.titleKey)}</span>
+                        <span className="block text-body font-medium text-ink">{t(entry.titleKey)}</span>
                         {entry.descKey ? (
-                          <span className="mt-0.5 block truncate text-[11.5px] text-faint">{t(entry.descKey)}</span>
+                          <span className="mt-0.5 block truncate text-caption text-faint">{t(entry.descKey)}</span>
                         ) : null}
                       </span>
-                      <span className="shrink-0 rounded-full border border-line px-2 py-0.5 text-[10px] text-faint">
+                      <span className="shrink-0 rounded-full border border-line px-2 py-0.5 text-meta text-faint">
                         {t(one.labelKey)}
                       </span>
                       <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden className="shrink-0 text-faint transition-transform group-hover:translate-x-0.5">
@@ -908,7 +908,7 @@ export default function SettingsView({
               <div className="w-full">
                 <DanmakuSettingsPanel scope="global" embedded />
               </div>
-              <p className="mt-3 text-center text-[11px] leading-5 text-faint">
+              <p className="mt-3 text-center text-caption leading-5 text-faint">
                 {t("settings.danmakuLookHint")} · {t("settings.danmakuImmediateSave")}
               </p>
             </div>
@@ -1015,7 +1015,7 @@ export default function SettingsView({
                     className={FIELD + " font-mono tabular-nums"}
                   />
                 </div>
-                <span className="whitespace-nowrap text-[11px] text-muted">
+                <span className="whitespace-nowrap text-caption text-muted">
                   {t("settings.unitSeconds")}
                 </span>
               </div>
@@ -1099,7 +1099,7 @@ export default function SettingsView({
                     className={FIELD + " font-mono tabular-nums"}
                   />
                 </div>
-                <span className="whitespace-nowrap text-[11px] text-muted">
+                <span className="whitespace-nowrap text-caption text-muted">
                   {t("settings.unitSeconds")}
                 </span>
               </div>
@@ -1135,7 +1135,7 @@ export default function SettingsView({
                     className={FIELD + " font-mono tabular-nums disabled:cursor-not-allowed disabled:opacity-50"}
                   />
                 </div>
-                <span className="whitespace-nowrap text-[11px] text-muted">
+                <span className="whitespace-nowrap text-caption text-muted">
                   {t("settings.unitSeconds")}
                 </span>
               </div>
@@ -1151,7 +1151,7 @@ export default function SettingsView({
               )}
             >
               <div className="flex items-center gap-1.5">
-                <div className="text-[12.5px] font-medium text-ink">{t("settings.postMode")}</div>
+                <div className="text-body font-medium text-ink">{t("settings.postMode")}</div>
                 <InfoTip content={t("settings.postModeHint")} field={t("settings.postMode")} />
               </div>
               <div role="radiogroup" aria-label={t("settings.postMode")} className="mt-3 grid gap-2 sm:grid-cols-3">
@@ -1170,17 +1170,17 @@ export default function SettingsView({
                         })
                       }
                       className={cx(
-                        "focus-ring rounded-[9px] border px-3 py-2.5 text-left transition-colors",
+                        "focus-ring rounded-card border px-3 py-2.5 text-left transition-colors",
                         active
                           ? "border-accent bg-accent-soft text-ink shadow-[0_0_0_1px_var(--accent)]"
                           : "border-line bg-surface text-ink-soft hover:border-line-strong hover:bg-raised/50",
                       )}
                     >
-                      <span className="flex items-center gap-2 text-[12px] font-medium">
+                      <span className="flex items-center gap-2 text-body font-medium">
                         <span
                           aria-hidden
                           className={cx(
-                            "flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-[4px] border",
+                            "flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-badge border",
                             active ? "border-accent bg-accent text-accent-ink" : "border-line-strong bg-surface",
                           )}
                         >
@@ -1192,7 +1192,7 @@ export default function SettingsView({
                         </span>
                         {t(mode.labelKey)}
                       </span>
-                      <span className="mt-1.5 block pl-[21px] text-[10.5px] leading-[15px] text-faint">
+                      <span className="mt-1.5 block pl-[21px] text-meta leading-[15px] text-faint">
                         {t(mode.descKey)}
                       </span>
                     </button>
@@ -1241,7 +1241,7 @@ export default function SettingsView({
                 disabled={settings.postMode !== "custom"}
                 placeholder="-i {input} -c copy {output}"
                 spellCheck={false}
-                className={FIELD + " w-[420px] font-mono text-[11px] disabled:cursor-not-allowed disabled:opacity-50"}
+                className={FIELD + " w-[420px] font-mono text-caption disabled:cursor-not-allowed disabled:opacity-50"}
               />
             </Row>
             <Row
@@ -1256,7 +1256,7 @@ export default function SettingsView({
                 disabled={settings.postMode !== "custom"}
                 placeholder="mp4"
                 spellCheck={false}
-                className={FIELD + " w-[88px] font-mono text-[11px] disabled:cursor-not-allowed disabled:opacity-50"}
+                className={FIELD + " w-[88px] font-mono text-caption disabled:cursor-not-allowed disabled:opacity-50"}
               />
             </Row>
             <Row
@@ -1280,7 +1280,7 @@ export default function SettingsView({
                     className={FIELD + " font-mono tabular-nums disabled:cursor-not-allowed disabled:opacity-50"}
                   />
                 </div>
-                <span className="whitespace-nowrap text-[11px] text-muted">
+                <span className="whitespace-nowrap text-caption text-muted">
                   {t("settings.unitSeconds")}
                 </span>
               </div>
@@ -1319,7 +1319,7 @@ export default function SettingsView({
                     className={FIELD + " font-mono tabular-nums"}
                   />
                 </div>
-                <span className="whitespace-nowrap text-[11px] text-muted">
+                <span className="whitespace-nowrap text-caption text-muted">
                   {BURN_CRF_MIN}–{BURN_CRF_MAX}
                 </span>
               </div>
@@ -1392,7 +1392,7 @@ export default function SettingsView({
       const filenameTip = (
         <div className="space-y-1.5">
           <p>{t("settings.filenameTemplateHint")}</p>
-          <p className="font-mono text-[10.5px] leading-4 opacity-85">{t("settings.filenameVars")}</p>
+          <p className="font-mono text-meta leading-4 opacity-85">{t("settings.filenameVars")}</p>
         </div>
       );
 
@@ -1409,7 +1409,7 @@ export default function SettingsView({
                 <input
                   value={settings.mediaRoot}
                   onChange={(event) => patch({ mediaRoot: event.target.value })}
-                  className={FIELD + " font-mono text-[11px]"}
+                  className={FIELD + " font-mono text-caption"}
                   spellCheck={false}
                 />
                 <Button size="sm" variant="secondary" disabled={pickerBusy} onClick={() => void chooseFolder("mediaRoot")}>
@@ -1425,7 +1425,7 @@ export default function SettingsView({
               tip={t("settings.retentionHint")}
             >
               <div className="flex items-center gap-3">
-                <label className="flex items-center gap-2 whitespace-nowrap text-[11px] text-muted">
+                <label className="flex items-center gap-2 whitespace-nowrap text-caption text-muted">
                   {t("settings.retentionDays")}
                   <div className="w-[72px]">
                     <input
@@ -1439,7 +1439,7 @@ export default function SettingsView({
                   </div>
                   <span>{t("settings.unitDays")}</span>
                 </label>
-                <label className="flex items-center gap-2 whitespace-nowrap text-[11px] text-muted">
+                <label className="flex items-center gap-2 whitespace-nowrap text-caption text-muted">
                   {t("settings.retentionGb")}
                   <div className="w-[72px]">
                     <input
@@ -1490,7 +1490,7 @@ export default function SettingsView({
                 <input
                   value={settings.mediaFilenameTemplate}
                   onChange={(event) => patch({ mediaFilenameTemplate: event.target.value })}
-                  className={FIELD + " font-mono text-[11px]"}
+                  className={FIELD + " font-mono text-caption"}
                   spellCheck={false}
                 />
               </div>
@@ -1499,8 +1499,8 @@ export default function SettingsView({
               preview.valid ? (
                 <StatusStrip>
                   <p className="flex items-baseline gap-2 break-all">
-                    <span className="shrink-0 text-[10.5px] text-faint">{t("settings.filenamePreviewLabel")}</span>
-                    <span className="font-mono text-[10.5px] text-muted">{preview.path}</span>
+                    <span className="shrink-0 text-meta text-faint">{t("settings.filenamePreviewLabel")}</span>
+                    <span className="font-mono text-meta text-muted">{preview.path}</span>
                   </p>
                 </StatusStrip>
               ) : (
@@ -1547,7 +1547,7 @@ export default function SettingsView({
                   value={settings.logDir}
                   onChange={(event) => patch({ logDir: event.target.value })}
                   placeholder={logStatus?.defaultDir ?? ""}
-                  className={FIELD + " font-mono text-[11px]"}
+                  className={FIELD + " font-mono text-caption"}
                   spellCheck={false}
                 />
                 <Button size="sm" variant="secondary" disabled={pickerBusy} onClick={() => void chooseFolder("logDir")}>
@@ -1570,7 +1570,7 @@ export default function SettingsView({
             {logStatus ? (
               <>
                 <StatusStrip>
-                  <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-faint">
+                  <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-faint">
                     <span>
                       {t("settings.logFiles", {
                         n: logStatus.fileCount,
@@ -1594,7 +1594,7 @@ export default function SettingsView({
               </>
             ) : (
               <StatusStrip>
-                <p className="text-[10.5px] text-faint">{t("settings.logUnavailable")}</p>
+                <p className="text-meta text-faint">{t("settings.logUnavailable")}</p>
               </StatusStrip>
             )}
             <Row
@@ -1603,7 +1603,7 @@ export default function SettingsView({
               title={t("settings.logRetention")}
               tip={t("settings.logRetentionHint")}
             >
-              <label className="flex items-center gap-2 whitespace-nowrap text-[11px] text-muted">
+              <label className="flex items-center gap-2 whitespace-nowrap text-caption text-muted">
                 {t("settings.retentionDays")}
                 <div className="w-[72px]">
                   <input
@@ -1632,7 +1632,7 @@ export default function SettingsView({
                   value={settings.ffmpegPath}
                   onChange={(event) => patch({ ffmpegPath: event.target.value })}
                   placeholder={t("settings.ffmpegAuto")}
-                  className={FIELD + " font-mono text-[11px]"}
+                  className={FIELD + " font-mono text-caption"}
                   spellCheck={false}
                 />
                 <Button size="sm" variant="secondary" disabled={pickerBusy} onClick={() => void chooseFfmpeg()}>
@@ -1653,7 +1653,7 @@ export default function SettingsView({
               <>
                 <StatusStrip>
                   {ffmpeg.path ? (
-                    <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px]">
+                    <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta">
                       <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ok" aria-hidden />
                       <span className="break-all font-mono text-muted">{ffmpeg.path}</span>
                       {ffmpegShortVer ? <span className="font-mono text-faint">· {ffmpegShortVer}</span> : null}
@@ -1677,7 +1677,7 @@ export default function SettingsView({
               </>
             ) : (
               <StatusStrip>
-                <p className="text-[10.5px] text-faint">{t("settings.ffmpegUnavailable")}</p>
+                <p className="text-meta text-faint">{t("settings.ffmpegUnavailable")}</p>
               </StatusStrip>
             )}
           </Section>
@@ -1870,14 +1870,14 @@ export default function SettingsView({
                           }}
                           aria-current={active ? "page" : undefined}
                           className={cx(
-                            "focus-ring relative flex h-8 w-full items-center gap-2.5 rounded-ctl px-2.5 text-left text-[12.5px] transition-colors",
+                            "focus-ring relative flex h-8 w-full items-center gap-2.5 rounded-ctl px-2.5 text-left text-body transition-colors",
                             active ? "font-medium text-ink" : "text-muted hover:text-ink",
                           )}
                         >
                           {active ? (
                             <motion.span
                               layoutId="settings-nav-active"
-                              className="absolute inset-0 rounded-[7px] border border-line bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.06)]"
+                              className="absolute inset-0 rounded-card border border-line bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.06)]"
                               transition={
                                 reduceMotion
                                   ? { duration: 0 }

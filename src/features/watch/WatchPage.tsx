@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
 import EmptyArt from "../../components/ui/EmptyArt";
+import InlineEmpty from "../../components/ui/InlineEmpty";
 import { ScrollArea } from "../../components/arc/scroll-area/scroll-area";
 import { SearchField } from "../../components/arc/search-field/search-field";
 import { PageShell } from "../../components/ui/PageShell";
@@ -742,15 +743,15 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
           {count === 0 ? (
             <div className="h-full overflow-auto bg-canvas">
               <div className="mx-auto flex min-h-full w-full max-w-[920px] flex-col justify-center px-6 py-8">
-                <section className="grid overflow-hidden rounded-[16px] border border-line bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.04)] md:grid-cols-[minmax(0,1fr)_320px]">
+                <section className="grid overflow-hidden rounded-hero border border-line bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.04)] md:grid-cols-[minmax(0,1fr)_320px]">
                   <div className="flex min-h-[280px] min-w-0 flex-col items-center justify-center px-7 py-8 text-center">
                     <span className="text-muted">
                       <EmptyArt kind="watch" size={44} />
                     </span>
-                    <h2 className="mt-4 text-[15px] font-semibold tracking-[-0.01em] text-ink">
+                    <h2 className="mt-4 text-heading font-semibold tracking-[-0.01em] text-ink">
                       {t("watch.emptyTitle")}
                     </h2>
-                    <p className="mt-1.5 max-w-[300px] text-[11.5px] leading-5 text-muted">
+                    <p className="mt-1.5 max-w-[300px] text-caption leading-5 text-muted">
                       {t("watch.emptyBody")}
                     </p>
                     <div className="mt-4">
@@ -762,12 +763,12 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
 
                   <div className="flex h-[280px] min-w-0 flex-col border-t border-line md:border-l md:border-t-0">
                     <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-3">
-                      <h3 className="text-[12px] font-semibold text-ink">{t("watch.emptyLiveTitle")}</h3>
+                      <h3 className="text-body font-semibold text-ink">{t("watch.emptyLiveTitle")}</h3>
                       {candidates.length > 4 ? (
                         <button
                           type="button"
                           onClick={() => setPanelOpen(true)}
-                          className="focus-ring rounded-[4px] px-1 py-0.5 text-[10.5px] text-accent-text transition-colors hover:bg-accent-soft"
+                          className="focus-ring rounded-badge px-1 py-0.5 text-meta text-accent-text transition-colors hover:bg-accent-soft"
                         >
                           {t("watch.emptyViewAll")}
                         </button>
@@ -782,7 +783,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                             <path d="M2.2 6.2h11.6M5.4 3.2v2.2M10.6 3.2v2.2" strokeLinecap="round" />
                           </svg>
                         </span>
-                        <p className="text-[11px] leading-4 text-faint">{t("watch.emptyNoLive")}</p>
+                        <p className="text-caption leading-4 text-faint">{t("watch.emptyNoLive")}</p>
                       </div>
                     ) : (
                       <ScrollArea className="min-h-0 flex-1" orientation="vertical" fade={16} label={t("watch.emptyLiveTitle")}>
@@ -793,7 +794,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                               type="button"
                               onClick={() => void watchRoom(view.room.id)}
                               title={view.room.title || view.room.hostName}
-                              className="focus-ring group flex w-full items-center gap-2.5 rounded-[8px] px-2 py-2 text-left transition-colors hover:bg-raised"
+                              className="focus-ring group flex w-full items-center gap-2.5 rounded-card px-2 py-2 text-left transition-colors hover:bg-raised"
                             >
                               {view.room.avatarUrl ? (
                                 <img
@@ -803,15 +804,15 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                                   className="h-7 w-7 shrink-0 rounded-full bg-raised object-cover ring-1 ring-line"
                                 />
                               ) : (
-                                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-raised text-[10px] font-medium text-muted">
+                                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-raised text-meta font-medium text-muted">
                                   {(view.room.hostName || view.room.title || "?").slice(0, 1).toUpperCase()}
                                 </span>
                               )}
                               <span className="min-w-0 flex-1">
-                                <span className="block truncate text-[11.5px] font-medium text-ink">
+                                <span className="block truncate text-caption font-medium text-ink">
                                   {view.room.title || view.room.hostName}
                                 </span>
-                                <span className="mt-0.5 block truncate text-[10.5px] text-faint">
+                                <span className="mt-0.5 block truncate text-meta text-faint">
                                   {view.room.hostName}
                                 </span>
                               </span>
@@ -843,12 +844,12 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                 if (!session) {
                   const room = view?.room;
                   return (
-                    <div className="flex h-full flex-col items-center justify-center gap-1.5 rounded-[8px] border border-dashed border-line bg-surface/60 px-4 text-center">
-                      <span className="max-w-full truncate text-[12px] font-medium text-ink-soft">
+                    <div className="flex h-full flex-col items-center justify-center gap-1.5 rounded-card border border-dashed border-line bg-surface/60 px-4 text-center">
+                      <span className="max-w-full truncate text-body font-medium text-ink-soft">
                         {room ? room.hostName || room.title || room.roomKey : t("watch.stage.empty")}
                       </span>
                       {room ? (
-                        <span className="text-[10.5px] text-faint">
+                        <span className="text-meta text-faint">
                           {room.isLive ? t("watch.stage.starting") : t("watch.stage.offline")}
                         </span>
                       ) : null}
@@ -897,14 +898,14 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
             <div className="animate-sheet absolute inset-y-0 right-0 z-30 flex w-[320px] flex-col border-l border-line bg-surface shadow-2xl">
               <header className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-4 py-3.5">
                 <div className="min-w-0">
-                  <h2 className="text-[13px] font-semibold text-ink">{t("watch.panel.title")}</h2>
-                  <p className="mt-0.5 text-[11px] leading-4 text-faint">{t("watch.panel.subtitle")}</p>
+                  <h2 className="text-strong font-semibold text-ink">{t("watch.panel.title")}</h2>
+                  <p className="mt-0.5 text-caption leading-4 text-faint">{t("watch.panel.subtitle")}</p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setPanelOpen(false)}
                   aria-label={t("watch.close")}
-                  className="focus-ring -mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-faint transition-colors hover:bg-raised hover:text-ink-soft"
+                  className="focus-ring -mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-ctl text-faint transition-colors hover:bg-raised hover:text-ink-soft"
                 >
                   <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
                     <path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" strokeLinecap="round" />
@@ -924,25 +925,19 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                   rootClassName="w-full"
                 />
               </div>
-              <p className="shrink-0 px-3 pb-2 pt-1.5 text-[10.5px] leading-4 text-faint">
+              <p className="shrink-0 px-3 pb-2 pt-1.5 text-meta leading-4 text-faint">
                 {t("watch.panel.dragHint")}
               </p>
 
               <div className="flex shrink-0 items-center justify-between px-3 pb-1.5">
-                <span className="text-[10.5px] font-medium uppercase tracking-[0.08em] text-faint">
+                <span className="text-meta font-medium uppercase tracking-[0.08em] text-faint">
                   {t("watch.panel.available")}
                 </span>
               </div>
 
               {filtered.length === 0 ? (
-                <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-raised text-faint">
-                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden>
-                      <rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.6" />
-                      <path d="M2.2 6.2h11.6M5.4 3.2v2.2M10.6 3.2v2.2" strokeLinecap="round" />
-                    </svg>
-                  </span>
-                  <p className="text-[11.5px] text-faint">{t("watch.panel.empty")}</p>
+                <div className="flex min-h-0 flex-1 items-center justify-center">
+                  <InlineEmpty icon="watch" title={t("watch.panel.empty")} className="py-4" />
                 </div>
               ) : (
                 <ScrollArea className="min-h-0 flex-1" orientation="vertical" fade={16} label={t("watch.panel.available")}>
@@ -961,7 +956,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                         }}
                         onClick={() => void watchRoom(view.room.id)}
                         title={view.room.title || view.room.hostName}
-                        className="group flex cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 transition-colors hover:bg-raised"
+                        className="group flex cursor-pointer items-center gap-2.5 rounded-card px-2.5 py-2 transition-colors hover:bg-raised"
                       >
                         {view.room.avatarUrl ? (
                           <img
@@ -971,15 +966,15 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                             className="h-7 w-7 shrink-0 rounded-full bg-raised object-cover ring-1 ring-line"
                           />
                         ) : (
-                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-raised text-[10px] font-medium text-muted">
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-raised text-meta font-medium text-muted">
                             {(view.room.hostName || view.room.title || "?").slice(0, 1).toUpperCase()}
                           </span>
                         )}
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-[12px] font-medium leading-4 text-ink">
+                          <div className="truncate text-body font-medium leading-4 text-ink">
                             {view.room.title || view.room.hostName}
                           </div>
-                          <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] leading-4 text-faint">
+                          <div className="mt-0.5 flex items-center gap-1.5 text-meta leading-4 text-faint">
                             <span className="truncate">{view.room.hostName}</span>
                           </div>
                         </div>
@@ -1018,7 +1013,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
       {picker && candidates.some((view) => view.room.id === picker.roomId)
         ? createPortal(
             <div
-              className="fixed z-[70] w-[224px] rounded-[10px] border border-line bg-surface p-2.5 shadow-pop animate-pop"
+              className="fixed z-[70] w-[224px] rounded-panel border border-line bg-surface p-2.5 shadow-pop animate-pop"
               style={{
                 left: Math.max(8, picker.x - 220),
                 top: Math.min(picker.y, window.innerHeight - 210),
@@ -1029,7 +1024,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                 pickerTimer.current = window.setTimeout(() => setPicker(null), 160);
               }}
             >
-              <div className="mb-2 px-0.5 text-[11px] font-medium text-muted">
+              <div className="mb-2 px-0.5 text-caption font-medium text-muted">
                 {t("watch.panel.place")}
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -1042,7 +1037,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                       setPicker(null);
                       void watchRoom(roomId, index);
                     }}
-                    className="focus-ring flex flex-col items-center gap-1 rounded-[8px] border border-line bg-raised px-1.5 py-2.5 text-[10.5px] text-muted transition-colors hover:border-accent-line hover:bg-accent-soft hover:text-accent-text"
+                    className="focus-ring flex flex-col items-center gap-1 rounded-card border border-line bg-raised px-1.5 py-2.5 text-meta text-muted transition-colors hover:border-accent-line hover:bg-accent-soft hover:text-accent-text"
                   >
                     <MiniLayout tree={tree} target={index} />
                     <span>{t("watch.cellN", { n: index + 1 })}</span>
@@ -1056,7 +1051,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                       setPicker(null);
                       void watchRoom(roomId);
                     }}
-                    className="focus-ring flex flex-col items-center gap-1 rounded-[8px] border border-dashed border-line-strong bg-surface px-1.5 py-2.5 text-[10.5px] text-muted transition-colors hover:border-accent-line hover:bg-accent-soft hover:text-accent-text"
+                    className="focus-ring flex flex-col items-center gap-1 rounded-card border border-dashed border-line-strong bg-surface px-1.5 py-2.5 text-meta text-muted transition-colors hover:border-accent-line hover:bg-accent-soft hover:text-accent-text"
                   >
                     <MiniLayout tree={buildTree(count + 1)} target={count} />
                     <span>{t("watch.panel.placeNew")}</span>
@@ -1100,7 +1095,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
               ),
             )}
           </span>
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] border border-line text-faint transition-colors group-hover:border-line-strong group-hover:bg-raised group-hover:text-ink">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-ctl border border-line text-faint transition-colors group-hover:border-line-strong group-hover:bg-raised group-hover:text-ink">
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
               {panelOpen ? (
                 <path d="m6 3 5 5-5 5" strokeLinecap="round" strokeLinejoin="round" />
@@ -1121,7 +1116,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                 aria-label={`${t("watch.layout.title")} · ${currentLayout.label}`}
                 aria-expanded={layoutOpen}
                 className={cx(
-                  "focus-ring flex h-8 w-8 items-center justify-center rounded-[6px] text-faint transition-colors hover:bg-raised hover:text-ink",
+                  "focus-ring flex h-8 w-8 items-center justify-center rounded-ctl text-faint transition-colors hover:bg-raised hover:text-ink",
                   layoutOpen && "bg-raised text-ink",
                 )}
               >
@@ -1135,8 +1130,8 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                     onClick={() => setLayoutOpen(false)}
                     className="fixed inset-0 z-30 cursor-default"
                   />
-                  <div className="absolute bottom-0 right-full z-40 mr-2 w-[168px] rounded-[8px] border border-line bg-surface p-1 shadow-pop">
-                    <div className="px-2 py-1 text-[10.5px] font-medium text-faint">
+                  <div className="absolute bottom-0 right-full z-40 mr-2 w-[168px] rounded-card border border-line bg-surface p-1 shadow-pop">
+                    <div className="px-2 py-1 text-meta font-medium text-faint">
                       {t("watch.layout.title")}
                     </div>
                     {layoutOptions.map((option) => {
@@ -1151,7 +1146,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
                             setLayoutOpen(false);
                           }}
                           className={cx(
-                            "flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[11.5px] transition-colors",
+                            "focus-ring flex w-full items-center gap-2 rounded-ctl px-2 py-1.5 text-left text-caption transition-colors",
                             active
                               ? "bg-accent-soft text-accent-text"
                               : "text-muted hover:bg-raised hover:text-ink",
@@ -1180,7 +1175,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
             aria-pressed={compact}
             onClick={() => setCompact(!compact)}
             className={cx(
-              "focus-ring flex h-8 w-8 items-center justify-center rounded-[6px] transition-colors",
+              "focus-ring flex h-8 w-8 items-center justify-center rounded-ctl transition-colors",
               compact ? "bg-raised text-ink" : "text-faint hover:bg-raised hover:text-ink",
             )}
           >
@@ -1206,7 +1201,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
             title={t("watch.fullscreenHint")}
             aria-label={fullscreen ? t("watch.exitFullscreen") : t("watch.fullscreen")}
             onClick={() => void toggleFullscreen()}
-            className="focus-ring flex h-8 w-8 items-center justify-center rounded-[6px] text-faint transition-colors hover:bg-raised hover:text-ink"
+            className="focus-ring flex h-8 w-8 items-center justify-center rounded-ctl text-faint transition-colors hover:bg-raised hover:text-ink"
           >
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden>
               {fullscreen ? (
@@ -1230,7 +1225,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
 
       {drag ? (
         <div
-          className="pointer-events-none fixed z-[60] max-w-[220px] truncate rounded-[6px] border border-line bg-surface px-2 py-1 text-[11px] text-ink shadow-pop"
+          className="pointer-events-none fixed z-[60] max-w-[220px] truncate rounded-ctl border border-line bg-surface px-2 py-1 text-caption text-ink shadow-pop"
           style={{ left: drag.x + 14, top: drag.y + 12 }}
         >
           {t("watch.cellN", { n: drag.payload.index + 1 })}
@@ -1403,7 +1398,7 @@ function SlotCell({
     <section
       className={[
         "group relative flex h-full w-full flex-col overflow-hidden bg-black transition-[border-color,box-shadow] duration-200",
-        compact ? "rounded-none border-0" : "rounded-[8px] border border-white/10",
+        compact ? "rounded-none border-0" : "rounded-card border border-white/10",
       ].join(" ")}
     >
       <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex h-9 items-center gap-2 bg-gradient-to-b from-black/55 via-black/20 to-transparent px-2.5 opacity-0 transition-opacity duration-200 [text-shadow:0_1px_2px_rgba(0,0,0,0.7)] group-hover:opacity-100 group-focus-within:opacity-100">
@@ -1413,7 +1408,7 @@ function SlotCell({
           }}
           title={t("watch.dragHint")}
           className={[
-            "pointer-events-auto flex h-7 w-5 shrink-0 touch-none items-center justify-center rounded-[4px] text-white/45 drop-shadow-[0_1px_1.5px_rgba(0,0,0,0.6)] transition-colors",
+            "pointer-events-auto flex h-7 w-5 shrink-0 touch-none items-center justify-center rounded-badge text-white/45 drop-shadow-[0_1px_1.5px_rgba(0,0,0,0.6)] transition-colors",
             count > 1 ? "cursor-grab hover:bg-white/10 hover:text-white active:cursor-grabbing" : "",
           ].join(" ")}
         >
@@ -1437,7 +1432,7 @@ function SlotCell({
           <span className="h-5 w-5 shrink-0 rounded-full bg-white/15" />
         )}
         <div className="pointer-events-auto min-w-0 flex-1 leading-tight">
-          <div className="truncate text-[11.5px] font-medium text-white/90 [text-shadow:0_1px_2px_rgba(0,0,0,0.5)]">
+          <div className="truncate text-caption font-medium text-white/90 [text-shadow:0_1px_2px_rgba(0,0,0,0.5)]">
             {room?.title ?? t("watch.unknownRoom")}
           </div>
         </div>
@@ -1445,14 +1440,14 @@ function SlotCell({
         {degraded ? (
           <span
             title={t("watch.degradedHint")}
-            className="shrink-0 rounded-[4px] border border-warn/35 bg-warn/15 px-1 py-0.5 font-mono text-[9.5px] leading-4 text-warn"
+            className="shrink-0 rounded-badge border border-warn/35 bg-warn/15 px-1 py-0.5 font-mono text-micro leading-4 text-warn"
           >
             ↓ {actualQuality}
           </span>
         ) : null}
 
         {stats && stats.width > 0 ? (
-          <span className="pointer-events-none shrink-0 rounded-[4px] bg-black/35 px-1.5 py-0.5 font-mono text-[9.5px] leading-4 text-white/65 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+          <span className="pointer-events-none shrink-0 rounded-badge bg-black/35 px-1.5 py-0.5 font-mono text-micro leading-4 text-white/65 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
             {stats.width + "x" + stats.height}
             {droppedText ? " · " + t("watch.stats.dropped") + " " + droppedText : ""}
           </span>
@@ -1505,8 +1500,8 @@ function SlotCell({
           <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center">
             {session.status === "error" || fatal ? (
               <>
-                <span className="text-[12px] text-rec">{t("watch.status.error")}</span>
-                <span className="max-w-full break-all font-mono text-[10px] text-white/40">
+                <span className="text-body text-rec">{t("watch.status.error")}</span>
+                <span className="max-w-full break-all font-mono text-meta text-white/40">
                   {fatal ?? session.error}
                 </span>
                 <Button
@@ -1520,7 +1515,7 @@ function SlotCell({
             ) : (
               <>
                 <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/20 border-t-accent" />
-                <span className="text-[11px] text-white/60">
+                <span className="text-caption text-white/60">
                   {session.status === "reconnecting"
                     ? retryIn && retryIn > 0
                       ? t("watch.status.retryIn", { n: retryIn })
@@ -1528,7 +1523,7 @@ function SlotCell({
                     : t("watch.status.starting")}
                 </span>
                 {session.error ? (
-                  <span className="max-w-full break-all font-mono text-[10px] text-white/35">{session.error}</span>
+                  <span className="max-w-full break-all font-mono text-meta text-white/35">{session.error}</span>
                 ) : null}
               </>
             )}

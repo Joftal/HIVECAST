@@ -152,7 +152,7 @@ export default function BurnDialog({
       >
         {item ? (
           <div className="space-y-4">
-            <div className="rounded-[8px] border border-line bg-raised/50 px-3 py-2.5 text-[11.5px] leading-5">
+            <div className="rounded-card border border-line bg-raised/50 px-3 py-2.5 text-caption leading-5">
               <div className="flex gap-2">
                 <span className="w-14 shrink-0 text-faint">{t("burn.source")}</span>
                 <span className="min-w-0 flex-1 truncate font-mono text-ink-soft" title={preflight?.sourcePath || item.path}>
@@ -175,7 +175,7 @@ export default function BurnDialog({
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <span className="block text-[11px] text-muted">{t("burn.resolution")}</span>
+                <span className="block text-caption text-muted">{t("burn.resolution")}</span>
                 <SelectMenu
                   size="md"
                   ariaLabel={t("burn.resolution")}
@@ -184,10 +184,10 @@ export default function BurnDialog({
                   options={BURN_RESOLUTION_OPTIONS.map((option) => ({ value: option.value, label: t(option.labelKey) }))}
                   className="w-full justify-between"
                 />
-                <p className="text-[10px] leading-4 text-faint">{t("burn.noUpscaleHint")}</p>
+                <p className="text-meta leading-4 text-faint">{t("burn.noUpscaleHint")}</p>
               </div>
               <div className="space-y-1.5">
-                <span className="block text-[11px] text-muted">{t("burn.preset")}</span>
+                <span className="block text-caption text-muted">{t("burn.preset")}</span>
                 <SelectMenu
                   size="md"
                   ariaLabel={t("burn.preset")}
@@ -198,7 +198,7 @@ export default function BurnDialog({
                 />
               </div>
               <div className="space-y-1.5">
-                <span className="block text-[11px] text-muted">{t("burn.crf")}</span>
+                <span className="block text-caption text-muted">{t("burn.crf")}</span>
                 <div className="flex items-center gap-2">
                   <CrfInput
                     value={options.crf}
@@ -208,11 +208,11 @@ export default function BurnDialog({
                     onChange={(crf) => setOptions((current) => ({ ...current, crf }))}
                     className={fieldClass("md") + " w-[92px] font-mono tabular-nums"}
                   />
-                  <span className="text-[10.5px] text-faint">{BURN_CRF_MIN}–{BURN_CRF_MAX}</span>
+                  <span className="text-meta text-faint">{BURN_CRF_MIN}–{BURN_CRF_MAX}</span>
                 </div>
               </div>
               <div className="space-y-1.5">
-                <span className="block text-[11px] text-muted">{t("burn.audio")}</span>
+                <span className="block text-caption text-muted">{t("burn.audio")}</span>
                 <SelectMenu
                   size="md"
                   ariaLabel={t("burn.audio")}
@@ -224,7 +224,7 @@ export default function BurnDialog({
               </div>
             </div>
 
-            <div className="rounded-[8px] border border-line px-3 py-2.5 text-[11px] leading-5 text-muted">
+            <div className="rounded-card border border-line px-3 py-2.5 text-caption leading-5 text-muted">
               <div className="flex justify-between gap-3">
                 <span>{t("burn.estimated")}</span>
                 <span className="font-mono text-ink-soft">
@@ -258,8 +258,8 @@ export default function BurnDialog({
               </div>
             </div>
 
-            <p className="text-[10.5px] leading-4 text-faint">{t("burn.appearanceNote")}</p>
-            <p className="text-[10.5px] leading-4 text-faint">{t("burn.keepOriginal")}</p>
+            <p className="text-meta leading-4 text-faint">{t("burn.appearanceNote")}</p>
+            <p className="text-meta leading-4 text-faint">{t("burn.keepOriginal")}</p>
 
             {failed ? (
               <InlineAlert tone="error">
@@ -275,7 +275,7 @@ export default function BurnDialog({
                 })()}
               </InlineAlert>
             ) : loading ? (
-              <p className="text-[11px] text-faint">{t("common.loading")}</p>
+              <p className="text-caption text-faint">{t("common.loading")}</p>
             ) : null}
 
             <div className="flex justify-end gap-2 pt-1">

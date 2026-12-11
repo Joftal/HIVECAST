@@ -9,6 +9,7 @@ import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
 import { SearchField } from "../../components/arc/search-field/search-field";
 import { Button, Chip, Switch, cx } from "../../components/ui/Controls";
 import EmptyArt from "../../components/ui/EmptyArt";
+import InlineEmpty from "../../components/ui/InlineEmpty";
 import PageEmpty from "../../components/ui/PageEmpty";
 import { PageBody, PageChip, PageShell, PageToolbar } from "../../components/ui/PageShell";
 import {
@@ -285,13 +286,13 @@ function Avatar({ room }: { room: RunRoom | null }) {
     );
   }
   return (
-    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-line bg-raised text-[13px] font-semibold text-muted">
+    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-line bg-raised text-strong font-semibold text-muted">
       {initial}
     </span>
   );
 }
 
-const STAGE_DOT = "flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold";
+const STAGE_DOT = "flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border text-meta font-semibold";
 
 function stageDotTone(state: RunView["stages"][number]["state"]): string {
   switch (state) {
@@ -344,7 +345,7 @@ function StageRail({ run }: { run: RunView }) {
             </span>
             <span
               className={cx(
-                "shrink-0 text-[11px]",
+                "shrink-0 text-caption",
                 stage.state === "active"
                   ? "font-medium text-accent-text"
                   : stage.state === "failed"
@@ -401,15 +402,15 @@ function PlatformCard({
     >
       <div className="flex items-center gap-2">
         <span className={cx("h-1.5 w-1.5 shrink-0 rounded-full", health.level === "error" ? "bg-rec" : health.level === "warn" ? "bg-warn" : health.level === "idle" ? "bg-faint" : "bg-live")} />
-        <span className="truncate text-[12.5px] font-semibold text-ink">{platformName(t, health.platform)}</span>
-        <span className={cx("ml-auto shrink-0 text-[10.5px]", levelClass)}>
+        <span className="truncate text-body font-semibold text-ink">{platformName(t, health.platform)}</span>
+        <span className={cx("ml-auto shrink-0 text-meta", levelClass)}>
           {health.checking ? t("tasks.checking") : health.backoff ? t("tasks.backoff") : authText}
         </span>
       </div>
-      <div className="mt-1.5 truncate text-[10.5px] text-muted">
+      <div className="mt-1.5 truncate text-meta text-muted">
         {t("tasks.platformStats", { rooms: health.rooms, live: health.live, recording: health.recording })}
       </div>
-      <div className="mt-1 flex items-center gap-2 text-[10px] text-faint">
+      <div className="mt-1 flex items-center gap-2 text-meta text-faint">
         <span className="truncate">{t("tasks.batchFollow", { count: health.batchRooms })}</span>
         {health.paused > 0 ? <span>· {t("tasks.paused", { count: health.paused })}</span> : null}
         {health.nextCheckInSecs != null ? (
@@ -452,7 +453,7 @@ function RunCard({
       <div className="flex items-start gap-3">
         <Avatar room={run.room} />
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-1.5 text-[10.5px] text-faint">
+          <div className="flex min-w-0 items-center gap-1.5 text-meta text-faint">
             <span className="shrink-0">{platformName(t, run.room?.platform)}</span>
             <span>·</span>
             <span className="truncate">{run.room?.roomKey ?? "—"}</span>
@@ -463,14 +464,14 @@ function RunCard({
               </>
             ) : null}
           </div>
-          <h3 className="mt-0.5 truncate text-[13.5px] font-semibold text-ink">
+          <h3 className="mt-0.5 truncate text-strong font-semibold text-ink">
             {run.room?.hostName || run.room?.title || t("tasks.detailNoRoom")}
           </h3>
-          <p className="mt-0.5 truncate text-[11px] text-muted">{run.room?.title ?? "—"}</p>
+          <p className="mt-0.5 truncate text-caption text-muted">{run.room?.title ?? "—"}</p>
         </div>
         <div className="shrink-0 text-right">
-          <div className="text-[11px] font-medium tabular-nums text-ink-soft">{formatDuration(run.durationMs)}</div>
-          <div className="mt-0.5 text-[10px] tabular-nums text-faint">{formatBytes(run.bytes)}</div>
+          <div className="text-caption font-medium tabular-nums text-ink-soft">{formatDuration(run.durationMs)}</div>
+          <div className="mt-0.5 text-meta tabular-nums text-faint">{formatBytes(run.bytes)}</div>
           <div className="mt-1">
             <Chip tone={stateTone(run.state)} dot>
               {stateLabel(t, run.state)}
@@ -484,11 +485,11 @@ function RunCard({
       </div>
 
       <div className="mt-2 flex min-w-0 items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-[11px] text-muted" title={detail ?? undefined}>
+        <span className="min-w-0 flex-1 truncate text-caption text-muted" title={detail ?? undefined}>
           {detail}
         </span>
         {percent != null ? (
-          <span className="shrink-0 text-[10px] tabular-nums text-faint">{percent}%</span>
+          <span className="shrink-0 text-meta tabular-nums text-faint">{percent}%</span>
         ) : null}
       </div>
       {percent != null ? (
@@ -498,8 +499,8 @@ function RunCard({
       ) : null}
 
       <div className="mt-2 flex items-center gap-2">
-        {clip ? <span className="rounded-full bg-raised px-2 py-0.5 text-[10px] tabular-nums text-muted">{clip}</span> : null}
-        <span className="text-[10px] tabular-nums text-faint">{formatTime(run.startedAt)}</span>
+        {clip ? <span className="rounded-full bg-raised px-2 py-0.5 text-meta tabular-nums text-muted">{clip}</span> : null}
+        <span className="text-meta tabular-nums text-faint">{formatTime(run.startedAt)}</span>
         <div className="ml-auto flex items-center gap-1">
           <Button size="sm" variant="ghost" onClick={onOpen}>
             {t("tasks.detailOpen")}
@@ -545,14 +546,14 @@ function QueuedRow({
       >
         <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[12px] text-ink">
+          <span className="block truncate text-body text-ink">
             {run.room?.hostName || run.room?.title || t("tasks.detailNoRoom")}
           </span>
-          <span className="mt-0.5 block truncate text-[10.5px] text-faint">
+          <span className="mt-0.5 block truncate text-meta text-faint">
             {kind}{clip ? ` · ${clip}` : ""}{more} · {waiting}
           </span>
         </span>
-        <span className="w-[92px] shrink-0 truncate text-right text-[10px] text-faint">{platformName(t, run.room?.platform)}</span>
+        <span className="w-[92px] shrink-0 truncate text-right text-meta text-faint">{platformName(t, run.room?.platform)}</span>
       </button>
       {task ? (
         <Button
@@ -639,8 +640,8 @@ function IncidentRow({
         )}
       />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[12px] font-medium text-ink">{title}</div>
-        {detail ? <div className="mt-0.5 truncate text-[10.5px] text-muted">{detail}</div> : null}
+        <div className="truncate text-body font-medium text-ink">{title}</div>
+        {detail ? <div className="mt-0.5 truncate text-meta text-muted">{detail}</div> : null}
       </div>
       {action ? (
         <Button size="sm" variant="ghost" disabled={busy} onClick={action.run}>
@@ -741,13 +742,13 @@ function DetailDrawer({
       <aside className="relative flex h-full w-[min(460px,94vw)] animate-sheet flex-col border-l border-line bg-surface shadow-2xl">
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div className="min-w-0">
-            <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-faint">
+            <div className="font-mono text-meta uppercase tracking-[0.14em] text-faint">
               run · {stateLabel(t, run.state)}
             </div>
-            <h2 className="mt-1 truncate text-[15px] font-semibold text-ink">
+            <h2 className="mt-1 truncate text-heading font-semibold text-ink">
               {run.room?.hostName || run.room?.title || t("tasks.detailNoRoom")}
             </h2>
-            <p className="mt-0.5 truncate text-[11px] text-muted">
+            <p className="mt-0.5 truncate text-caption text-muted">
               {platformName(t, run.room?.platform)} · {run.room?.roomKey ?? "—"}
             </p>
           </div>
@@ -772,28 +773,28 @@ function DetailDrawer({
               {stateLabel(t, run.state)}
             </Chip>
             {run.stage !== run.state ? (
-              <span className="text-[11px] text-muted">{stageLabel(t, run.stage)}</span>
+              <span className="text-caption text-muted">{stageLabel(t, run.stage)}</span>
             ) : null}
-            <span className="ml-auto text-[10.5px] tabular-nums text-faint">{formatTime(run.startedAt)}</span>
+            <span className="ml-auto text-meta tabular-nums text-faint">{formatTime(run.startedAt)}</span>
           </div>
 
           <div className="mt-3 grid grid-cols-3 gap-2 rounded-panel border border-line bg-canvas/40 px-3 py-2.5">
             <div>
-              <div className="text-[10px] text-faint">{t("tasks.detailDuration")}</div>
-              <div className="mt-0.5 text-[12px] font-medium tabular-nums text-ink">{formatDuration(run.durationMs)}</div>
+              <div className="text-meta text-faint">{t("tasks.detailDuration")}</div>
+              <div className="mt-0.5 text-body font-medium tabular-nums text-ink">{formatDuration(run.durationMs)}</div>
             </div>
             <div>
-              <div className="text-[10px] text-faint">{t("tasks.detailBytes")}</div>
-              <div className="mt-0.5 text-[12px] font-medium tabular-nums text-ink">{formatBytes(run.bytes)}</div>
+              <div className="text-meta text-faint">{t("tasks.detailBytes")}</div>
+              <div className="mt-0.5 text-body font-medium tabular-nums text-ink">{formatBytes(run.bytes)}</div>
             </div>
             <div>
-              <div className="text-[10px] text-faint">{t("tasks.detailEnded")}</div>
-              <div className="mt-0.5 text-[12px] font-medium tabular-nums text-ink">{formatTime(run.endedAt)}</div>
+              <div className="text-meta text-faint">{t("tasks.detailEnded")}</div>
+              <div className="mt-0.5 text-body font-medium tabular-nums text-ink">{formatTime(run.endedAt)}</div>
             </div>
           </div>
 
           <section className="mt-5">
-            <h3 className="text-[12px] font-semibold text-ink">{t("tasks.detailStages")}</h3>
+            <h3 className="text-body font-semibold text-ink">{t("tasks.detailStages")}</h3>
             <div className="mt-2 space-y-0">
               {run.stages.map((stage, index) => {
                 const tone = stageDotTone(stage.state);
@@ -815,11 +816,11 @@ function DetailDrawer({
                     </div>
                     <div className="min-w-0 flex-1 pb-4">
                       <div className="flex items-baseline gap-2">
-                        <span className="text-[12px] font-medium text-ink">{stageLabel(t, stage.key)}</span>
-                        <span className="text-[10px] text-faint">{t(STATE_KEYS[stage.state] ?? "tasks.stateUnknown")}</span>
-                        {stage.percent != null ? <span className="ml-auto text-[10px] tabular-nums text-faint">{stage.percent}%</span> : null}
+                        <span className="text-body font-medium text-ink">{stageLabel(t, stage.key)}</span>
+                        <span className="text-meta text-faint">{t(STATE_KEYS[stage.state] ?? "tasks.stateUnknown")}</span>
+                        {stage.percent != null ? <span className="ml-auto text-meta tabular-nums text-faint">{stage.percent}%</span> : null}
                       </div>
-                      {stage.detail ? <div className="mt-0.5 break-all text-[10.5px] leading-4 text-muted">{stage.detail}</div> : null}
+                      {stage.detail ? <div className="mt-0.5 break-all text-meta leading-4 text-muted">{stage.detail}</div> : null}
                     </div>
                   </div>
                 );
@@ -828,7 +829,7 @@ function DetailDrawer({
           </section>
 
           <section className="mt-4">
-            <h3 className="text-[12px] font-semibold text-ink">{t("tasks.detailTimeline")}</h3>
+            <h3 className="text-body font-semibold text-ink">{t("tasks.detailTimeline")}</h3>
             <div className="mt-2">
               {events.length > 0 ? (
                 <div className="mb-2 flex items-center gap-1.5">
@@ -837,20 +838,20 @@ function DetailDrawer({
                       {eventsLoadingMore ? t("tasks.timelineLoadingEarlier") : t("tasks.timelineLoadEarlier")}
                     </Button>
                   ) : null}
-                  <span className="ml-auto text-[10px] tabular-nums text-faint">
+                  <span className="ml-auto text-meta tabular-nums text-faint">
                     {t("tasks.timelineLoaded", { n: events.length })}
                   </span>
                 </div>
               ) : null}
               {eventsError && events.length > 0 ? (
-                <div className="mb-2 text-[11px] text-muted">{t("tasks.timelineError")}</div>
+                <div className="mb-2 text-caption text-muted">{t("tasks.timelineError")}</div>
               ) : null}
               {events.length === 0 && eventsLoading ? (
-                <div className="px-1 py-2 text-[11px] text-faint">{t("tasks.timelineLoading")}</div>
+                <div className="px-1 py-2 text-caption text-faint">{t("tasks.timelineLoading")}</div>
               ) : events.length === 0 && eventsError ? (
-                <div className="px-1 py-2 text-[11px] text-muted">{t("tasks.timelineError")}</div>
+                <div className="px-1 py-2 text-caption text-muted">{t("tasks.timelineError")}</div>
               ) : events.length === 0 ? (
-                <div className="px-1 py-2 text-[11px] text-faint">{t("tasks.timelineEmpty")}</div>
+                <div className="px-1 py-2 text-caption text-faint">{t("tasks.timelineEmpty")}</div>
               ) : (
                 visibleTimeline.map((event, index) => {
                   const tone =
@@ -874,19 +875,19 @@ function DetailDrawer({
                       </div>
                       <div className="min-w-0 flex-1 pb-2.5">
                         <div className="flex items-baseline gap-2">
-                          <span className="text-[11px] font-medium text-ink">
+                          <span className="text-caption font-medium text-ink">
                             {stageLabel(t, event.stage)}
                           </span>
-                          <span className="text-[10px] text-faint">{stateLabel(t, event.state)}</span>
+                          <span className="text-meta text-faint">{stateLabel(t, event.state)}</span>
                           {event.percent > 0 && event.percent < 100 ? (
-                            <span className="text-[10px] tabular-nums text-faint">{event.percent}%</span>
+                            <span className="text-meta tabular-nums text-faint">{event.percent}%</span>
                           ) : null}
-                          <span className="ml-auto shrink-0 text-[10px] tabular-nums text-faint">
+                          <span className="ml-auto shrink-0 text-meta tabular-nums text-faint">
                             {formatClock(event.at)}
                           </span>
                         </div>
                         {event.message ? (
-                          <div className="mt-0.5 break-all text-[10.5px] leading-4 text-muted">{event.message}</div>
+                          <div className="mt-0.5 break-all text-meta leading-4 text-muted">{event.message}</div>
                         ) : null}
                       </div>
                     </div>
@@ -897,23 +898,23 @@ function DetailDrawer({
           </section>
 
           <section className="mt-4">
-            <h3 className="text-[12px] font-semibold text-ink">{t("tasks.detailTasks")}</h3>
+            <h3 className="text-body font-semibold text-ink">{t("tasks.detailTasks")}</h3>
             <div className="mt-2 overflow-hidden rounded-panel border border-line">
               {run.tasks.length === 0 ? (
-                <div className="px-3 py-3 text-[11px] text-faint">{t("tasks.detailNoTasks")}</div>
+                <div className="px-3 py-3 text-caption text-faint">{t("tasks.detailNoTasks")}</div>
               ) : (
                 run.tasks.map((task) => (
                   <div key={task.id} className="border-b border-line px-3 py-2.5 last:border-b-0">
                     <div className="flex items-center gap-2">
-                      <span className="shrink-0 rounded-full bg-raised px-2 py-0.5 text-[10px] text-muted">
+                      <span className="shrink-0 rounded-full bg-raised px-2 py-0.5 text-meta text-muted">
                         {t(KIND_KEYS[task.kind] ?? "tasks.kindPost")}
                       </span>
-                      <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink" title={task.title}>
+                      <span className="min-w-0 flex-1 truncate text-caption text-ink" title={task.title}>
                         {task.title}
                       </span>
-                      <span className="shrink-0 text-[10px] text-faint">{stateLabel(t, task.state)}</span>
+                      <span className="shrink-0 text-meta text-faint">{stateLabel(t, task.state)}</span>
                     </div>
-                    <div className="mt-1 flex items-center gap-2 text-[10px] text-faint">
+                    <div className="mt-1 flex items-center gap-2 text-meta text-faint">
                       {clipText(t, task) ? <span className="tabular-nums">{clipText(t, task)}</span> : null}
                       <span className="min-w-0 flex-1 truncate">{task.message || task.detail || stageLabel(t, task.stage)}</span>
                       {task.percent > 0 ? <span className="shrink-0 tabular-nums">{task.percent}%</span> : null}
@@ -925,8 +926,8 @@ function DetailDrawer({
           </section>
 
           <section className="mt-4">
-            <h3 className="text-[12px] font-semibold text-ink">{t("tasks.detailContext")}</h3>
-            <dl className="mt-2 space-y-2 text-[11px]">
+            <h3 className="text-body font-semibold text-ink">{t("tasks.detailContext")}</h3>
+            <dl className="mt-2 space-y-2 text-caption">
               <div className="flex gap-3">
                 <dt className="w-[64px] shrink-0 text-faint">{runRef.label}</dt>
                 <dd className="min-w-0 flex-1 break-all text-muted">{runRef.value}</dd>
@@ -1123,7 +1124,7 @@ function EventSearchDialog({
               {item ? platformName(t, item) : t("tasks.eventSearchAllPlatforms")}
             </PageChip>
           ))}
-          <label className="ml-1 flex items-center gap-2 text-[11.5px] text-muted">
+          <label className="ml-1 flex items-center gap-2 text-caption text-muted">
             <Switch
               checked={onlyFailed}
               onChange={setOnlyFailed}
@@ -1143,22 +1144,22 @@ function EventSearchDialog({
         </div>
 
         <div className="mt-3 flex items-baseline justify-between gap-3">
-          <span className="text-[11px] text-muted">
+          <span className="text-caption text-muted">
             {result
               ? t("tasks.eventSearchCount", { total: result.total, shown: result.hits.length })
               : t("tasks.eventSearchLoading")}
           </span>
-          {failed ? <span className="text-[11px] text-rec">{t("tasks.eventSearchError")}</span> : null}
+          {failed ? <span className="text-caption text-rec">{t("tasks.eventSearchError")}</span> : null}
         </div>
 
         {/* 固定结果区高度，加载和结果到达时弹窗不抽高。 */}
         <div className="mt-2 h-[42vh] max-h-[420px] min-h-[200px] overflow-auto rounded-panel border border-line bg-surface">
           {!result ? (
-            <div className="flex h-full items-center justify-center px-4 text-center text-[12px] text-faint">
+            <div className="flex h-full items-center justify-center px-4 text-center text-body text-faint">
               {failed ? t("tasks.eventSearchError") : t("tasks.eventSearchLoading")}
             </div>
           ) : result.hits.length === 0 ? (
-            <div className="flex h-full items-center justify-center px-4 text-center text-[12px] text-faint">
+            <div className="flex h-full items-center justify-center px-4 text-center text-body text-faint">
               {t("tasks.eventSearchEmpty")}
             </div>
           ) : null}
@@ -1167,24 +1168,24 @@ function EventSearchDialog({
               key={hit.id}
               className="flex items-start gap-3 border-b border-line px-3 py-2.5 last:border-b-0"
             >
-              <div className="w-[86px] shrink-0 pt-0.5 font-mono text-[10px] tabular-nums text-faint">
+              <div className="w-[86px] shrink-0 pt-0.5 font-mono text-meta tabular-nums text-faint">
                 {formatTime(hit.at)}
               </div>
               <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 items-center gap-2 text-[11px]">
+                <div className="flex min-w-0 items-center gap-2 text-caption">
                   <span className="shrink-0 text-faint">{platformName(t, hit.platform)}</span>
                   <span className="min-w-0 truncate font-medium text-ink" title={hitLabel(hit)}>
                     {hitLabel(hit)}
                   </span>
-                  <span className="shrink-0 text-[10px] text-faint">
+                  <span className="shrink-0 text-meta text-faint">
                     {stageLabel(t, hit.stage)} · {stateLabel(t, hit.state)}
                     {hit.percent > 0 && hit.percent < 100 ? ` ${hit.percent}%` : ""}
                   </span>
                 </div>
-                <div className="mt-0.5 truncate text-[11.5px] text-ink-soft" title={hit.message ?? undefined}>
+                <div className="mt-0.5 truncate text-caption text-ink-soft" title={hit.message ?? undefined}>
                   {hit.message || "—"}
                 </div>
-                <div className="mt-0.5 truncate font-mono text-[10px] text-faint">
+                <div className="mt-0.5 truncate font-mono text-meta text-faint">
                   {hit.runId ?? hit.taskId}
                 </div>
               </div>
@@ -1641,19 +1642,19 @@ export default function TasksPage({
       <PageToolbar className="pt-4">
         <PageChip active={filter === "all"} onClick={() => setFilter("all")}>
           {t("tasks.filterAll")}
-          <span className="tnum ml-1.5 text-[11.5px] opacity-60">{runCount + historyRuns.length + orphanIncidentCount}</span>
+          <span className="tnum ml-1.5 text-caption opacity-60">{runCount + historyRuns.length + orphanIncidentCount}</span>
         </PageChip>
         <PageChip active={filter === "running"} onClick={() => setFilter("running")}>
           {t("tasks.filterRunning")}
-          <span className="tnum ml-1.5 text-[11.5px] opacity-60">{activeRuns.length}</span>
+          <span className="tnum ml-1.5 text-caption opacity-60">{activeRuns.length}</span>
         </PageChip>
         <PageChip active={filter === "queued"} onClick={() => setFilter("queued")}>
           {t("tasks.filterQueued")}
-          <span className="tnum ml-1.5 text-[11.5px] opacity-60">{queuedCount}</span>
+          <span className="tnum ml-1.5 text-caption opacity-60">{queuedCount}</span>
         </PageChip>
         <PageChip active={filter === "incidents"} onClick={() => setFilter("incidents")}>
           {t("tasks.filterIncidents")}
-          <span className="tnum ml-1.5 text-[11.5px] opacity-60">{incidents.length}</span>
+          <span className="tnum ml-1.5 text-caption opacity-60">{incidents.length}</span>
         </PageChip>
         {platformFilter ? (
           <PageChip active onClick={() => setPlatformFilter(null)}>
@@ -1721,16 +1722,16 @@ export default function TasksPage({
                 { label: t("tasks.summaryFailed"), value: shownSummary.failed, tone: shownSummary.failed > 0 ? "text-rec" : "text-ink" },
               ].map((item) => (
                 <div key={item.label} className="rounded-panel border border-line bg-surface px-3 py-2.5">
-                  <div className="text-[10px] text-faint">{item.label}</div>
-                  <div className={cx("mt-0.5 text-[18px] font-semibold leading-6 tabular-nums", item.tone)}>{item.value}</div>
+                  <div className="text-meta text-faint">{item.label}</div>
+                  <div className={cx("mt-0.5 text-metric font-semibold leading-6 tabular-nums", item.tone)}>{item.value}</div>
                 </div>
               ))}
             </div>
 
             <section className="mt-4">
               <div className="mb-2 flex items-baseline gap-2">
-                <h2 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-faint">{t("tasks.platformTitle")}</h2>
-                <span className="text-[10.5px] text-faint">{t("tasks.platformHint")}</span>
+                <h2 className="text-caption font-semibold uppercase tracking-[0.12em] text-faint">{t("tasks.platformTitle")}</h2>
+                <span className="text-meta text-faint">{t("tasks.platformHint")}</span>
               </div>
               <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
                 {center.platforms.map((health) => (
@@ -1742,7 +1743,7 @@ export default function TasksPage({
                   />
                 ))}
               </div>
-              <div className="mt-2 flex min-w-0 items-center gap-3 rounded-panel border border-line bg-surface px-3.5 py-2 text-[10.5px] text-muted">
+              <div className="mt-2 flex min-w-0 items-center gap-3 rounded-panel border border-line bg-surface px-3.5 py-2 text-meta text-muted">
                 <span className="shrink-0 font-mono uppercase tracking-[0.12em] text-faint">{t("tasks.systemTitle")}</span>
                 <span className="inline-flex shrink-0 items-center gap-1.5">
                   <span className={cx("h-1.5 w-1.5 rounded-full", center.system.ffmpegOk ? "bg-live" : "bg-rec")} />
@@ -1754,7 +1755,7 @@ export default function TasksPage({
                   {center.system.diskFreeBytes != null ? formatBytes(center.system.diskFreeBytes) : "—"}
                 </span>
                 {center.system.mediaRoot ? (
-                  <span className="min-w-0 flex-1 truncate text-right text-[10px] text-faint" title={center.system.mediaRoot}>
+                  <span className="min-w-0 flex-1 truncate text-right text-meta text-faint" title={center.system.mediaRoot}>
                     {center.system.mediaRoot}
                   </span>
                 ) : null}
@@ -1764,9 +1765,9 @@ export default function TasksPage({
             {showIncidents && incidents.length > 0 ? (
               <section className="mt-5">
                 <div className="mb-2 flex items-baseline gap-2">
-                  <h2 className="text-[12.5px] font-semibold text-ink">{t("tasks.incidentsTitle")}</h2>
-                  <span className="text-[11px] tabular-nums text-faint">{incidents.length}</span>
-                  <span className="ml-auto text-[10.5px] text-faint">{t("tasks.incidentsHint")}</span>
+                  <h2 className="text-body font-semibold text-ink">{t("tasks.incidentsTitle")}</h2>
+                  <span className="text-caption tabular-nums text-faint">{incidents.length}</span>
+                  <span className="ml-auto text-meta text-faint">{t("tasks.incidentsHint")}</span>
                 </div>
                 <div className="overflow-hidden rounded-panel border border-line bg-surface">
                   {incidents.map((incident) => (
@@ -1788,12 +1789,15 @@ export default function TasksPage({
             {showIncidents && filter === "incidents" && incidents.length === 0 ? (
               <section className="mt-5">
                 <div className="mb-2 flex items-baseline gap-2">
-                  <h2 className="text-[12.5px] font-semibold text-ink">{t("tasks.incidentsTitle")}</h2>
-                  <span className="text-[11px] tabular-nums text-faint">0</span>
+                  <h2 className="text-body font-semibold text-ink">{t("tasks.incidentsTitle")}</h2>
+                  <span className="text-caption tabular-nums text-faint">0</span>
                 </div>
-                <div className="rounded-panel border border-line bg-surface px-5 py-7 text-center">
-                  <p className="text-[12.5px] text-muted">{t("tasks.emptyIncidents")}</p>
-                  <p className="mt-1 text-[11px] text-faint">{t("tasks.emptyIncidentsHint")}</p>
+                <div className="rounded-panel border border-line bg-surface">
+                  <InlineEmpty
+                    icon="search"
+                    title={t("tasks.emptyIncidents")}
+                    description={t("tasks.emptyIncidentsHint")}
+                  />
                 </div>
               </section>
             ) : null}
@@ -1801,13 +1805,16 @@ export default function TasksPage({
             {showRunning ? (
               <section className="mt-5">
                 <div className="mb-2 flex items-baseline gap-2">
-                  <h2 className="text-[12.5px] font-semibold text-ink">{t("tasks.running")}</h2>
-                  <span className="text-[11px] tabular-nums text-faint">{activeRuns.length}</span>
+                  <h2 className="text-body font-semibold text-ink">{t("tasks.running")}</h2>
+                  <span className="text-caption tabular-nums text-faint">{activeRuns.length}</span>
                 </div>
                 {activeRuns.length === 0 ? (
-                  <div className="rounded-panel border border-line bg-surface px-5 py-7 text-center">
-                    <p className="text-[12.5px] text-muted">{t("tasks.emptyRunning")}</p>
-                    <p className="mt-1 text-[11px] text-faint">{t("tasks.emptyRunningHint")}</p>
+                  <div className="rounded-panel border border-line bg-surface">
+                    <InlineEmpty
+                      icon="tasks"
+                      title={t("tasks.emptyRunning")}
+                      description={t("tasks.emptyRunningHint")}
+                    />
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -1829,12 +1836,12 @@ export default function TasksPage({
             {showQueued && (queuedRuns.length > 0 || filter === "queued") ? (
               <section className="mt-5">
                 <div className="mb-2 flex items-baseline gap-2">
-                  <h2 className="text-[12.5px] font-semibold text-ink">{t("tasks.queuedTitle")}</h2>
-                  <span className="text-[11px] tabular-nums text-faint">{queuedCount}</span>
+                  <h2 className="text-body font-semibold text-ink">{t("tasks.queuedTitle")}</h2>
+                  <span className="text-caption tabular-nums text-faint">{queuedCount}</span>
                 </div>
                 {queuedRuns.length === 0 ? (
-                  <div className="rounded-panel border border-line bg-surface px-5 py-4 text-[11.5px] text-faint">
-                    {t("tasks.emptyQueued")}
+                  <div className="rounded-panel border border-line bg-surface">
+                    <InlineEmpty icon={null} title={t("tasks.emptyQueued")} className="py-4" />
                   </div>
                 ) : (
                   <div className="overflow-hidden rounded-panel border border-line bg-surface">
@@ -1856,17 +1863,20 @@ export default function TasksPage({
             {showHistory ? (
               <section className="mt-5">
                 <div className="mb-2 flex items-baseline gap-2">
-                  <h2 className="text-[12.5px] font-semibold text-ink">{t("tasks.history")}</h2>
-                  <span className="text-[11px] tabular-nums text-faint">{historyRuns.length}</span>
+                  <h2 className="text-body font-semibold text-ink">{t("tasks.history")}</h2>
+                  <span className="text-caption tabular-nums text-faint">{historyRuns.length}</span>
                 </div>
                 {!loaded ? (
-                  <div className="rounded-panel border border-line bg-surface px-5 py-8 text-center text-[12px] text-faint">
+                  <div className="rounded-panel border border-line bg-surface px-5 py-8 text-center text-body text-faint">
                     {t("tasks.loading")}
                   </div>
                 ) : historyRuns.length === 0 ? (
-                  <div className="rounded-panel border border-line bg-surface px-5 py-8 text-center">
-                    <p className="text-[12.5px] text-muted">{t("tasks.emptyHistory")}</p>
-                    <p className="mt-1 text-[11px] text-faint">{t("tasks.emptyHistoryHint")}</p>
+                  <div className="rounded-panel border border-line bg-surface">
+                    <InlineEmpty
+                      icon="tasks"
+                      title={t("tasks.emptyHistory")}
+                      description={t("tasks.emptyHistoryHint")}
+                    />
                   </div>
                 ) : (
                   <div className="overflow-hidden rounded-panel border border-line bg-surface">
@@ -1877,7 +1887,7 @@ export default function TasksPage({
                     >
                     <table className="w-full table-fixed border-collapse">
                       <thead className="sticky top-0 z-10 bg-surface">
-                        <tr className="border-b border-line text-left text-[10px] text-faint">
+                        <tr className="border-b border-line text-left text-meta text-faint">
                           <th className="w-[36%] px-4 py-2 font-medium">{t("tasks.colRoom")}</th>
                           <th className="w-[13%] px-2 py-2 font-medium">{t("tasks.colDuration")}</th>
                           <th className="w-[13%] px-2 py-2 font-medium">{t("tasks.colBytes")}</th>
@@ -1909,18 +1919,18 @@ export default function TasksPage({
                           >
                             <td className="min-w-0 px-4 py-1.5">
                               <div className="flex min-w-0 items-center gap-2">
-                                <span className="shrink-0 text-[10px] text-faint">{platformName(t, run.room?.platform)}</span>
-                                <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink">
+                                <span className="shrink-0 text-meta text-faint">{platformName(t, run.room?.platform)}</span>
+                                <span className="min-w-0 flex-1 truncate text-caption text-ink">
                                   {run.room?.hostName || run.room?.title || t("tasks.detailNoRoom")}
                                 </span>
                               </div>
-                              <div className="mt-0.5 truncate text-[10px] text-faint">
+                              <div className="mt-0.5 truncate text-meta text-faint">
                                 {run.room?.title ?? "—"}
                               </div>
                             </td>
-                            <td className="truncate px-2 py-1.5 text-[10.5px] tabular-nums text-muted">{formatDuration(run.durationMs)}</td>
-                            <td className="truncate px-2 py-1.5 text-[10.5px] tabular-nums text-muted">{formatBytes(run.bytes)}</td>
-                            <td className="truncate px-2 py-1.5 text-[10.5px] tabular-nums text-faint">{formatTime(run.endedAt ?? run.startedAt)}</td>
+                            <td className="truncate px-2 py-1.5 text-meta tabular-nums text-muted">{formatDuration(run.durationMs)}</td>
+                            <td className="truncate px-2 py-1.5 text-meta tabular-nums text-muted">{formatBytes(run.bytes)}</td>
+                            <td className="truncate px-2 py-1.5 text-meta tabular-nums text-faint">{formatTime(run.endedAt ?? run.startedAt)}</td>
                             <td className="px-4 py-1.5 text-right">
                               <div className="flex items-center justify-end gap-1.5">
                                 <Chip tone={stateTone(run.state)} dot>
@@ -1933,7 +1943,7 @@ export default function TasksPage({
                                     event.stopPropagation();
                                     setSelectedId(run.id);
                                   }}
-                                  className="focus-ring flex h-6 w-6 shrink-0 items-center justify-center rounded-ctl text-[14px] leading-none text-faint transition-colors hover:bg-raised hover:text-ink"
+                                  className="focus-ring flex h-6 w-6 shrink-0 items-center justify-center rounded-ctl text-strong leading-none text-faint transition-colors hover:bg-raised hover:text-ink"
                                 >
                                   <span aria-hidden="true">›</span>
                                 </button>
@@ -1958,7 +1968,7 @@ export default function TasksPage({
                         {loadingMore ? t("tasks.loadingMore") : t("tasks.loadMore")}
                       </Button>
                     ) : (
-                      <span className="text-[10.5px] text-faint">{t("tasks.historyMax", { n: HISTORY_MAX })}</span>
+                      <span className="text-meta text-faint">{t("tasks.historyMax", { n: HISTORY_MAX })}</span>
                     )}
                   </div>
                 ) : null}
