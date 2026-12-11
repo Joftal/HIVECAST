@@ -936,6 +936,8 @@ export default function AccountSection() {
                         <Button
                           size="sm"
                           variant="ghost"
+                          loading={isLoggingOut}
+                          loadingLabel={t("account.loggingOut")}
                           disabled={isLoggingOut}
                           className={
                             confirming === spec.id

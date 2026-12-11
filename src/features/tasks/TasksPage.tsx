@@ -1163,10 +1163,12 @@ function EventSearchDialog({
             size="sm"
             variant="secondary"
             className="ml-auto"
+            loading={exporting}
+            loadingLabel={t("tasks.eventSearchExporting")}
             disabled={!result || result.total === 0 || exporting || loading}
             onClick={() => void exportCsv()}
           >
-            {exporting ? t("tasks.eventSearchExporting") : t("tasks.eventSearchExport")}
+            {t("tasks.eventSearchExport")}
           </Button>
         </div>
 

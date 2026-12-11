@@ -80,7 +80,13 @@ export default function CloseDialog({
             {t("close.cancel")}
           </Button>
           {ready ? (
-            <Button variant="primary" onClick={onQuitNow} disabled={busy}>
+            <Button
+              variant="primary"
+              loading={busy}
+              loadingLabel={t("close.quitting")}
+              onClick={onQuitNow}
+              disabled={busy}
+            >
               {t("close.quitNow")}
             </Button>
           ) : (

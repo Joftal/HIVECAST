@@ -28,7 +28,7 @@ import {
 } from "../../lib/ipc";
 import { Button, Segmented, Switch, cx, fieldClass } from "../../components/ui/Controls";
 import CrfInput from "../../components/ui/CrfInput";
-import { ButtonGroup } from "../../components/arc/button-group/button-group";
+import { ButtonGroup, type ButtonGroupItem } from "../../components/arc/button-group/button-group";
 import { useNotify } from "../../lib/notify";
 import { SearchField } from "../../components/arc/search-field/search-field";
 import { SelectMenu } from "../../components/ui/SelectMenu";
@@ -578,7 +578,7 @@ export default function SettingsView({
     }
   }, [initial]);
 
-  const saveItems = useMemo(
+  const saveItems = useMemo<ButtonGroupItem[]>(
     () => [
       {
         id: "undo",
@@ -588,12 +588,13 @@ export default function SettingsView({
       },
       {
         id: "save",
-        label: t("settings.saveChanges"),
+        label: saving ? t("settings.saving") : t("settings.saveChanges"),
+        reserve: [t("settings.saveChanges"), t("settings.saving")],
         icon: <Check size={14} strokeWidth={1.9} aria-hidden="true" />,
         onSelect: () => void save(),
       },
     ],
-    [t, undoChanges, save],
+    [t, undoChanges, save, saving],
   );
 
   useEffect(() => {

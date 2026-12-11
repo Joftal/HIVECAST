@@ -1434,7 +1434,14 @@ export default function RoomRecordingsPage({
           </span>
         }
         actions={
-          <Button size="lg" variant="secondary" disabled={loading} onClick={() => void refreshView()}>
+          <Button
+            size="lg"
+            variant="secondary"
+            loading={loading}
+            loadingLabel={t("media.refreshing")}
+            disabled={loading}
+            onClick={() => void refreshView()}
+          >
             {t("common.refresh")}
           </Button>
         }
@@ -1699,6 +1706,8 @@ export default function RoomRecordingsPage({
                       <Button
                         size="sm"
                         variant="secondary"
+                        loading={busy === "merge:" + group.id}
+                        loadingLabel={t("media.merging")}
                         disabled={!!busy}
                         onClick={() => void mergeGroup(group)}
                         className="mt-1 w-full justify-center"

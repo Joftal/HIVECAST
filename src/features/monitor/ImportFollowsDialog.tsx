@@ -854,12 +854,12 @@ export default function ImportFollowsDialog({ open, onOpenChange, rooms, onImpor
             <Button
               size="lg"
               variant="primary"
+              loading={importing}
+              loadingLabel={t("monitor.importFollow.importing")}
               onClick={() => void submit()}
               disabled={importing || selected.size === 0 || phase !== "ready"}
             >
-              {importing
-                ? t("monitor.importFollow.importing")
-                : t("monitor.importFollow.action", { n: selected.size })}
+              {t("monitor.importFollow.action", { n: selected.size })}
             </Button>
           </div>
         </div>

@@ -133,8 +133,15 @@ export default function AddRoomDialog({ open, onOpenChange, onAdded }: Props) {
             >
               {t("monitor.cancel")}
             </Button>
-            <Button size="lg" type="submit" variant="primary" disabled={adding || !input.trim()}>
-              {adding ? t("monitor.adding") : t("monitor.add")}
+            <Button
+              size="lg"
+              type="submit"
+              variant="primary"
+              loading={adding}
+              loadingLabel={t("monitor.adding")}
+              disabled={adding || !input.trim()}
+            >
+              {t("monitor.add")}
             </Button>
           </div>
         </form>
