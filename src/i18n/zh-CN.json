@@ -349,6 +349,7 @@
     "timelineLoadingEarlier": "正在加载更早的事件…",
     "timelineLoaded": "已加载 {{n}} 条",
     "timelineEmpty": "还没有阶段事件",
+    "timelineFromResult": "事件记录缺失，已按任务结果补全",
     "detailTasks": "任务",
     "detailNoTasks": "还没有后处理任务",
     "detailContext": "上下文",
@@ -754,14 +755,18 @@
       "recording": "录制中",
       "finished": "已完成",
       "failed": "失败",
-      "aborted": "已中断"
+      "aborted": "已中断",
+      "interrupted": "已中断"
     },
     "reason": {
       "stream_ended": "主播下播",
       "stopped": "手动停止",
       "error": "异常终止",
-      "app_exit": "应用退出"
+      "app_exit": "应用退出",
+      "disk_full": "磁盘不足"
     },
+    "networkDegraded": "网络连接异常，{{n}} 个直播间的状态检查失败，列表可能不是最新。",
+    "networkDegradedHint": "恢复后会自动重新检查，也可以先去任务中心查看详情。",
     "qn": {
       "0": "跟随全局",
       "80": "流畅",

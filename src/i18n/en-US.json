@@ -349,6 +349,7 @@
     "timelineLoadingEarlier": "Loading earlier events…",
     "timelineLoaded": "{{n}} events loaded",
     "timelineEmpty": "No stage events yet",
+    "timelineFromResult": "Event log missing; filled in from task results",
     "detailTasks": "Tasks",
     "detailNoTasks": "No post-processing task yet",
     "detailContext": "Context",
@@ -754,14 +755,18 @@
       "recording": "Recording",
       "finished": "Finished",
       "failed": "Failed",
-      "aborted": "Interrupted"
+      "aborted": "Interrupted",
+      "interrupted": "Interrupted"
     },
     "reason": {
       "stream_ended": "Stream ended",
       "stopped": "Stopped",
       "error": "Error",
-      "app_exit": "App exited"
+      "app_exit": "App exited",
+      "disk_full": "Disk full"
     },
+    "networkDegraded": "Network problem: status checks failed for {{n}} rooms; the list may be stale.",
+    "networkDegradedHint": "Checks resume automatically when the connection recovers; open Tasks for details.",
     "qn": {
       "0": "Global",
       "80": "Low",

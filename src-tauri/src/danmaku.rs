@@ -3408,7 +3408,17 @@ async fn huya_once(
                 match incoming {
                     Some(Ok(WsMessage::Binary(data))) => {
                         if let Some(valid) = huya_verify_result(&data) {
-                            tracing::info!(room = %conn.room.room_key, valid, "虎牙弹幕 Cookie 校验响应");
+                            // 虎牙 webh5 端的 WSVerifyCookie 目前会返回 iValidate=0；
+                            // 这不影响匿名弹幕/礼物接收，不能按“登录失败”处理（见 docs/176）。
+                            if valid == 1 {
+                                tracing::info!(room = %conn.room.room_key, "虎牙弹幕登录态已确认");
+                            } else {
+                                tracing::debug!(
+                                    room = %conn.room.room_key,
+                                    valid,
+                                    "虎牙弹幕未确认登录态，按匿名连接继续；弹幕内容不受影响"
+                                );
+                            }
                         }
                         for event in huya_events(&data, ids.uid) {
                             // 不去重：平台重复帧也完整保留，录制落盘优先。

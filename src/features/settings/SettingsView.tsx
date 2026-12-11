@@ -1671,7 +1671,7 @@ export default function SettingsView({
                     {ffmpeg.configured && ffmpeg.source !== "manual" ? (
                       <p className="break-all">{t("settings.ffmpegFallback", { path: ffmpeg.configured })}</p>
                     ) : null}
-                    {!ffmpeg.ass ? <p>{t("settings.ffmpegAssMissing")}</p> : null}
+                    {ffmpeg.path && !ffmpeg.ass ? <p>{t("settings.ffmpegAssMissing")}</p> : null}
                   </InlineAlert>
                 ) : null}
               </>

@@ -43,6 +43,24 @@ const HISTORY_ROW = 56;
 const HISTORY_OVERSCAN = 6;
 const ACTIVE_RUN_STATES = new Set(["recording", "running", "finalizing", "queued"]);
 
+/// 老数据或事件写入失败时，至少用任务结果补一条可读时间线。
+/// 事件存在时永远优先真实事件，不用结果摘要覆盖更细的阶段信息。
+function resultTimeline(run: RunView): TaskEvent[] {
+  return run.tasks
+    .map((task, index) => ({
+      id: -(index + 1),
+      taskId: task.id,
+      runId: run.id,
+      kind: task.kind,
+      stage: task.stage || task.state,
+      state: task.state,
+      percent: task.percent,
+      message: task.message || task.detail || null,
+      at: task.finishedAt ?? task.startedAt,
+    }))
+    .sort((a, b) => a.at - b.at || a.id - b.id);
+}
+
 /** 合并两段按时间正序的事件，按 id 去重；后传入的覆盖旧状态。 */
 function mergeEvents(current: TaskEvent[], incoming: TaskEvent[]): TaskEvent[] {
   const map = new Map<number, TaskEvent>();
@@ -694,7 +712,14 @@ function DetailDrawer({
   // 记录当前最上面一条事件在视口中的位置，而不是只记 scrollHeight：
   // 运行中的 Run 可能在加载更早页的同时从底部追加新事件，单看高度会把视口带偏。
   const timelineAnchor = useRef<{ id: number; top: number; offset: number } | null>(null);
-  const visibleTimeline = events;
+  const resultEvents = useMemo(() => resultTimeline(run), [run]);
+  // 只对“已结束且确实没有事件”的 Run 回退，加载中/加载失败时保持原提示。
+  const usingResultEvents =
+    events.length === 0 &&
+    !eventsLoading &&
+    !eventsError &&
+    resultEvents.length > 0;
+  const visibleTimeline = usingResultEvents ? resultEvents : events;
   const loadOlder = async () => {
     const element = timelineScrollRef.current;
     const first = events[0];
@@ -831,15 +856,17 @@ function DetailDrawer({
           <section className="mt-4">
             <h3 className="text-body font-semibold text-ink">{t("tasks.detailTimeline")}</h3>
             <div className="mt-2">
-              {events.length > 0 ? (
+              {visibleTimeline.length > 0 ? (
                 <div className="mb-2 flex items-center gap-1.5">
-                  {eventsHasMore ? (
+                  {!usingResultEvents && eventsHasMore ? (
                     <Button size="sm" variant="ghost" disabled={eventsLoadingMore} onClick={() => void loadOlder()}>
                       {eventsLoadingMore ? t("tasks.timelineLoadingEarlier") : t("tasks.timelineLoadEarlier")}
                     </Button>
                   ) : null}
                   <span className="ml-auto text-meta tabular-nums text-faint">
-                    {t("tasks.timelineLoaded", { n: events.length })}
+                    {usingResultEvents
+                      ? t("tasks.timelineFromResult")
+                      : t("tasks.timelineLoaded", { n: events.length })}
                   </span>
                 </div>
               ) : null}
@@ -850,7 +877,7 @@ function DetailDrawer({
                 <div className="px-1 py-2 text-caption text-faint">{t("tasks.timelineLoading")}</div>
               ) : events.length === 0 && eventsError ? (
                 <div className="px-1 py-2 text-caption text-muted">{t("tasks.timelineError")}</div>
-              ) : events.length === 0 ? (
+              ) : visibleTimeline.length === 0 ? (
                 <div className="px-1 py-2 text-caption text-faint">{t("tasks.timelineEmpty")}</div>
               ) : (
                 visibleTimeline.map((event, index) => {

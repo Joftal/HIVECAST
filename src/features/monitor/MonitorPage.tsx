@@ -4,7 +4,7 @@ import { layerHandlesKey } from "../../lib/keyboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { Button, Switch, cx } from "../../components/ui/Controls";
+import { Button, StatusBadge, Switch, cx } from "../../components/ui/Controls";
 import { Checkbox } from "../../components/arc/checkbox/checkbox";
 import { FloatingButtonGroup } from "../../components/arc/floating-button-group/floating-button-group";
 import { useNotify } from "../../lib/notify";
@@ -13,6 +13,7 @@ import { Dialog, DialogContent } from "../../components/arc/dialog/dialog";
 import { HoldToConfirm } from "../../components/arc/hold-to-confirm/hold-to-confirm";
 import { SelectMenu, type SelectOption } from "../../components/ui/SelectMenu";
 import PageEmpty from "../../components/ui/PageEmpty";
+import InlineAlert from "../../components/ui/InlineAlert";
 import EmptyArt from "../../components/ui/EmptyArt";
 import InfoTip from "../../components/ui/InfoTip";
 import TagBadge from "../../components/ui/TagBadge";
@@ -28,6 +29,7 @@ import {
   isTauri,
   mediaReveal,
   monitorStatus,
+  monitorStatusAll,
   onRoomChanged,
   onRoomsChanged,
   openUrl,
@@ -563,6 +565,7 @@ export default function MonitorPage({
   const locale = i18n.resolvedLanguage === "en-US" ? "en-US" : "zh-CN";
 
   const [views, setViews] = useState<RoomView[]>([]);
+  const [monitorHealth, setMonitorHealth] = useState<MonitorStatus[]>([]);
   // 事件回调里要读当前列表，不能依赖闭包里的旧 views。
   const viewsRef = useRef<RoomView[]>([]);
   // 行级渲染缓存：键是房间 id，签名不变就复用上一次的 React 元素。
@@ -713,6 +716,25 @@ export default function MonitorPage({
     setLoaded(false);
     void load();
   };
+
+  // 监控排期是全局健康度：所有房间同时失败退避时，在列表顶部给一次统一提示。
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    const loadHealth = () => {
+      void monitorStatusAll()
+        .then((next) => {
+          if (alive) setMonitorHealth(next);
+        })
+        .catch(() => undefined);
+    };
+    loadHealth();
+    const stopPolling = pollWhileVisible(loadHealth, 5_000, onWindowVisibility);
+    return () => {
+      alive = false;
+      stopPolling();
+    };
+  }, []);
 
   // rooms://changed 会成串到达：200ms 合并；load 自身负责单飞与尾随刷新。
   const requestReload = useCallback(() => {
@@ -1101,6 +1123,24 @@ export default function MonitorPage({
           ? t("monitor.statusLive")
           : t("monitor.statusOffline");
 
+  const activeRoomIds = new Set(
+    views.filter((view) => !view.room.monitorPaused).map((view) => view.room.id),
+  );
+  const checkedHealth = monitorHealth.filter((status) => activeRoomIds.has(status.roomId));
+  const degradedHealth = checkedHealth.filter(
+    (status) =>
+      status.backoff ||
+      status.lastOutcome === "failed" ||
+      status.lastOutcome === "retry",
+  );
+  // 单房间用户也必须能看到；多房间时至少两间同时失败才按“网络异常”提示，
+  // 避免把某个房间的 404/下播误报成全局断网。
+  const networkDegraded =
+    degradedHealth.length >= 2 ||
+    (degradedHealth.length === 1 &&
+      activeRoomIds.size === 1 &&
+      checkedHealth.length === 1);
+
   const toggleRecording = (view: RoomView) => {
     const isRecording = Boolean(view.recording);
     void run(
@@ -1195,6 +1235,23 @@ export default function MonitorPage({
     // room.last_session_quality 要等本场结束才回写，直接用它会一直显示开录时的档位。
     const shownQuality = qualityText(view.recording?.quality || room.lastSessionQuality) || null;
     const durationMs = last?.durationMs ?? 0;
+    const lastStatus = room.lastSessionStatus;
+    const lastFailed =
+      !isRecording &&
+      (lastStatus === "failed" || lastStatus === "aborted" || lastStatus === "interrupted");
+    const failureLabel =
+      room.lastSessionReason === "disk_full"
+        ? t("monitor.reason.disk_full")
+        : t("monitor.status." + (lastStatus ?? ""), { defaultValue: lastStatus ?? "" });
+    const failureTitle = [
+      t("monitor.lastResult"),
+      t("monitor.status." + (lastStatus ?? ""), { defaultValue: lastStatus ?? "" }),
+      room.lastSessionReason
+        ? t("monitor.reason." + room.lastSessionReason, { defaultValue: room.lastSessionReason })
+        : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
     return (
       <div
         key={room.id}
@@ -1232,10 +1289,20 @@ export default function MonitorPage({
               : t("monitor.statusOffline")}
         </span>
         <span
-          className={cx("truncate text-body", isRecording ? "font-medium text-rec" : "text-faint")}
-          title={isRecording ? statusText(view) : undefined}
+          className={cx("min-w-0 truncate text-body", isRecording ? "font-medium text-rec" : "text-faint")}
+          title={isRecording ? statusText(view) : lastFailed ? failureTitle : undefined}
         >
-          {isRecording ? t("monitor.statusRecording") : t("monitor.statusIdle")}
+          {isRecording ? (
+            t("monitor.statusRecording")
+          ) : lastFailed ? (
+            <span title={failureTitle}>
+              <StatusBadge tone={room.lastSessionReason === "disk_full" ? "warn" : "rec"} size="sm">
+                {failureLabel}
+              </StatusBadge>
+            </span>
+          ) : (
+            t("monitor.statusIdle")
+          )}
         </span>
         <span className="truncate text-body text-ink-soft">{t("platformName." + room.platform)}</span>
         <span className="flex min-w-0 items-center gap-2">
@@ -1987,6 +2054,19 @@ export default function MonitorPage({
           </Button>
         </div>
       </PageToolbar>
+
+      {networkDegraded ? (
+        <InlineAlert tone="warning" className="mx-5 mt-3" role="status">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+            <span className="font-medium">
+              {t("monitor.networkDegraded", { n: degradedHealth.length })}
+            </span>
+            <span className="text-caption text-warn/80">
+              {t("monitor.networkDegradedHint")}
+            </span>
+          </div>
+        </InlineAlert>
+      ) : null}
 
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex min-w-0 flex-1 flex-col">

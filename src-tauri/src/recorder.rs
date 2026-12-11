@@ -2847,6 +2847,18 @@ impl Recorder {
             Some("stalled") => ("failed", "stalled", Some("直播流长时间没有数据".into())),
             Some("quality_upgrade") => ("finished", "quality_upgrade", None),
             _ if status.success() => ("finished", "stream_ended", None),
+            _ if ffmpeg_exited_with_disk_full(status.code())
+                || crate::disk::status(&self.media_root()) != crate::disk::DiskStatus::Ready =>
+            {
+                // 磁盘写满时 ffmpeg 可能先于监控红线退出（exit 228 = ENOSPC）。
+                // 统一归因为 disk_full，监控行/任务中心才能显示“磁盘不足”而不是泛化的失败。
+                tracing::warn!(room_id, ?status, "ffmpeg 因磁盘空间不足退出");
+                (
+                    "aborted",
+                    "disk_full",
+                    Some("磁盘空间不足，录制已中断".into()),
+                )
+            }
             _ => {
                 let message = format!("ffmpeg 异常退出：{status}");
                 // 秒退 + 有输出文件也几乎为空 → 记为失败并进入冷却
@@ -3799,6 +3811,12 @@ fn should_probe_platform(
     retries: u32,
 ) -> bool {
     stop_reason.is_none() && !early && (!status_success || retries < MAX_EOF_RETRIES)
+}
+
+/// FFmpeg 把 AVERROR(ENOSPC) 映射成退出码 228（256 - 28）。
+/// 写盘失败时它可能先于监控红线退出，收尾需要把这种退出归因为 disk_full。
+fn ffmpeg_exited_with_disk_full(code: Option<i32>) -> bool {
+    code == Some(228)
 }
 
 /// 已经有一个停录理由时，后来的请求还要不要真的生效（B6）。
@@ -6429,6 +6447,13 @@ mod tests {
         assert!(!monitor_start_allowed(true, false));
         assert!(!monitor_start_allowed(false, true));
         assert!(!monitor_start_allowed(true, true));
+    }
+
+    #[test]
+    fn enospc_exit_is_classified_as_disk_full() {
+        assert!(ffmpeg_exited_with_disk_full(Some(228)));
+        assert!(!ffmpeg_exited_with_disk_full(Some(1)));
+        assert!(!ffmpeg_exited_with_disk_full(None));
     }
 
     #[test]
