@@ -743,7 +743,7 @@ export default function WatchPage({ seed, onSeedApplied, onImmersiveChange }: Pr
           {count === 0 ? (
             <div className="h-full overflow-auto bg-canvas">
               <div className="mx-auto flex min-h-full w-full max-w-[920px] flex-col justify-center px-6 py-8">
-                <section className="grid overflow-hidden rounded-hero border border-line bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.04)] md:grid-cols-[minmax(0,1fr)_320px]">
+                <section className="grid overflow-hidden rounded-hero border border-line bg-surface shadow-[var(--shadow-panel-soft)] md:grid-cols-[minmax(0,1fr)_320px]">
                   <div className="flex min-h-[280px] min-w-0 flex-col items-center justify-center px-7 py-8 text-center">
                     <span className="text-muted">
                       <EmptyArt kind="watch" size={44} />

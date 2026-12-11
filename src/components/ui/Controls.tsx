@@ -231,7 +231,7 @@ export function Segmented<T extends string>({
     >
       <span
         aria-hidden
-        className="pointer-events-none absolute inset-y-[3px] left-[3px] rounded-card bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.1),0_0_0_1px_rgba(16,24,40,0.04)] transition-transform duration-[260ms] ease-[var(--ease-spring)]"
+        className="pointer-events-none absolute inset-y-[3px] left-[3px] rounded-card bg-surface shadow-[var(--shadow-control)] transition-transform duration-[260ms] ease-[var(--ease-spring)]"
         style={{
           width: `calc((100% - 6px) / ${items.length})`,
           transform: `translateX(${index * 100}%)`,

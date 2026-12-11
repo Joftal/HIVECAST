@@ -35,7 +35,7 @@
   border: 0;
   border-radius: 50%;
   background: #fff;
-  box-shadow: 0 0 0 1px color-mix(in oklab, var(--c-ink) 10%, transparent), 0 1px 4px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-player-control);
 }
 .hv-range__input:focus-visible::-webkit-slider-thumb {
   box-shadow: 0 0 0 2px var(--c-accent), 0 1px 4px rgba(0, 0, 0, 0.35);
@@ -122,7 +122,7 @@
   transform: translate(-50%, 50%);
   border-radius: 50%;
   background: #fff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow-player-thumb);
 }
 
 /* Bilibili live control row: 36px high, 24px glyphs inside 30px hit targets, 4px visual gaps. */
@@ -138,7 +138,7 @@
   align-items: center;
   padding: 0 12px;
   color: #fff;
-  font-size: 12px;
+  font-size: var(--text-field);
   line-height: 1.15;
   text-shadow: none;
 }
@@ -220,17 +220,14 @@
   background: rgba(17, 18, 22, .88);
   padding: 8px 6px;
   color: rgba(255, 255, 255, .92);
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, .12),
-    0 24px 64px -24px rgba(0, 0, 0, .9),
-    inset 0 1px 0 rgba(255, 255, 255, .08);
+  box-shadow: var(--shadow-player-glass);
   backdrop-filter: blur(24px) saturate(1.45);
   -webkit-backdrop-filter: blur(24px) saturate(1.45);
 }
 
 .player-volume-popover__value {
   color: #fff;
-  font-size: 12px;
+  font-size: var(--text-field);
   font-variant-numeric: tabular-nums;
   font-weight: 500;
   line-height: 14px;
@@ -257,16 +254,14 @@
 
 .player-volume-popover .hv-volume__thumb {
   background: #fff;
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, .22),
-    0 1px 5px rgba(0, 0, 0, .55);
+  box-shadow: var(--shadow-player-knob);
 }
 
 .player-controls__time {
   flex: none;
   margin-left: 2px;
   color: rgba(255, 255, 255, 0.96);
-  font-size: 12px;
+  font-size: var(--text-field);
   font-variant-numeric: tabular-nums;
   line-height: 1.15;
 }
@@ -333,10 +328,7 @@
   background: rgba(17, 18, 22, .88);
   color: var(--dm-text);
   color-scheme: dark;
-  box-shadow:
-    0 24px 64px -24px rgba(0, 0, 0, .9),
-    inset 0 1px 0 rgba(255, 255, 255, .08),
-    0 0 0 1px rgba(255, 255, 255, .04);
+  box-shadow: var(--shadow-player-panel);
   backdrop-filter: blur(24px) saturate(1.45);
   -webkit-backdrop-filter: blur(24px) saturate(1.45);
 }
@@ -406,7 +398,7 @@
   border-radius: 6px;
   background: color-mix(in oklab, var(--dm-accent) 12%, transparent);
   color: var(--dm-yellow);
-  font-size: 11px;
+  font-size: var(--text-caption);
   line-height: 15px;
 }
 
@@ -415,7 +407,7 @@
   border: 0;
   background: transparent;
   color: var(--dm-text);
-  font-size: 11px;
+  font-size: var(--text-caption);
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
@@ -438,7 +430,7 @@
 .dm-settings__label {
   overflow: hidden;
   color: var(--dm-muted);
-  font-size: 12px;
+  font-size: var(--text-field);
   font-weight: 400;
   line-height: 16px;
   white-space: nowrap;
@@ -446,7 +438,7 @@
 
 .dm-settings__value {
   color: var(--dm-text);
-  font-size: 12px;
+  font-size: var(--text-field);
   font-variant-numeric: tabular-nums;
   line-height: 16px;
   text-align: right;
@@ -506,7 +498,7 @@
 
 .dm-settings__checkbox-row label {
   color: var(--dm-muted);
-  font-size: 12px;
+  font-size: var(--text-field);
   font-weight: 400;
   line-height: 16px;
 }
@@ -518,7 +510,7 @@
 .dm-settings__hint {
   margin: 6px 0 0;
   color: var(--dm-muted);
-  font-size: 11px;
+  font-size: var(--text-caption);
   line-height: 1.5;
 }
 
@@ -536,7 +528,7 @@
   border-top: 1px solid var(--dm-line);
   background: transparent;
   color: var(--dm-muted);
-  font-size: 12px;
+  font-size: var(--text-field);
   line-height: 16px;
   text-align: left;
   transition: background-color 120ms ease, color 120ms ease;
@@ -584,7 +576,7 @@
 .dm-settings__field-label {
   margin-bottom: 8px;
   color: var(--dm-muted);
-  font-size: 12px;
+  font-size: var(--text-field);
   line-height: 16px;
 }
 

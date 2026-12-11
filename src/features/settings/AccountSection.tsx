@@ -1019,7 +1019,7 @@ export default function AccountSection() {
               {/* 扫码面板 */}
               {authTab === "qr" && modalSpec.supportsQr ? (
                 <div className="flex flex-col items-center gap-3 py-1 text-center">
-                  <div className="flex h-[168px] w-[168px] items-center justify-center overflow-hidden rounded-hero border border-line bg-white p-2.5 shadow-[0_4px_18px_-10px_rgba(0,0,0,0.25)]">
+                  <div className="flex h-[168px] w-[168px] items-center justify-center overflow-hidden rounded-hero border border-line bg-white p-2.5 shadow-[var(--shadow-qr)]">
                     {qr && qr.platform === modalPlatform ? (
                       <div
                         className={cx(

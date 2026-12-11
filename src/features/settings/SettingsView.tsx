@@ -338,7 +338,7 @@ function Section({ id, focus, title, tip, children }: {
         <h3 className="text-body font-semibold tracking-[-0.005em] text-ink">{title}</h3>
         {tip ? <InfoTip content={tip} field={title} /> : null}
       </div>
-      <div className="overflow-hidden rounded-panel border border-line bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.04)]">
+      <div className="overflow-hidden rounded-panel border border-line bg-surface shadow-[var(--shadow-panel-soft)]">
         <div className="divide-y divide-line">{children}</div>
       </div>
     </section>
@@ -779,7 +779,7 @@ export default function SettingsView({
                     {hits.length}
                   </span>
                 </div>
-                <div className="divide-y divide-line overflow-hidden rounded-panel border border-line bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.04)]">
+                <div className="divide-y divide-line overflow-hidden rounded-panel border border-line bg-surface shadow-[var(--shadow-panel-soft)]">
                   {hits.map((entry) => (
                     <button
                       key={entry.id}
@@ -1173,7 +1173,7 @@ export default function SettingsView({
                       className={cx(
                         "focus-ring rounded-card border px-3 py-2.5 text-left transition-colors",
                         active
-                          ? "border-accent bg-accent-soft text-ink shadow-[0_0_0_1px_var(--accent)]"
+                          ? "border-accent bg-accent-soft text-ink ring-1 ring-accent"
                           : "border-line bg-surface text-ink-soft hover:border-line-strong hover:bg-raised/50",
                       )}
                     >
@@ -1878,7 +1878,7 @@ export default function SettingsView({
                           {active ? (
                             <motion.span
                               layoutId="settings-nav-active"
-                              className="absolute inset-0 rounded-card border border-line bg-surface shadow-[0_1px_2px_rgba(16,24,40,0.06)]"
+                              className="absolute inset-0 rounded-card border border-line bg-surface shadow-[var(--shadow-panel-soft)]"
                               transition={
                                 reduceMotion
                                   ? { duration: 0 }

@@ -143,7 +143,7 @@ export function PlayerButton({
           : "text-white/90 hover:bg-white/10 hover:text-white",
         active &&
           (activeAppearance === "plate"
-            ? "bg-accent/20 text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]"
+            ? "bg-accent/20 text-white shadow-[var(--shadow-player-inset)]"
             : "text-white"),
         disabled && "cursor-not-allowed opacity-40 hover:bg-transparent hover:text-white/90",
         className,
@@ -1071,7 +1071,7 @@ export default function Player({
           aria-label={t("media.play")}
           className="absolute inset-0 z-[6] flex items-center justify-center bg-black/15 transition-colors hover:bg-black/25"
         >
-          <span className="grid h-16 w-16 place-items-center rounded-full border border-white/15 bg-black/55 text-white shadow-[0_10px_36px_rgba(0,0,0,0.55)] backdrop-blur-sm">
+          <span className="grid h-16 w-16 place-items-center rounded-full border border-white/15 bg-black/55 text-white shadow-[var(--shadow-media)] backdrop-blur-sm">
             <svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor" aria-hidden className="translate-x-[2px]">
               <path d="M8 5.14v13.72c0 .86.94 1.4 1.68.96l10.4-6.86a1.15 1.15 0 0 0 0-1.92L9.68 4.18A1.15 1.15 0 0 0 8 5.14Z" />
             </svg>
@@ -1137,7 +1137,7 @@ export default function Player({
               <div className="h-full rounded-full bg-accent transition-[width] duration-150" style={{ width: playbackPct + "%" }} />
             </div>
             <span
-              className="pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_1px_6px_rgba(0,0,0,0.55)]"
+              className="pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[var(--shadow-player-knob)]"
               style={{ left: `${playbackPct}%` }}
             />
             <input

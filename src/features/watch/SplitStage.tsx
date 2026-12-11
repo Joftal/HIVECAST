@@ -155,7 +155,7 @@ const SplitStage = forwardRef<SplitStageHandle, Props>(function SplitStage(
                 // 落点整格覆盖：换位的结果就是这一格换成拖来的画面，磨砂层要和目标格严丝合缝。
                 <div
                   className={[
-                    "pointer-events-none absolute inset-0 z-30 border border-white/45 bg-white/12 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.12),0_6px_24px_rgba(0,0,0,0.25)] backdrop-blur-[7px]",
+                    "pointer-events-none absolute inset-0 z-30 border border-white/45 bg-white/12 shadow-[var(--shadow-drop-target)] backdrop-blur-[7px]",
                     compact ? "" : "rounded-card",
                   ].join(" ")}
                 />

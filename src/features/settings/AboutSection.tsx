@@ -369,7 +369,7 @@ export function AboutSection({ info, ffmpeg, highlighted }: AboutSectionProps) {
                   width={112}
                   height={112}
                   draggable={false}
-                  className="relative h-[88px] w-[88px] select-none object-contain drop-shadow-[0_12px_24px_rgba(37,99,235,0.24)] sm:h-[112px] sm:w-[112px]"
+                  className="relative h-[88px] w-[88px] select-none object-contain drop-shadow-[var(--shadow-brand-glow)] sm:h-[112px] sm:w-[112px]"
                 />
               </div>
               <div className="min-w-0 flex-1">
