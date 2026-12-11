@@ -291,6 +291,7 @@ OmniRec 是一款全平台直播监控与自动录制工具，在桌面端提供
 | [249 · OmniRec V4.3 图标与四态托盘双端验收](docs/249-OmniRec-V4.3图标与四态托盘验收.md) | V4.3 主图标、ICNS/ICO、Dock/Finder、macOS 菜单栏四态与 VibrantDark/VibrantLight，Windows 深浅任务栏四态、64px 托盘切图、安装器与资源管理器图标。 |
 | [250 · 安装器、卸载器与更新器品牌化](docs/250-安装器卸载器与更新器品牌化.md) | Windows 安装/卸载/升级界面放大品牌 Logo、Banner 低透明度背景与工作区布局，macOS DMG 品牌化背景，关于页更新器 Logo 与深浅色预览。 |
 | [252 · 提示消息截图总览](docs/252-提示消息截图总览.md) | 每个提示一张独立截图：Toast 各类型、持久 Warning、撤销 Toast、InlineAlert 四种语义、导入关注 Warning、文件名模板 Error、设置状态条、InfoTip；标注构造状态。 |
+| [253 · 移除监控全局状态提示](docs/253-移除监控全局状态提示.md) | 完整移除 `monitor_status_all` 与监控页顶部“网络连接异常”提示：删除前后端命令、5 秒全量轮询、判定逻辑与中英文案；保留单房详情抽屉和任务中心 `monitor_backoff`，并明确后续不再以全量轮询/任意两房失败的形式恢复。 |
 
 ## 阅读顺序建议
 

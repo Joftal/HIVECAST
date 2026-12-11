@@ -138,32 +138,6 @@ pub async fn monitor_status(
         .cloned())
 }
 
-/// 当前所有未暂停房间的监控排期快照。监控页用它判断“所有房间都在失败退避”，
-/// 从而在列表顶部提示网络异常，而不是让用户逐行点开诊断。
-#[tauri::command]
-pub async fn monitor_status_all(
-    state: State<'_, AppState>,
-) -> Result<Vec<MonitorStatus>, AppError> {
-    let active: HashSet<String> = state
-        .db
-        .list_rooms()?
-        .into_iter()
-        .filter(|room| !room.monitor_paused && room.removed_at.is_none())
-        .map(|room| room.id)
-        .collect();
-    let statuses = state
-        .monitor_status
-        .lock()
-        .map_err(|_| AppError::Internal("监控状态锁被污染".into()))?;
-    let mut result: Vec<MonitorStatus> = statuses
-        .values()
-        .filter(|status| active.contains(&status.room_id))
-        .cloned()
-        .collect();
-    result.sort_by(|a, b| a.room_id.cmp(&b.room_id));
-    Ok(result)
-}
-
 /// 把短号/别名归一成平台稳定 ID，避免同一场直播被录两遍。
 fn canonical_reference(reference: &RoomRef, info: &RoomInfo) -> RoomRef {
     let Some(stable) = info

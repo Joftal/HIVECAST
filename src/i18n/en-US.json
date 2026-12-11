@@ -767,8 +767,6 @@
       "app_exit": "App exited",
       "disk_full": "Disk full"
     },
-    "networkDegraded": "Network problem: status checks failed for {{n}} rooms; the list may be stale.",
-    "networkDegradedHint": "Checks resume automatically when the connection recovers; open Tasks for details.",
     "qn": {
       "0": "Global",
       "80": "Low",

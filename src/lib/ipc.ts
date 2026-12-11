@@ -305,10 +305,6 @@ export async function monitorStatus(roomId: string): Promise<MonitorStatus | nul
   return invoke<MonitorStatus | null>("monitor_status", { roomId });
 }
 
-export async function monitorStatusAll(): Promise<MonitorStatus[]> {
-  return invoke<MonitorStatus[]>("monitor_status_all");
-}
-
 // ---- M5 本地后处理 ----
 
 export async function sessionRemux(sessionId: string): Promise<PostResult> {

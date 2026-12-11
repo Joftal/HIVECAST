@@ -358,7 +358,6 @@ pub fn run() {
             commands::removed_rooms,
             commands::room_restore,
             commands::monitor_status,
-            commands::monitor_status_all,
             commands::room_add,
             commands::room_remove,
             commands::room_refresh,
