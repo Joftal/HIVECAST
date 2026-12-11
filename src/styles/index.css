@@ -228,14 +228,9 @@ body {
   outline-offset: 2px;
 }
 
-/* 桌面壳：WebView 的键盘焦点框在桌面应用里看起来像浏览器，统一收掉；
-   输入框仍靠下面的 border-color 变化提示焦点。 */
-html[data-desktop] {
-  --focus-outline: transparent;
-}
-html[data-desktop] :focus-visible {
-  outline: none !important;
-}
+/* 桌面壳不再整体隐藏键盘焦点：Arc foundation 的统一 :focus-visible 环是
+   产品级样式，不是浏览器默认蓝框。文本输入框仍只靠 border-color 提示焦点，
+   不额外画外圈；菜单项/列表项继续用高亮填充表示键盘位置。 */
 
 /* 文本类控件在鼠标点击时也会命中 :focus-visible（因为可以继续键入），
    于是搜索框会出现一整圈蓝框。输入框只保留一档更深的描边，键盘 Tab 时也一样克制。 */

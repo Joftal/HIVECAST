@@ -379,6 +379,9 @@ export default function RoomRecordingsPage({
   const playingRef = useRef(playing);
   playingRef.current = playing;
   const theaterRef = useRef<HTMLDivElement | null>(null);
+  // 剧院是自定义覆盖层，不是 Radix Dialog；记录打开前的触发按钮，关闭后还焦点。
+  const playTriggerRef = useRef<HTMLElement | null>(null);
+  const hadPlayingRef = useRef(false);
   const playingItemId = playing?.item.id;
   const playingGroupId = playing ? playing.item.groupId || playing.item.id : undefined;
   // 离开页面或请求被后一次点击取代时，迟到的 mediaPlay 结果必须自己停掉，
@@ -844,6 +847,15 @@ export default function RoomRecordingsPage({
     await mediaStop(id).catch(() => undefined);
   };
 
+  const restorePlayFocus = useCallback(() => {
+    const target = playTriggerRef.current;
+    playTriggerRef.current = null;
+    if (!target?.isConnected) return;
+    window.requestAnimationFrame(() => {
+      if (target.isConnected) target.focus({ preventScroll: true });
+    });
+  }, []);
+
   const closePlay = async () => {
     const current = playing;
     playSeqRef.current += 1;
@@ -852,6 +864,12 @@ export default function RoomRecordingsPage({
     setConfirmSourceDelete(false);
     if (current) await stopPlayback(current.item.id);
   };
+
+  // 等 React 把剧院卸掉后再还焦点；在 closePlay 里同步还焦点会被 portal 卸载覆盖。
+  useEffect(() => {
+    if (hadPlayingRef.current && !playing) restorePlayFocus();
+    hadPlayingRef.current = Boolean(playing);
+  }, [playing, restorePlayFocus]);
 
   // 迟到/失效的回放结果只允许停自己，不能覆盖后一次点击打开的播放器。
   const acceptPlayback = (
@@ -882,8 +900,20 @@ export default function RoomRecordingsPage({
     return request.finally(() => playRequestsRef.current.delete(request));
   };
 
-  const openPlay = async (item: MediaItem, variant: PlaybackVariant = "main") => {
+  const openPlay = async (
+    item: MediaItem,
+    variant: PlaybackVariant = "main",
+    trigger?: HTMLElement | null,
+  ) => {
     if (theaterWriteRef.current) return;
+    if (!playing) {
+      const active = document.activeElement;
+      const candidate =
+        trigger ?? (active instanceof HTMLElement ? active : null);
+      if (candidate && !theaterRef.current?.contains(candidate)) {
+        playTriggerRef.current = candidate;
+      }
+    }
     if (playing && playing.item.id === item.id && playing.variant === variant) {
       await closePlay();
       return;
@@ -1517,7 +1547,7 @@ export default function RoomRecordingsPage({
 
                     <button
                       type="button"
-                      onClick={() => void openPlay(playable)}
+                      onClick={(event) => void openPlay(playable, "main", event.currentTarget)}
                       disabled={!group.hasFile}
                       aria-label={t("media.play")}
                       className="focus-ring absolute inset-0 flex items-center justify-center disabled:cursor-not-allowed"
@@ -1640,7 +1670,7 @@ export default function RoomRecordingsPage({
                             key={clip.id}
                             type="button"
                             disabled={!clip.hasFile}
-                            onClick={() => void openPlay(clip)}
+                            onClick={(event) => void openPlay(clip, "main", event.currentTarget)}
                             title={t("media.clipIndex", { n: clip.clipIndex + 1 })}
                             className={cx(
                               "focus-ring rounded-badge border px-1.5 py-[1px] font-mono text-meta tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-40",

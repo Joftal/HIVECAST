@@ -2,7 +2,7 @@
 
 import { useTranslation } from "react-i18next";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useInsertionEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { Transition } from "motion/react";
@@ -17,6 +17,35 @@ export function Dialog({ open: openProp, defaultOpen = false, onOpenChange, ...p
   const [uncontrolled, setUncontrolled] = useState(defaultOpen);
   const open = openProp ?? uncontrolled;
   const setOpen = useCallback((next: boolean) => { if (openProp === undefined) setUncontrolled(next); onOpenChange?.(next); }, [openProp, onOpenChange]);
+
+  // Radix 只有在使用 DialogTrigger 时才会自动把焦点还给触发器；项目里的弹窗
+  // 大多是受控 open + 页面上的普通 Button，所以在这里补一次“打开前焦点”快照。
+  // useInsertionEffect 必须早于 Radix 的 onOpenAutoFocus，否则拿到的是弹窗输入框。
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const restoreTimer = useRef<number | null>(null);
+  const wasOpen = useRef(open);
+  useInsertionEffect(() => {
+    if (open && !wasOpen.current) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body && active !== document.documentElement) {
+        returnFocus.current = active;
+      }
+    } else if (!open && wasOpen.current) {
+      const target = returnFocus.current;
+      if (target) {
+        if (restoreTimer.current !== null) window.clearTimeout(restoreTimer.current);
+        restoreTimer.current = window.setTimeout(() => {
+          restoreTimer.current = null;
+          if (target.isConnected) target.focus({ preventScroll: true });
+        }, 0);
+      }
+    }
+    wasOpen.current = open;
+  }, [open]);
+  useEffect(() => () => {
+    if (restoreTimer.current !== null) window.clearTimeout(restoreTimer.current);
+  }, []);
+
   return <OpenContext.Provider value={open}><DialogPrimitive.Root {...props} open={open} onOpenChange={setOpen}/></OpenContext.Provider>;
 }
 
